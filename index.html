@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#070a09" />
+    <meta
+      name="description"
+      content="Fieldwork — Kinetic Precision Lab for adaptive strength training, live 3D movement telemetry, and interactive Beastmaker 1000/2000 fingerboard coaching."
+    />
+    <title>Fieldwork — Kinetic Precision Lab</title>
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to main content</a>
+
+    <header class="header">
+      <div class="header-surface">
+        <div class="bar">
+        <a class="brand" href="#today" aria-label="Fieldwork home">
+          <img src="icon.svg" width="32" height="32" alt="" />
+          <span class="brand-word">Fieldwork<span class="brand-dot">.</span></span>
+          <span class="brand-tag">LAB</span>
+        </a>
+
+        <div class="header-telemetry">
+          <button
+            type="button"
+            class="telemetry-pill cmdk-trigger"
+            data-action="open-cmdk"
+            aria-label="Open command palette (Command K)"
+            title="Quick jump (⌘K)"
+          >
+            <span class="cmdk-label">Search</span>
+            <kbd>⌘K</kbd>
+          </button>
+
+          <a
+            href="#program"
+            class="telemetry-pill phase-pill"
+            id="header-phase"
+            data-phase="accumulation"
+            title="Current mesocycle phase"
+          >
+            <span class="pill-dot" aria-hidden="true"></span>
+            <span class="pill-label">W1 · Accumulation</span>
+          </a>
+
+          <button
+            type="button"
+            class="telemetry-pill readiness-pill"
+            id="header-readiness"
+            data-action="focus-readiness"
+            data-band="ready"
+            aria-label="Readiness score"
+          >
+            <span class="pill-ring" aria-hidden="true"></span>
+            <span class="pill-score">--</span>
+          </button>
+
+          <button
+            type="button"
+            class="icon-btn"
+            data-action="open-profile"
+            aria-label="Athlete profile and calibration"
+            title="Athlete profile & calibration"
+          ></button>
+
+          <button
+            type="button"
+            class="icon-btn"
+            data-action="toggle-theme"
+            aria-label="Switch color theme"
+            title="Switch light / dark theme"
+          ></button>
+        </div>
+      </div>
+      </div>
+    </header>
+
+    <main id="main" tabindex="-1"></main>
+
+    <nav class="command-dock" aria-label="Main navigation">
+      <a href="#today" data-nav="today"><span>Today</span></a>
+      <a href="#program" data-nav="program"><span>Program</span></a>
+      <a href="#progress" data-nav="progress"><span>Progress</span></a>
+      <a href="#library" data-nav="library"><span>Library</span></a>
+    </nav>
+
+    <dialog id="player" class="player-dialog" closedby="closerequest" aria-labelledby="player-title"></dialog>
+    <dialog id="viewer" class="viewer-dialog" closedby="any" aria-labelledby="dialog-title"></dialog>
+    <dialog id="cmdk" class="cmdk-dialog" closedby="any" aria-labelledby="cmdk-title"></dialog>
+    <div id="notice" role="status" aria-live="polite" aria-atomic="true"></div>
+
+    <script type="module" src="app.mjs"></script>
+  </body>
+</html>

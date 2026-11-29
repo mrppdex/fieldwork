@@ -1,0 +1,114 @@
+march-reach — Brisk march in place with alternating overhead reaches.
+wrist-rock — On hands and knees, rock shoulders gently forward and back over palms.
+scapular-push-up — In a high plank or on knees, let chest sink slightly and push the floor away with straight arms.
+ankle-rock — In a staggered stance, drive front knee over toes without lifting heel.
+bodyweight-squat — Sit hips down between feet, then stand tall.
+split-squat — Keep both feet planted in a staggered stance, lower the back knee, pause, and stand through the front foot; switch sides.
+scapular-pull-up — From a pull-up bar with feet assisting if needed, lower shoulders away from ears with straight elbows, then release slowly.
+strict-pull-up — From a controlled hang on a pull-up bar, bend the elbows and pull until the chin clears the bar, then lower without swinging.
+board-hang — Feet-assisted two-handed hang from a large board edge with slightly engaged shoulders and no swinging; same motion on either board.
+bm-ramp-hang — Warm-up ramp: the same supported hang, gradually taking more weight through the hands at 40, 60 and 80% effort.
+bm-max-hang — Short hard hang on the large edge pair with active shoulders, staying below the point where the fingers open.
+bm-repeaters — Repeated 7 s on, 3 s off hangs on the large edge pair without stepping off the board between reps.
+bm-min-edge — Hangs on the smallest Beastmaker 2000 edge that still allows a controlled 10 s, with the fingers half-crimped and the shoulders active.
+bm-pocket — Two-finger pocket hang, middle and ring finger in the pocket with the other hand ready to assist.
+bm-3f-drag — Three-finger open-hand drag hang on the Beastmaker 3-finger pockets with straight fingers and active shoulders.
+bm-sloper-hang — Open-hand compression hang on the Beastmaker top slopers with engaged shoulders and steady wrist angle.
+bm-front2-pocket — Front-two (index and middle) pocket hang on the Beastmaker deep two-finger slots with strict shoulder engagement.
+bm-shallow-pocket — Middle-two shallow pocket hang on the lower Beastmaker two-finger pockets without letting the fingers hyperextend.
+bm-offset-hang — Asymmetric offset hang with the working hand on a lower small edge and the assisting hand higher on a larger edge; switch sides.
+bm-one-arm-hang — Single-arm hang from the center Beastmaker edge with pulley assistance or full bodyweight and anti-rotation shoulder lock; switch sides.
+bm-mono-hang — Controlled single-finger mono hang on the Beastmaker mono pockets with pulley support and strict tendon load cap.
+bm-back2-pocket — Back-two pocket hang (middle and ring, or ring and pinky) in an open-hand drag with strict load control and active shoulders.
+bm-center-edge — Narrow two-hand flat-edge hang on the Beastmaker central edge with elbows slightly bent and shoulders packed down.
+pinch-lift — Standing pinch block lift: pinch, stand tall and lower the block under control before setting it down.
+pinch-hold — Long pinch block hold at the side with a neutral wrist, ending as soon as the grip starts to slip.
+plate-pinch — Standing with pinch block at one side, pinch and hold it still, then switch hands.
+prone-w-pull — Lie face down, reach arms forward, then pull elbows down into a W while hovering hands above the floor.
+band-row — Seated with band looped around both shod feet, pull elbows back at ribs, then release slowly.
+reverse-lunge — Step backward, lower both knees, then push through front foot to stand.
+single-leg-bridge — Lie face up, one foot planted and other raised, lift hips and lower with control.
+calf-raise — Rise onto toes and lower slowly; two feet or one with light wall support.
+side-plank — Side-lying on forearm, lift hips and hold a straight line from knees or feet to shoulder.
+push-up — Lower chest and press back up, from knees or toes.
+tempo-push-up — In a straight-body push-up, lower for three seconds, pause briefly near the floor, then press up.
+dead-bug — Lie on back with arms up and knees bent, extend opposite arm and leg, then alternate.
+bear-weight-shift — Hover knees just over floor in quadruped and shift weight side to side over hands.
+pike-shoulder-tap — From an inverted V with feet on floor, shift toward one hand and tap opposite shoulder with the other.
+wall-handstand — Chest-to-wall handstand hold, pushing tall through shoulders; walk feet down to exit.
+wall-handstand-shift — Chest-to-wall handstand with toes lightly touching, shift weight side to side and optionally unweight one palm.
+handstand-step — In a freestanding handstand, take one to three small hand steps, then step down safely.
+childs-pose — Kneel, sit hips back toward heels, and reach arms forward while breathing slowly.
+hip-flexor-stretch — Half kneel, tuck pelvis, and shift forward slightly; switch sides.
+forearm-release — Open and close hands, shake them out, then gently circle wrists.
+arm-circles — Stand with arms out to the sides and circle both arms, reversing direction.
+prone-t-raise — Lie face down with arms out in a T, lift both arms slightly, then lower.
+bird-dog — From hands and knees, reach the opposite arm and leg long, then switch pairs.
+open-book — Lie on your side with bent knees stacked and sweep the top arm open as the chest rotates.
+standing-knee-hug — Stand tall, draw one knee in with both hands, then switch.
+lateral-lunge — Step wide, sit back over the stepping leg, and push back to standing before switching sides.
+single-leg-deadlift — Hinge on one leg with a soft knee, reaching the other heel back.
+bent-knee-calf-raise — Stay in a shallow knee bend as both heels lift and lower.
+side-lying-hip-abduction — Lie on your side and lift the straight top leg without rolling your hips.
+supine-hamstring-stretch — With one foot planted, support the opposite thigh and gently straighten the knee.
+good-morning — With feet planted and hands crossed at the chest, hinge at the hips, then stand tall.
+pike-push-up — From an inverted V, bend the elbows to lower the head slightly ahead of the hands, then press back up.
+tuck-hollow-hold — On your back, raise the shoulder blades and hold bent knees over your hips.
+hamstring-walkout — Lift into a low bridge, walk the heels out in small alternating steps, then walk back in.
+forearm-plank — Brace on forearms and toes with elbows beneath shoulders, then hold.
+hardstyle-plank — In a forearm plank, squeeze glutes and quads and draw elbows toward toes without moving; breathe through the short hold.
+kneeling-lat-stretch — On knees, reach forward and lower the chest while hips stay over knees.
+slow-mountain-climber — With hands planted in a high plank, draw one knee forward, return, and switch without hopping.
+skater-step — Step side to side and tap the trailing foot diagonally behind without hopping.
+pogo-hop — Make low two-foot hops, landing quietly with soft knees.
+step-jack — Step one foot out while both arms reach overhead, return, and switch sides.
+step-back-burpee — Squat to the floor, step back one foot at a time to plank, step back in, and stand.
+jumping-jack — Jump both feet out as arms reach overhead, then jump back to the starting stance.
+shadow-boxing — Alternate straight punches from a soft stance, returning each hand to guard.
+standing-cross-crunch — Lift one knee toward the opposite elbow, set it down, and switch without hopping.
+bm-density-hang — Continuous 20–30 s submaximal hang on the deep Beastmaker edge pair with packed shoulders and slight elbow bend to build tendon and capillary capacity.
+recruitment-pull — Dead-stop hang on a pull-up bar for 2 s, explode rapidly to chest-to-bar, pause 1 s at top, and lower for 3 s.
+lock-off-pull-up — Pull chin over the bar, lower to a strict 90° elbow lock-off for 3–5 s, then lower slowly to a full dead hang.
+frenchies — Pull to the top and pause 3 s, lower to 90° and pause 3 s, lower to 120° and pause 3 s, then repeat without stepping off.
+hanging-knee-to-bar — From a dead hang, tuck the pelvis under and raise knees or shins cleanly to touch the bar without swinging.
+bulgarian-split-squat — With rear foot elevated on a low box behind you, lower smoothly into a deep single-leg squat and drive through the front heel; switch sides.
+nordic-hamstring — Kneeling with heels anchored, keep a rigid line from knees to head and lower forward under eccentric control before catching with your hands.
+copenhagen-plank — Side plank with the top inner ankle or knee supported on a low box, lifting hips straight while hovering the bottom leg; switch sides.
+skater-bound — Explosive lateral single-leg bound with a brief flight phase, sticking each landing quietly for one second with knee aligned over toes.
+single-leg-pogo — Quick elastic ankle hops on one foot with minimal ground contact time and opposite knee tucked; switch legs.
+high-knee-sprint — Rapid in-place sprint driving knees to hip height with crisp arm swing and tall posture.
+burpee — Squat to hands, snap feet back to plank, touch chest to floor, snap feet forward, and jump vertically with arms overhead.
+sprawl-jump — Snap hands down and kick feet back into a crisp athletic plank without a push-up, snap feet wide, and explode into a jump squat.
+mountain-climber-sprint — In a strong high plank, drive knees toward chest in rapid alternating sprint rhythm while keeping hips flat.
+jump-lunge — Drop into a split lunge and explode upward, switching legs cleanly mid-air and landing softly into the next rep.
+jump-squat — Squat to parallel with control, then drive powerfully through the floor into a vertical jump and absorb softly.
+archer-push-up — Wide-hand push-up shifting chest toward one hand while keeping the opposite arm straight; switch sides.
+pseudo-planche-push-up — Hands turned out near the waist with shoulders leaned well ahead of the wrists; lower chest smoothly and press back up.
+bar-dip — From top support on a straight pull-up bar, lower shoulders smoothly below elbows and press back to full lockout.
+wall-hspu — In a chest-to-wall handstand, lower head with elbows tucked to a controlled tripod touch and press back to tall overhead lockout.
+archer-pull-up — Wide grip on the pull-up bar, pull chest toward one hand while keeping the opposite arm straight; switch sides.
+explosive-pull-up — From a dead hang, drive elbows forcefully down to bring sternum to the bar with an athletic hollow snap, then lower under control.
+pistol-squat — Balance on one leg with the free leg extended forward, squat all the way down under control, and stand tall; switch sides.
+v-up — From a supine hollow position, snap torso and straight legs up together to touch toes at the peak, then lower under control.
+l-sit-hold — Seated with palms pressed into the floor beside hips, depress shoulders and lift hips and straight legs into an L-hold.
+dragon-flag-tuck — Supine holding a sturdy anchor behind head, press into upper-back shoulder stand with tucked knees and lower a rigid trunk slowly.
+scorpions — Lie face down with arms out in a T, lift one leg and sweep the foot across toward the opposite hand while keeping shoulders grounded, then alternate sides.
+inchworm-push-up — From standing, hinge to touch the floor, walk hands out to a high plank, perform a controlled push-up, and walk hands back to stand.
+assisted-stand-up — From a seated deep crouch with hands behind hips on the mat, press through hands and shift weight forward over feet to stand tall, then lower with control.
+table-twist — From a reverse tabletop bridge, lift one hand and reach overhead across the chest while rotating the torso, then return and alternate sides.
+ground-superman — Lie face down with arms extended overhead and legs straight, simultaneously lift chest, arms, and legs off the mat, pause, and lower.
+supine-side-stretch — Lie on your back with arms in a T, bend one knee and sweep it across the body toward the floor while keeping both shoulders grounded; switch sides.
+cobra-stretch — Lie face down with hands under shoulders, press chest gently upward while keeping hips grounded and shoulders away from ears.
+worlds-greatest-stretch — Step into a deep runner's lunge, drop the inside elbow toward the front instep, then rotate the chest open reaching that arm overhead; switch sides.
+forearm-stretch — Kneel on hands and knees with palms planted flat and elbows straight, gently shift hips back toward heels to stretch the forearms.
+calf-roll — Seated with hands supporting behind hips and one calf resting on a foam roller, roll smoothly forward and back along the calf; switch sides.
+wall-lat-stretch — Stand beside a wall with the inside arm reaching overhead against the wall, gently lean hips away to lengthen the lat; switch sides.
+cat-cow — On hands and knees, alternate between rounding the spine upward while tucking the chin and arching gently while lifting the chest.
+down-dog-to-cobra — Flow from an inverted-V downward dog through a high plank into a gentle cobra chest lift, then press back up.
+lunge-and-reach — From an active runner's lunge with hands framing the front foot, dynamically reach the inside arm overhead with torso rotation, then lower; switch sides.
+bicycle-crunch — Supine with shoulder blades lifted and hands behind head, alternate bringing one knee toward the chest while extending the opposite leg low.
+chin-up — Hang from a pull-up bar with a shoulder-width underhand grip, pull chin cleanly above the bar, and lower under control.
+dumbbell-crunch — Supine with knees bent and feet flat, hold a dumbbell across the chest and curl shoulder blades off the mat with control.
+alternating-one-arm-hang — From a two-hand hang on a pull-up bar, shift weight onto one arm and release the other hand to your side, re-grip, and alternate.
+plate-sit-up — Supine with knees bent, hold a weight plate and curl up to a tall seated position while pressing the plate overhead, then lower slowly.
+squat-reverse-lunge — Perform a controlled bodyweight squat, stand tall, step back into a reverse lunge, return, and alternate legs after each squat.

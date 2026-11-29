@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run Fieldwork unit tests
+        run: npm test
+
+      - name: Warn if runtime assets changed without sw.js CACHE bump
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            CHANGED=$(git diff --name-only HEAD~1 HEAD)
+            RUNTIME=$(echo "$CHANGED" | grep -E '^(index\.html|styles\.css|app\.mjs|icons\.mjs|engine\.mjs|adaptive\.mjs|demos\.mjs|viewer3d\.mjs|motions3d\.mjs|art/|icon|manifest\.webmanifest)' || true)
+            SW_CHANGED=$(echo "$CHANGED" | grep -E '^sw\.js$' || true)
+            if [ -n "$RUNTIME" ] && [ -z "$SW_CHANGED" ]; then
+              echo "::warning file=sw.js::Runtime assets changed without updating sw.js CACHE version. Installed PWAs may serve stale cached assets."
+            fi
+          fi

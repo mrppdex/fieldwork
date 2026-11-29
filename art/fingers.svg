@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="850" height="280" viewBox="0 0 850 280" role="img" aria-label="Hangboard mounted on a dark wall">
+  <defs>
+    <linearGradient id="fng-wall" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#23443f"/><stop offset="1" stop-color="#2f5052"/>
+    </linearGradient>
+    <linearGradient id="fng-wood" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7b5f3f"/><stop offset="1" stop-color="#5c4429"/>
+    </linearGradient>
+    <pattern id="fng-grain" width="9" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(4)">
+      <path d="M0 1h9M0 4h6" stroke="#463321" stroke-width=".5" opacity=".55"/>
+    </pattern>
+    <filter id="fng-chalk" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency=".9" numOctaves="2" seed="5"/>
+      <feColorMatrix type="matrix" values="0 0 0 0 .95 0 0 0 0 .93 0 0 0 0 .88 .5 0 0 0 -.2"/>
+    </filter>
+  </defs>
+  <path fill="url(#fng-wall)" d="M0 0h850v280H0Z"/>
+  <path fill="#3a5b5b" d="M0 0h850v96c-142 26-243-16-372-4C330 103 160 92 0 128Z"/>
+  <path d="M60 60h140m-90 12h180m-120 14h96m640-38h110m-80 12h96" fill="none" stroke="#7c9691" stroke-width=".9" opacity=".45"/>
+  <path fill="#1e3a36" d="M0 208h850v72H0Z"/>
+  <path d="M0 208h850" stroke="#162e2b" stroke-width="2"/>
+
+  <!-- mounted board -->
+  <g transform="translate(305 30) scale(0.72)">
+  <rect x="228" y="96" width="394" height="86" rx="10" fill="#3a2b1b" opacity=".5"/>
+  <rect x="224" y="90" width="394" height="86" rx="10" fill="url(#fng-wood)"/>
+  <rect x="224" y="90" width="394" height="86" rx="10" fill="url(#fng-grain)"/>
+  <rect x="224" y="90" width="394" height="86" rx="10" fill="none" stroke="#4a3623" stroke-width="2"/>
+
+  <!-- upper row: jugs -->
+  <rect x="240" y="102" width="78" height="17" rx="8" fill="#9c4626"/>
+  <rect x="336" y="102" width="52" height="17" rx="8" fill="#75553a"/>
+  <rect x="404" y="102" width="52" height="17" rx="8" fill="#75553a"/>
+  <rect x="472" y="102" width="52" height="17" rx="8" fill="#75553a"/>
+  <rect x="540" y="102" width="62" height="17" rx="8" fill="#9c4626"/>
+
+  <!-- middle row: highlighted edge pair -->
+  <rect x="246" y="130" width="70" height="15" rx="7" fill="#2d6b50"/>
+  <rect x="330" y="130" width="46" height="15" rx="7" fill="#75553a"/>
+  <rect x="392" y="130" width="46" height="15" rx="7" fill="#75553a"/>
+  <rect x="454" y="130" width="46" height="15" rx="7" fill="#75553a"/>
+  <rect x="516" y="130" width="46" height="15" rx="7" fill="#75553a"/>
+  <rect x="378" y="130" width="22" height="15" rx="7" fill="#2d6b50"/>
+
+  <!-- lower row: small edges -->
+  <rect x="256" y="156" width="40" height="12" rx="6" fill="#75553a"/>
+  <rect x="312" y="156" width="40" height="12" rx="6" fill="#75553a"/>
+  <rect x="368" y="156" width="40" height="12" rx="6" fill="#75553a"/>
+  <rect x="424" y="156" width="40" height="12" rx="6" fill="#75553a"/>
+  <rect x="480" y="156" width="40" height="12" rx="6" fill="#75553a"/>
+  <rect x="536" y="156" width="40" height="12" rx="6" fill="#75553a"/>
+
+  <!-- hanging arm with open-handed grip -->
+  <path d="M402 130c-2 18 4 30 14 40" fill="none" stroke="#ded0ad" stroke-width="17" stroke-linecap="round"/>
+  <circle cx="418" cy="176" r="12" fill="#ded0ad"/>
+  <path d="M412 128h14m-12-6h12" stroke="#ded0ad" stroke-width="6" stroke-linecap="round"/>
+  <path d="M420 190v46m0 0-14 30m14-30 16 30" fill="none" stroke="#ded0ad" stroke-width="15" stroke-linecap="round" opacity=".55"/>
+
+  </g>
+  <rect x="0" y="0" width="850" height="280" filter="url(#fng-chalk)" opacity=".3"/>
+  <path d="M660 60a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm96 36a2.4 2.4 0 1 0 0-5 2.4 2.4 0 0 0 0 5Zm-150 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z" fill="#dfd8c2" opacity=".55"/>
+</svg>

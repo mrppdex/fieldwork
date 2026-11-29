@@ -1,0 +1,64 @@
+import http from "node:http";
+import { readFile } from "node:fs/promises";
+import { extname } from "node:path";
+
+const argv = process.argv.slice(2),
+  arg = (key) => {
+    const i = argv.indexOf(key);
+    return i < 0 ? undefined : argv[i + 1];
+  };
+const port = Number(arg("--port") || process.env.PORT || 5173);
+const host =
+  arg("--host")?.startsWith("--") || argv.at(-1) === "--host"
+    ? "0.0.0.0"
+    : arg("--host") || "127.0.0.1";
+const mime = {
+  ".html": "text/html",
+  ".mjs": "text/javascript",
+  ".js": "text/javascript",
+  ".svg": "image/svg+xml",
+  ".css": "text/css",
+  ".webmanifest": "application/manifest+json",
+  ".png": "image/png",
+  ".txt": "text/plain",
+};
+const files = new Set([
+  "index.html",
+  "styles.css",
+  "app.mjs",
+  "icons.mjs",
+  "engine.mjs",
+  "adaptive.mjs",
+  "demos.mjs",
+  "viewer3d.mjs",
+  "motions3d.mjs",
+  "art/beastmaker-1000.svg",
+  "art/beastmaker-2000.svg",
+  "art/board-art-license.txt",
+  "art/fingers.svg",
+  "manifest.webmanifest",
+  "sw.js",
+  "icon.svg",
+  "icon-192.png",
+  "icon-512.png",
+  ...["climb", "run", "cali", "hands"].map((id) => `art/${id}.svg`),
+]);
+http
+  .createServer(async (req, res) => {
+    try {
+      if (!req.url || req.url.startsWith("//")) throw Error();
+      const name =
+        new URL(req.url, "http://localhost").pathname.slice(1) || "index.html";
+      if (!files.has(name)) throw Error();
+      const data = await readFile(new URL(name, import.meta.url));
+      res.writeHead(200, {
+        "Content-Type": mime[extname(name)],
+        "Cache-Control": "no-cache",
+      });
+      res.end(data);
+    } catch {
+      res.writeHead(404);
+      res.end("Not found");
+    }
+  })
+  .listen(port, host, () => console.log(`Fieldwork: http://${host}:${port}`));

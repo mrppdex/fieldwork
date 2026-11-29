@@ -1,0 +1,5 @@
+node_modules/
+tools/blender/exports/
+tools/blender/renders/
+tools/blender/__pycache__/
+.DS_Store

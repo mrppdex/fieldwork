@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="850" height="280" viewBox="0 0 850 280">
+  <defs>
+    <path id="cedar" d="M0 0c-2 11-6 19-13 27l9-3c-4 9-10 18-21 25l14-5c-4 9-11 17-20 22l14-4c-4 9-13 19-23 25 9-2 21-6 27-12-4 11-15 23-28 28 14-2 29-9 37-18l-1 29-5 8h19l-5-8-1-31c8 8 21 14 36 15-13-6-21-14-26-24 8 5 15 8 26 8-9-5-17-13-21-22l13 4C22 55 15 48 11 39l12 4C13 35 8 26 5 17l7 3C7 15 3 8 0 0Z"/>
+    <g id="etched">
+      <use href="#cedar" fill="#223e32"/>
+      <path d="M1 22 4 114l3 6H-2L0 78Zm-2 29-14 12 14-7Zm3 13 18 11L2 68Zm-4 12-21 16 20-11Zm5 4 19 10-19-6Z" fill="#a6a076" opacity=".61"/>
+      <path d="m0 31-8 10m9-2 8 9m-9-2-9 11m12-2 12 9m-16-1-12 11m16-3 18 11m-24 3-12 10m18-8 12 6M1 92v15" fill="none" stroke="#c3ad80" stroke-width=".68" opacity=".49"/>
+    </g>
+    <path id="fern" d="M0 0C-1-13-8-25-18-32M0 0c2-14 9-24 20-29M0 0c-5-9-11-12-22-15m22 15c7-9 14-13 26-14M0 0q-3-21 3-33M-10-24l-6-1m9 5-9-2m12 7-9-2m2-2-1-8m6 13 1-8m12 8 11-5m-8 1 2-8m3 4 7-1m-4-2 1-4M1-20l-4-7m4 4 6-5m-6 9 6-6m-11 9-3-7m25 12 4-6m-9 8 8-1m-33 1-4-6m4 7-7-2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+    <pattern id="woodcut" width="8" height="6" patternTransform="rotate(68)" patternUnits="userSpaceOnUse"><path d="M1 0v6m3-6v4m2-2v4" stroke="#bdba88" stroke-width=".65"/></pattern>
+    <filter id="grain" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".82" numOctaves="3" seed="42"/>
+      <feColorMatrix type="matrix" values="0 0 0 0 .94  0 0 0 0 .86  0 0 0 0 .65  .58 0 0 0 -.18"/>
+    </filter>
+  </defs>
+  <path fill="#224538" d="M0 0h850v280H0Z"/>
+  <path fill="#466851" d="M296 0h554v187c-87-79-176-96-290-99C474 86 407 67 296 0Z"/>
+  <path fill="#74856a" d="M453 0h397v132c-92-65-172-49-253-66C540 54 497 29 453 0Z"/>
+  <path fill="#959774" d="M574 0h276v75c-73-31-118-21-167-32C635 32 610 13 574 0Z"/>
+  <circle cx="651" cy="55" r="21" fill="#edb286"/>
+  <path fill="none" stroke="#dad1a8" stroke-width=".8" opacity=".5" d="M499 39h79m-54 4h68m-44 4h25m124-21h74m-41 4h64m-104 34h139m-102 4h50m-169 4h56"/>
+  <path fill="#607c64" d="m364 145 71-45 30-4 41-31 37 28 20 5 43 39 24 10 52-39 28-5 35-31 32-18 21-19 24 11 28 3v159H364Z"/>
+  <path fill="#8b9676" d="m512 74 31 19 20 5 43 39 24 10-32-2-19-16-27-8-20-22ZM690 105l20-2 35-31 32-18 21-19 24 11 28 3v11l-35-3-18-10-12 19-21 9-22 25-27 7-12 10Z"/>
+  <path fill="#3b634e" d="M0 72c67 6 119-31 190-20s107 49 173 62c57 12 105-15 147 0s74 54 128 57c58 4 119-59 212-62v171H0Z"/>
+  <g fill="#4d735b">
+    <use href="#cedar" transform="translate(469 85) scale(.37)"/><use href="#cedar" transform="translate(486 82) scale(.42)"/><use href="#cedar" transform="translate(501 75) scale(.5)"/><use href="#cedar" transform="translate(517 91) scale(.4)"/><use href="#cedar" transform="translate(530 88) scale(.49)"/><use href="#cedar" transform="translate(544 100) scale(.43)"/><use href="#cedar" transform="translate(561 108) scale(.42)"/><use href="#cedar" transform="translate(573 107) scale(.48)"/><use href="#cedar" transform="translate(589 120) scale(.45)"/><use href="#cedar" transform="translate(604 109) scale(.54)"/><use href="#cedar" transform="translate(623 127) scale(.39)"/><use href="#cedar" transform="translate(640 121) scale(.42)"/><use href="#cedar" transform="translate(656 110) scale(.5)"/><use href="#cedar" transform="translate(672 118) scale(.44)"/><use href="#cedar" transform="translate(692 91) scale(.62)"/><use href="#cedar" transform="translate(712 111) scale(.51)"/><use href="#cedar" transform="translate(726 87) scale(.71)"/><use href="#cedar" transform="translate(754 93) scale(.58)"/>
+  </g>
+  <path fill="#335744" d="M0 104c100 17 147-55 246-34 109 23 123 87 250 85 64-1 100 28 139 32s146-26 215-49v142H0Z"/>
+  <path fill="#2b4e3f" d="M0 128c100 13 178-41 275-17 72 17 102 38 153 58 63 24 133 13 195 27 80 19 155-13 227-43v127H0Z"/>
+  <path fill="#224237" d="M0 144c120 28 195-34 295-7 77 21 133 64 225 66 97 2 181 24 330-50v127H0Z"/>
+  <g fill="#2d5140">
+    <use href="#cedar" transform="translate(405 120) scale(.63)"/><use href="#cedar" transform="translate(435 96) scale(.9)"/><use href="#cedar" transform="translate(452 133) scale(.7)"/><use href="#cedar" transform="translate(477 106) scale(.84)"/><use href="#cedar" transform="translate(495 140) scale(.58)"/><use href="#cedar" transform="translate(516 124) scale(.78)"/><use href="#cedar" transform="translate(542 144) scale(.63)"/><use href="#cedar" transform="translate(563 151) scale(.55)"/><use href="#cedar" transform="translate(585 143) scale(.65)"/><use href="#cedar" transform="translate(698 115) scale(.91)"/><use href="#cedar" transform="translate(725 95) scale(1.01)"/><use href="#cedar" transform="translate(764 117) scale(.84)"/>
+  </g>
+  <path fill="#365e49" d="M370 251c72-38 162-46 250-53 96-8 161-43 230-40v122H370Z"/>
+  <path fill="#658777" d="M531 280c-4-16 42-28 78-39 16-5 59-18 58-25s-19-9-52-13c30-3 61 1 69 11 7 8-19 21-50 33-26 10-38 21-30 33Z"/>
+  <path d="M544 280c1-11 31-23 61-33m9-3c42-14 69-26 63-31m-88 67c-4-13 12-21 25-27m20-8 15-6m-89 24 15-6m72-28 11-5" fill="none" stroke="#d4c9a0" stroke-width="1.1" opacity=".72"/>
+  <path fill="#a9a379" d="m472 254 35-16 23 1 24 14-40 4-20 8Zm155 7 27-17 27-9 19 3 26 16-38 4-18 9Z"/>
+  <path fill="#d4c7a0" d="m475 253 32-15 23 1 12 8-21-1-16 8-14-3Zm158 4 21-13 27-9 19 3 15 9-26-5-16 7-12 1-12 8Z"/>
+  <path fill="#62725a" d="m494 265 20-8 40-4-18 11-33 8Zm176 2 18-9 38-4-24 14-25 4Z"/>
+  <path fill="#1b392f" d="M0 161c108 11 180-19 254 0 78 20 102 56 191 65 36 4 62 2 92 14-52 5-83 24-112 40H0Z"/>
+  <path fill="url(#woodcut)" opacity=".17" d="M0 181c89 20 177-29 265 1 78 26 111 48 198 48 15 0 26 3 40 7-39 7-62 16-84 27H0Z"/>
+  <path fill="#172f28" d="M0 205c60 9 141-14 218-10 85 5 118 51 202 58 30 3 47-2 67-2l-62 29H0Z"/>
+  <path d="M0 193c90 13 162-22 238-10 78 12 122 51 203 54m-299-47c35-5 69-9 99-3m-89 26c95-13 149 18 206 34m-22 8c35 14 56 14 84 12m-405-37c69 10 117-17 198-13" fill="none" stroke="#9d9e76" stroke-width=".8" opacity=".34"/>
+  <use href="#etched" transform="translate(750 42) scale(1.55)"/>
+  <use href="#etched" transform="translate(825 -11) scale(2.15)"/>
+  <path fill="#192f28" d="M650 280c26-19 56-38 91-39 37-2 55-24 109-31v70Z"/>
+  <path fill="url(#woodcut)" opacity=".33" d="M668 280c21-13 45-33 76-34 41-2 64-22 106-27v38c-61-7-86 9-120 23Z"/>
+  <path fill="#365442" d="M688 280c55-31 92-28 162-45v9c-54 17-98 15-137 36Z"/>
+  <g color="#8b9466" opacity=".9">
+    <use href="#fern" transform="translate(686 273) scale(.65)"/><use href="#fern" transform="translate(723 264) scale(.8)"/><use href="#fern" transform="translate(769 253) scale(.58)"/><use href="#fern" transform="translate(800 270) scale(1.15)"/><use href="#fern" transform="translate(833 255) scale(.9)"/>
+  </g>
+  <g color="#627f5f" opacity=".63">
+    <use href="#fern" transform="translate(42 277) scale(1.08)"/><use href="#fern" transform="translate(75 278) scale(.64)"/><use href="#fern" transform="translate(387 270) scale(.65)"/><use href="#fern" transform="translate(434 254) scale(.52)"/>
+  </g>
+  <rect width="850" height="280" filter="url(#grain)" opacity=".46"/>
+</svg>

@@ -1,0 +1,2728 @@
+import {
+  buildSession,
+  climbingGrades,
+  effortLevels,
+  equipment,
+  fingerWorkouts,
+  getExerciseById,
+  getExerciseCatalog,
+  getExercisePrescription,
+  getFingerHoldMeta,
+  plans,
+  sessionVariants,
+} from './engine.mjs';
+
+export { climbingGrades };
+export const SCHEMA_VERSION = 2;
+
+export const TRAINING_GOALS = [
+  {
+    id: 'strength',
+    name: 'Max Strength',
+    description: 'Prioritize force output, lower reps, longer rests, and heavier progressions.',
+    repRange: [3, 8],
+    rirTarget: 2,
+    restScale: 1.15,
+  },
+  {
+    id: 'hypertrophy',
+    name: 'Muscle & Capacity',
+    description: 'Higher volume sets with controlled tempo to build tissue resilience and muscle.',
+    repRange: [8, 15],
+    rirTarget: 2,
+    restScale: 1.0,
+  },
+  {
+    id: 'power_endurance',
+    name: 'Strength Endurance',
+    description: 'Sustain high-quality output under fatigue with shorter rests and repeaters.',
+    repRange: [10, 18],
+    rirTarget: 2,
+    restScale: 0.9,
+  },
+  {
+    id: 'skill',
+    name: 'Skill & Control',
+    description: 'High-quality neural practice with generous recovery and crisp movement standards.',
+    repRange: [4, 8],
+    rirTarget: 3,
+    restScale: 1.1,
+  },
+];
+
+export const EXPERIENCE_TIERS = [
+  {
+    id: 'beginner',
+    name: 'Foundation',
+    description: 'Building consistent movement patterns and joint tolerance.',
+    defaultEffort: 'standard',
+    weeklyCap: 4,
+  },
+  {
+    id: 'intermediate',
+    name: 'Intermediate',
+    description: 'Comfortable with core progressions and structured waves.',
+    defaultEffort: 'hard',
+    weeklyCap: 5,
+  },
+  {
+    id: 'advanced',
+    name: 'Advanced',
+    description: 'High training age, ready for heavy hangs, strict lifts, and autoregulation.',
+    defaultEffort: 'advanced',
+    weeklyCap: 6,
+  },
+];
+
+export const BODY_ZONES = [
+  { id: 'fingers', name: 'Fingers & Pulleys', region: 'upper' },
+  { id: 'wrists', name: 'Wrists & Forearms', region: 'upper' },
+  { id: 'elbows', name: 'Elbows', region: 'upper' },
+  { id: 'shoulders', name: 'Shoulders', region: 'upper' },
+  { id: 'upper_back', name: 'Upper Back & Lats', region: 'upper' },
+  { id: 'lower_back', name: 'Lower Back', region: 'core' },
+  { id: 'hips', name: 'Hips & Glutes', region: 'lower' },
+  { id: 'knees', name: 'Knees', region: 'lower' },
+  { id: 'ankles_calves', name: 'Ankles & Calves', region: 'lower' },
+];
+
+export const MOVEMENT_PATTERNS = [
+  { id: 'pull', label: 'Pulling' },
+  { id: 'push', label: 'Pushing' },
+  { id: 'squat', label: 'Squat / Knee' },
+  { id: 'hinge', label: 'Hinge / Posterior' },
+  { id: 'core', label: 'Core & Brace' },
+  { id: 'grip', label: 'Fingers & Grip' },
+  { id: 'calf_ankle', label: 'Calves & Ankles' },
+  { id: 'balance_skill', label: 'Skill & Inversion' },
+  { id: 'conditioning', label: 'Conditioning' },
+  { id: 'mobility', label: 'Mobility & Prep' },
+];
+
+export const MESOCYCLE_PHASES = {
+  accumulation: {
+    id: 'accumulation',
+    name: 'Accumulation',
+    volumeFactor: 1.0,
+    intensityRpeTarget: 7.5,
+    rirTarget: 3,
+    focusNote: 'Build work capacity and crisp technique with moderate reserve.',
+  },
+  intensification: {
+    id: 'intensification',
+    name: 'Intensification',
+    volumeFactor: 0.95,
+    intensityRpeTarget: 8.2,
+    rirTarget: 2,
+    focusNote: 'Push load, edge difficulty, or harder progressions while keeping form sharp.',
+  },
+  peak: {
+    id: 'peak',
+    name: 'Peak & Benchmark',
+    volumeFactor: 0.85,
+    intensityRpeTarget: 8.8,
+    rirTarget: 1,
+    focusNote: 'Express top-end strength and test benchmarks before deloading.',
+  },
+  deload: {
+    id: 'deload',
+    name: 'Deload & Tendon Recovery',
+    volumeFactor: 0.65,
+    intensityRpeTarget: 6.0,
+    rirTarget: 4,
+    focusNote: 'Trim volume by ~35% and hold loads steady so tendons and CNS supercompensate.',
+  },
+};
+
+export const DEFAULT_CHECKIN = {
+  sleep: 4,
+  energy: 4,
+  motivation: 4,
+  soreness: {},
+};
+
+const HANG_DRILL_IDS = new Set([
+  'board-hang',
+  'bm-ramp-hang',
+  'bm-max-hang',
+  'bm-density-hang',
+  'bm-repeaters',
+  'bm-min-edge',
+  'bm-pocket',
+  'bm-3f-drag',
+  'bm-sloper-hang',
+  'bm-front2-pocket',
+  'bm-back2-pocket',
+  'bm-shallow-pocket',
+  'bm-center-edge',
+  'bm-offset-hang',
+  'bm-one-arm-hang',
+  'bm-mono-hang',
+]);
+
+const HEAVY_FINGER_IDS = new Set([
+  'bm-max-hang',
+  'bm-density-hang',
+  'bm-repeaters',
+  'bm-min-edge',
+  'bm-pocket',
+  'board-hang',
+  'bm-3f-drag',
+  'bm-sloper-hang',
+  'bm-front2-pocket',
+  'bm-back2-pocket',
+  'bm-shallow-pocket',
+  'bm-center-edge',
+  'bm-offset-hang',
+  'bm-one-arm-hang',
+  'bm-mono-hang',
+]);
+
+// Sports-science profile for every exercise in motion-ids.txt (all 114 IDs).
+export const EXERCISE_PROFILES = {
+  // Warm-up / mobility
+  'march-reach': { pattern: 'mobility', stressZones: ['ankles_calves'], unit: 'seconds', defaultHoldSec: 50, metabolicWeight: 0.5, regressions: [], progressions: ['step-jack'], jointFriendlySwaps: {} },
+  'wrist-rock': { pattern: 'mobility', stressZones: ['wrists'], unit: 'reps', defaultReps: 8, metabolicWeight: 0.4, regressions: ['forearm-release'], progressions: [], jointFriendlySwaps: { wrists: 'forearm-release' } },
+  'scapular-push-up': { pattern: 'push', stressZones: ['wrists', 'shoulders'], unit: 'reps', defaultReps: 8, metabolicWeight: 0.7, regressions: ['arm-circles'], progressions: ['push-up'], jointFriendlySwaps: { wrists: 'dead-bug', shoulders: 'dead-bug' } },
+  'ankle-rock': { pattern: 'mobility', stressZones: ['ankles_calves'], unit: 'reps', defaultReps: 8, metabolicWeight: 0.4, regressions: ['standing-knee-hug'], progressions: [], jointFriendlySwaps: {} },
+  'arm-circles': { pattern: 'mobility', stressZones: ['shoulders'], unit: 'seconds', defaultHoldSec: 25, metabolicWeight: 0.4, regressions: [], progressions: [], jointFriendlySwaps: {} },
+  'standing-knee-hug': { pattern: 'mobility', stressZones: ['hips'], unit: 'reps', defaultReps: 6, metabolicWeight: 0.4, regressions: [], progressions: [], jointFriendlySwaps: {} },
+  'good-morning': { pattern: 'hinge', stressZones: ['lower_back', 'hips'], unit: 'reps', defaultReps: 8, metabolicWeight: 0.7, regressions: ['single-leg-bridge'], progressions: ['single-leg-deadlift'], jointFriendlySwaps: { lower_back: 'single-leg-bridge', hips: 'dead-bug' } },
+  'step-jack': { pattern: 'conditioning', stressZones: ['shoulders', 'ankles_calves'], unit: 'seconds', defaultHoldSec: 25, metabolicWeight: 1.0, regressions: ['march-reach'], progressions: ['jumping-jack', 'step-back-burpee'], jointFriendlySwaps: { shoulders: 'march-reach', ankles_calves: 'shadow-boxing' } },
+
+  // Finger & grip drills
+  'board-hang': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows', 'shoulders'], unit: 'kg_hang', defaultHoldSec: 5, pctOfMax: 0.65, metabolicWeight: 0.7, gripAxis: 'half_crimp', regressions: ['forearm-release'], progressions: ['bm-density-hang', 'bm-max-hang'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', shoulders: 'dead-bug', wrists: 'prone-w-pull' } },
+  'bm-ramp-hang': { pattern: 'grip', stressZones: ['fingers', 'wrists'], unit: 'kg_hang', defaultHoldSec: 10, pctOfMax: 0.6, metabolicWeight: 0.6, gripAxis: 'half_crimp', regressions: ['forearm-release'], progressions: ['bm-density-hang', 'bm-max-hang'], jointFriendlySwaps: { fingers: 'forearm-release', wrists: 'forearm-release' } },
+  'bm-max-hang': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows', 'shoulders'], unit: 'kg_hang', defaultHoldSec: 10, pctOfMax: 0.92, metabolicWeight: 0.8, gripAxis: 'half_crimp', regressions: ['bm-density-hang', 'board-hang'], progressions: ['bm-min-edge'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull', shoulders: 'dead-bug' } },
+  'bm-density-hang': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows', 'shoulders'], unit: 'kg_hang', defaultHoldSec: 25, pctOfMax: 0.68, metabolicWeight: 0.9, gripAxis: 'half_crimp', regressions: ['board-hang', 'bm-ramp-hang'], progressions: ['bm-repeaters', 'bm-max-hang'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull', shoulders: 'dead-bug' } },
+  'bm-repeaters': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows'], unit: 'kg_hang', defaultHoldSec: 60, pctOfMax: 0.72, metabolicWeight: 1.0, gripAxis: 'half_crimp', regressions: ['bm-density-hang', 'board-hang'], progressions: ['bm-max-hang'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull' } },
+  'bm-min-edge': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows'], unit: 'kg_hang', defaultHoldSec: 10, pctOfMax: 0.85, metabolicWeight: 0.8, gripAxis: 'half_crimp', regressions: ['bm-max-hang', 'board-hang'], progressions: ['bm-one-arm-hang'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull' } },
+  'bm-pocket': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows'], unit: 'kg_hang', defaultHoldSec: 10, pctOfMax: 0.78, metabolicWeight: 0.8, gripAxis: 'pocket_2f', regressions: ['bm-front2-pocket', 'board-hang'], progressions: ['bm-shallow-pocket'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull' } },
+  'bm-3f-drag': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows'], unit: 'kg_hang', defaultHoldSec: 10, pctOfMax: 0.84, metabolicWeight: 0.8, gripAxis: 'open_drag', regressions: ['board-hang'], progressions: ['bm-max-hang', 'bm-one-arm-hang'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull' } },
+  'bm-sloper-hang': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'shoulders'], unit: 'kg_hang', defaultHoldSec: 10, pctOfMax: 0.80, metabolicWeight: 0.8, gripAxis: 'sloper', regressions: ['board-hang'], progressions: ['bm-max-hang'], jointFriendlySwaps: { fingers: 'prone-w-pull', wrists: 'prone-w-pull', shoulders: 'dead-bug' } },
+  'bm-front2-pocket': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows'], unit: 'kg_hang', defaultHoldSec: 10, pctOfMax: 0.80, metabolicWeight: 0.8, gripAxis: 'pocket_2f', regressions: ['bm-3f-drag', 'board-hang'], progressions: ['bm-pocket', 'bm-shallow-pocket'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull' } },
+  'bm-back2-pocket': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows'], unit: 'kg_hang', defaultHoldSec: 10, pctOfMax: 0.78, metabolicWeight: 0.8, gripAxis: 'pocket_2f', regressions: ['bm-front2-pocket', 'bm-3f-drag'], progressions: ['bm-shallow-pocket'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull' } },
+  'bm-shallow-pocket': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows'], unit: 'kg_hang', defaultHoldSec: 10, pctOfMax: 0.75, metabolicWeight: 0.8, gripAxis: 'pocket_2f', regressions: ['bm-pocket', 'bm-front2-pocket'], progressions: ['bm-mono-hang'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull' } },
+  'bm-center-edge': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows', 'shoulders'], unit: 'kg_hang', defaultHoldSec: 10, pctOfMax: 0.88, metabolicWeight: 0.8, gripAxis: 'half_crimp', regressions: ['bm-max-hang', 'board-hang'], progressions: ['bm-min-edge', 'bm-one-arm-hang'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull', shoulders: 'dead-bug' } },
+  'bm-offset-hang': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows', 'shoulders'], unit: 'kg_hang', defaultHoldSec: 10, pctOfMax: 0.86, metabolicWeight: 0.8, gripAxis: 'half_crimp', regressions: ['bm-max-hang'], progressions: ['bm-one-arm-hang'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull', shoulders: 'dead-bug' } },
+  'bm-one-arm-hang': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows', 'shoulders'], unit: 'kg_hang', defaultHoldSec: 7, pctOfMax: 0.92, metabolicWeight: 0.9, gripAxis: 'half_crimp', regressions: ['bm-offset-hang', 'bm-max-hang'], progressions: [], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull', shoulders: 'dead-bug' } },
+  'bm-mono-hang': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows'], unit: 'kg_hang', defaultHoldSec: 8, pctOfMax: 0.72, metabolicWeight: 0.8, gripAxis: 'open_drag', regressions: ['bm-shallow-pocket', 'bm-pocket'], progressions: [], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull' } },
+  'pinch-lift': { pattern: 'grip', stressZones: ['fingers', 'wrists'], unit: 'seconds', defaultHoldSec: 8, metabolicWeight: 0.8, gripAxis: 'pinch', regressions: ['plate-pinch'], progressions: [], jointFriendlySwaps: { fingers: 'prone-w-pull', wrists: 'prone-w-pull' } },
+  'pinch-hold': { pattern: 'grip', stressZones: ['fingers', 'wrists'], unit: 'seconds', defaultHoldSec: 30, metabolicWeight: 0.8, gripAxis: 'pinch', regressions: ['plate-pinch'], progressions: ['pinch-lift'], jointFriendlySwaps: { fingers: 'prone-w-pull', wrists: 'prone-w-pull' } },
+  'plate-pinch': { pattern: 'grip', stressZones: ['fingers', 'wrists'], unit: 'seconds', defaultHoldSec: 10, metabolicWeight: 0.6, gripAxis: 'pinch', regressions: ['forearm-release'], progressions: ['pinch-lift'], jointFriendlySwaps: { fingers: 'prone-w-pull', wrists: 'prone-w-pull' } },
+
+  // Pull
+  'prone-w-pull': { pattern: 'pull', stressZones: ['upper_back', 'shoulders'], unit: 'reps', defaultReps: 10, metabolicWeight: 0.8, regressions: ['prone-t-raise'], progressions: ['band-row', 'scapular-pull-up'], jointFriendlySwaps: { shoulders: 'dead-bug', upper_back: 'dead-bug' } },
+  'prone-t-raise': { pattern: 'pull', stressZones: ['upper_back', 'shoulders'], unit: 'reps', defaultReps: 10, metabolicWeight: 0.7, regressions: ['arm-circles'], progressions: ['prone-w-pull'], jointFriendlySwaps: { shoulders: 'dead-bug', upper_back: 'dead-bug' } },
+  'band-row': { pattern: 'pull', stressZones: ['upper_back', 'elbows', 'shoulders'], unit: 'reps', defaultReps: 12, metabolicWeight: 1.0, regressions: ['prone-w-pull'], progressions: ['scapular-pull-up', 'strict-pull-up'], jointFriendlySwaps: { elbows: 'prone-w-pull', shoulders: 'dead-bug', upper_back: 'dead-bug' } },
+  'scapular-pull-up': { pattern: 'pull', stressZones: ['upper_back', 'shoulders', 'elbows', 'fingers'], unit: 'reps', defaultReps: 8, metabolicWeight: 1.0, regressions: ['band-row', 'prone-w-pull'], progressions: ['strict-pull-up'], jointFriendlySwaps: { fingers: 'band-row', elbows: 'prone-w-pull', shoulders: 'dead-bug' } },
+  'strict-pull-up': { pattern: 'pull', stressZones: ['upper_back', 'shoulders', 'elbows', 'fingers'], unit: 'reps', defaultReps: 6, metabolicWeight: 1.3, regressions: ['scapular-pull-up', 'band-row', 'prone-w-pull'], progressions: ['lock-off-pull-up', 'explosive-pull-up', 'archer-pull-up'], jointFriendlySwaps: { fingers: 'band-row', elbows: 'prone-w-pull', shoulders: 'dead-bug', wrists: 'band-row' } },
+  'recruitment-pull': { pattern: 'pull', stressZones: ['upper_back', 'shoulders', 'elbows', 'fingers'], unit: 'reps', defaultReps: 5, metabolicWeight: 1.5, isExplosive: true, regressions: ['strict-pull-up', 'band-row'], progressions: ['archer-pull-up'], jointFriendlySwaps: { fingers: 'band-row', elbows: 'prone-w-pull', shoulders: 'dead-bug' } },
+  'lock-off-pull-up': { pattern: 'pull', stressZones: ['upper_back', 'shoulders', 'elbows', 'fingers'], unit: 'reps', defaultReps: 5, metabolicWeight: 1.4, regressions: ['strict-pull-up', 'band-row'], progressions: ['frenchies', 'archer-pull-up'], jointFriendlySwaps: { fingers: 'band-row', elbows: 'prone-w-pull', shoulders: 'dead-bug' } },
+  'frenchies': { pattern: 'pull', stressZones: ['upper_back', 'shoulders', 'elbows', 'fingers'], unit: 'reps', defaultReps: 3, metabolicWeight: 1.6, regressions: ['lock-off-pull-up', 'strict-pull-up'], progressions: ['archer-pull-up'], jointFriendlySwaps: { fingers: 'band-row', elbows: 'prone-w-pull', shoulders: 'dead-bug' } },
+  'explosive-pull-up': { pattern: 'pull', stressZones: ['upper_back', 'shoulders', 'elbows', 'fingers'], unit: 'reps', defaultReps: 6, metabolicWeight: 1.6, isExplosive: true, regressions: ['strict-pull-up', 'band-row'], progressions: ['recruitment-pull', 'archer-pull-up'], jointFriendlySwaps: { fingers: 'band-row', elbows: 'prone-w-pull', shoulders: 'dead-bug' } },
+  'archer-pull-up': { pattern: 'pull', stressZones: ['upper_back', 'shoulders', 'elbows', 'fingers'], unit: 'reps', defaultReps: 4, metabolicWeight: 1.5, regressions: ['lock-off-pull-up', 'strict-pull-up'], progressions: [], jointFriendlySwaps: { fingers: 'band-row', elbows: 'prone-w-pull', shoulders: 'dead-bug' } },
+
+  // Push
+  'push-up': { pattern: 'push', stressZones: ['shoulders', 'wrists', 'elbows'], unit: 'reps', defaultReps: 10, metabolicWeight: 1.1, regressions: ['scapular-push-up'], progressions: ['tempo-push-up', 'pike-push-up'], jointFriendlySwaps: { wrists: 'forearm-plank', shoulders: 'dead-bug', elbows: 'forearm-plank' } },
+  'tempo-push-up': { pattern: 'push', stressZones: ['shoulders', 'wrists', 'elbows'], unit: 'reps', defaultReps: 8, metabolicWeight: 1.2, regressions: ['push-up', 'scapular-push-up'], progressions: ['archer-push-up', 'pseudo-planche-push-up'], jointFriendlySwaps: { wrists: 'forearm-plank', shoulders: 'dead-bug', elbows: 'forearm-plank' } },
+  'pike-push-up': { pattern: 'push', stressZones: ['shoulders', 'wrists', 'elbows'], unit: 'reps', defaultReps: 7, metabolicWeight: 1.2, regressions: ['push-up', 'scapular-push-up'], progressions: ['wall-hspu', 'wall-handstand'], jointFriendlySwaps: { wrists: 'forearm-plank', shoulders: 'dead-bug', elbows: 'dead-bug' } },
+  'archer-push-up': { pattern: 'push', stressZones: ['shoulders', 'wrists', 'elbows'], unit: 'reps', defaultReps: 6, metabolicWeight: 1.4, regressions: ['tempo-push-up', 'push-up'], progressions: ['pseudo-planche-push-up'], jointFriendlySwaps: { wrists: 'forearm-plank', shoulders: 'dead-bug', elbows: 'forearm-plank' } },
+  'pseudo-planche-push-up': { pattern: 'push', stressZones: ['shoulders', 'wrists', 'elbows'], unit: 'reps', defaultReps: 7, metabolicWeight: 1.5, regressions: ['archer-push-up', 'tempo-push-up'], progressions: ['wall-hspu'], jointFriendlySwaps: { wrists: 'forearm-plank', shoulders: 'dead-bug', elbows: 'forearm-plank' } },
+  'bar-dip': { pattern: 'push', stressZones: ['shoulders', 'wrists', 'elbows'], unit: 'reps', defaultReps: 8, metabolicWeight: 1.4, regressions: ['tempo-push-up', 'push-up'], progressions: ['wall-hspu'], jointFriendlySwaps: { wrists: 'forearm-plank', shoulders: 'dead-bug', elbows: 'forearm-plank' } },
+  'wall-hspu': { pattern: 'push', stressZones: ['shoulders', 'wrists', 'elbows'], unit: 'reps', defaultReps: 5, metabolicWeight: 1.5, regressions: ['pike-push-up', 'wall-handstand'], progressions: [], jointFriendlySwaps: { wrists: 'forearm-plank', shoulders: 'tuck-hollow-hold', elbows: 'dead-bug' } },
+
+  // Squat / knee-dominant
+  'bodyweight-squat': { pattern: 'squat', stressZones: ['knees', 'hips'], unit: 'reps', defaultReps: 10, metabolicWeight: 1.1, regressions: ['single-leg-bridge'], progressions: ['reverse-lunge', 'split-squat', 'jump-squat'], jointFriendlySwaps: { knees: 'single-leg-bridge', hips: 'dead-bug' } },
+  'reverse-lunge': { pattern: 'squat', stressZones: ['knees', 'hips'], unit: 'reps', defaultReps: 6, metabolicWeight: 1.2, regressions: ['bodyweight-squat'], progressions: ['split-squat'], jointFriendlySwaps: { knees: 'single-leg-bridge', hips: 'dead-bug' } },
+  'split-squat': { pattern: 'squat', stressZones: ['knees', 'hips'], unit: 'reps', defaultReps: 8, metabolicWeight: 1.3, regressions: ['reverse-lunge', 'bodyweight-squat'], progressions: ['bulgarian-split-squat', 'jump-lunge'], jointFriendlySwaps: { knees: 'single-leg-bridge', hips: 'dead-bug', ankles_calves: 'single-leg-bridge' } },
+  'lateral-lunge': { pattern: 'squat', stressZones: ['knees', 'hips'], unit: 'reps', defaultReps: 6, metabolicWeight: 1.2, regressions: ['bodyweight-squat'], progressions: ['split-squat', 'skater-bound'], jointFriendlySwaps: { knees: 'side-lying-hip-abduction', hips: 'dead-bug' } },
+  'bulgarian-split-squat': { pattern: 'squat', stressZones: ['knees', 'hips', 'ankles_calves'], unit: 'reps', defaultReps: 8, metabolicWeight: 1.4, regressions: ['split-squat', 'reverse-lunge'], progressions: ['pistol-squat'], jointFriendlySwaps: { knees: 'single-leg-bridge', hips: 'dead-bug', ankles_calves: 'single-leg-bridge' } },
+  'pistol-squat': { pattern: 'squat', stressZones: ['knees', 'hips', 'ankles_calves'], unit: 'reps', defaultReps: 5, metabolicWeight: 1.5, regressions: ['bulgarian-split-squat', 'split-squat'], progressions: [], jointFriendlySwaps: { knees: 'single-leg-bridge', hips: 'dead-bug', ankles_calves: 'single-leg-bridge' } },
+  'jump-squat': { pattern: 'conditioning', stressZones: ['knees', 'hips', 'ankles_calves'], unit: 'reps', defaultReps: 10, metabolicWeight: 1.8, isExplosive: true, regressions: ['bodyweight-squat', 'split-squat'], progressions: ['jump-lunge'], jointFriendlySwaps: { knees: 'single-leg-bridge', hips: 'dead-bug', ankles_calves: 'shadow-boxing' } },
+  'jump-lunge': { pattern: 'conditioning', stressZones: ['knees', 'hips', 'ankles_calves'], unit: 'reps', defaultReps: 10, metabolicWeight: 1.9, isExplosive: true, regressions: ['split-squat', 'reverse-lunge'], progressions: [], jointFriendlySwaps: { knees: 'single-leg-bridge', hips: 'dead-bug', ankles_calves: 'shadow-boxing' } },
+
+  // Hinge / posterior chain
+  'single-leg-bridge': { pattern: 'hinge', stressZones: ['hips'], unit: 'reps', defaultReps: 8, metabolicWeight: 1.0, regressions: ['side-lying-hip-abduction'], progressions: ['hamstring-walkout', 'single-leg-deadlift'], jointFriendlySwaps: { hips: 'dead-bug' } },
+  'single-leg-deadlift': { pattern: 'hinge', stressZones: ['hips', 'lower_back', 'ankles_calves'], unit: 'reps', defaultReps: 6, metabolicWeight: 1.1, regressions: ['single-leg-bridge'], progressions: ['nordic-hamstring'], jointFriendlySwaps: { lower_back: 'single-leg-bridge', ankles_calves: 'single-leg-bridge', hips: 'dead-bug' } },
+  'hamstring-walkout': { pattern: 'hinge', stressZones: ['hips', 'knees'], unit: 'reps', defaultReps: 5, metabolicWeight: 1.0, regressions: ['single-leg-bridge'], progressions: ['single-leg-deadlift', 'nordic-hamstring'], jointFriendlySwaps: { knees: 'single-leg-bridge', hips: 'dead-bug' } },
+  'side-lying-hip-abduction': { pattern: 'hinge', stressZones: ['hips'], unit: 'reps', defaultReps: 10, metabolicWeight: 0.7, regressions: [], progressions: ['single-leg-bridge', 'copenhagen-plank'], jointFriendlySwaps: { hips: 'dead-bug' } },
+  'nordic-hamstring': { pattern: 'hinge', stressZones: ['hips', 'knees', 'lower_back'], unit: 'reps', defaultReps: 5, metabolicWeight: 1.3, regressions: ['hamstring-walkout', 'single-leg-deadlift'], progressions: [], jointFriendlySwaps: { knees: 'single-leg-bridge', hips: 'dead-bug', lower_back: 'single-leg-bridge' } },
+
+  // Calves & ankles
+  'calf-raise': { pattern: 'calf_ankle', stressZones: ['ankles_calves'], unit: 'reps', defaultReps: 10, metabolicWeight: 0.8, regressions: ['bent-knee-calf-raise'], progressions: ['pogo-hop'], jointFriendlySwaps: { ankles_calves: 'single-leg-bridge' } },
+  'bent-knee-calf-raise': { pattern: 'calf_ankle', stressZones: ['ankles_calves'], unit: 'reps', defaultReps: 12, metabolicWeight: 0.8, regressions: ['ankle-rock'], progressions: ['calf-raise'], jointFriendlySwaps: { ankles_calves: 'single-leg-bridge' } },
+  'single-leg-pogo': { pattern: 'calf_ankle', stressZones: ['ankles_calves', 'knees'], unit: 'seconds', defaultHoldSec: 15, metabolicWeight: 1.7, isExplosive: true, regressions: ['pogo-hop', 'calf-raise'], progressions: [], jointFriendlySwaps: { ankles_calves: 'single-leg-bridge', knees: 'single-leg-bridge' } },
+
+  // Core
+  'dead-bug': { pattern: 'core', stressZones: ['lower_back'], unit: 'reps', defaultReps: 6, metabolicWeight: 0.8, regressions: [], progressions: ['tuck-hollow-hold', 'v-up'], jointFriendlySwaps: {} },
+  'bird-dog': { pattern: 'core', stressZones: ['lower_back', 'wrists'], unit: 'reps', defaultReps: 6, metabolicWeight: 0.8, regressions: ['dead-bug'], progressions: ['forearm-plank'], jointFriendlySwaps: { wrists: 'dead-bug' } },
+  'side-plank': { pattern: 'core', stressZones: ['shoulders', 'lower_back'], unit: 'seconds', defaultHoldSec: 25, metabolicWeight: 1.0, regressions: ['dead-bug'], progressions: ['copenhagen-plank', 'hardstyle-plank'], jointFriendlySwaps: { shoulders: 'dead-bug', lower_back: 'single-leg-bridge' } },
+  'copenhagen-plank': { pattern: 'core', stressZones: ['hips', 'shoulders', 'knees'], unit: 'seconds', defaultHoldSec: 22, metabolicWeight: 1.3, regressions: ['side-plank', 'side-lying-hip-abduction'], progressions: [], jointFriendlySwaps: { hips: 'dead-bug', shoulders: 'side-lying-hip-abduction', knees: 'side-plank' } },
+  'tuck-hollow-hold': { pattern: 'core', stressZones: ['lower_back'], unit: 'seconds', defaultHoldSec: 20, metabolicWeight: 1.0, regressions: ['dead-bug'], progressions: ['v-up', 'l-sit-hold', 'hardstyle-plank'], jointFriendlySwaps: { lower_back: 'single-leg-bridge' } },
+  'forearm-plank': { pattern: 'core', stressZones: ['shoulders', 'lower_back'], unit: 'seconds', defaultHoldSec: 25, metabolicWeight: 0.9, regressions: ['dead-bug'], progressions: ['hardstyle-plank'], jointFriendlySwaps: { shoulders: 'dead-bug', lower_back: 'single-leg-bridge' } },
+  'hardstyle-plank': { pattern: 'core', stressZones: ['shoulders', 'lower_back'], unit: 'seconds', defaultHoldSec: 15, metabolicWeight: 1.2, regressions: ['forearm-plank', 'dead-bug'], progressions: ['l-sit-hold'], jointFriendlySwaps: { shoulders: 'dead-bug', lower_back: 'single-leg-bridge' } },
+  'v-up': { pattern: 'core', stressZones: ['lower_back', 'hips'], unit: 'reps', defaultReps: 10, metabolicWeight: 1.4, regressions: ['tuck-hollow-hold', 'dead-bug'], progressions: ['dragon-flag-tuck'], jointFriendlySwaps: { lower_back: 'single-leg-bridge', hips: 'dead-bug' } },
+  'l-sit-hold': { pattern: 'core', stressZones: ['wrists', 'shoulders', 'hips'], unit: 'seconds', defaultHoldSec: 15, metabolicWeight: 1.4, regressions: ['tuck-hollow-hold', 'hardstyle-plank'], progressions: ['dragon-flag-tuck'], jointFriendlySwaps: { wrists: 'tuck-hollow-hold', shoulders: 'tuck-hollow-hold', hips: 'dead-bug' } },
+  'dragon-flag-tuck': { pattern: 'core', stressZones: ['lower_back', 'shoulders', 'hips'], unit: 'reps', defaultReps: 5, metabolicWeight: 1.5, regressions: ['v-up', 'tuck-hollow-hold'], progressions: [], jointFriendlySwaps: { lower_back: 'single-leg-bridge', shoulders: 'tuck-hollow-hold', hips: 'dead-bug' } },
+  'hanging-knee-to-bar': { pattern: 'core', stressZones: ['fingers', 'shoulders', 'lower_back'], unit: 'reps', defaultReps: 8, metabolicWeight: 1.3, regressions: ['tuck-hollow-hold', 'dead-bug'], progressions: ['dragon-flag-tuck'], jointFriendlySwaps: { fingers: 'tuck-hollow-hold', shoulders: 'tuck-hollow-hold', lower_back: 'single-leg-bridge' } },
+
+  // Handstand / balance skill
+  'bear-weight-shift': { pattern: 'balance_skill', stressZones: ['wrists', 'shoulders'], unit: 'reps', defaultReps: 6, metabolicWeight: 1.0, regressions: ['wrist-rock'], progressions: ['pike-shoulder-tap'], jointFriendlySwaps: { wrists: 'forearm-plank', shoulders: 'dead-bug' } },
+  'pike-shoulder-tap': { pattern: 'balance_skill', stressZones: ['wrists', 'shoulders'], unit: 'reps', defaultReps: 5, metabolicWeight: 1.1, regressions: ['bear-weight-shift'], progressions: ['wall-handstand'], jointFriendlySwaps: { wrists: 'forearm-plank', shoulders: 'dead-bug' } },
+  'wall-handstand': { pattern: 'balance_skill', stressZones: ['wrists', 'shoulders'], unit: 'seconds', defaultHoldSec: 10, metabolicWeight: 1.2, regressions: ['pike-shoulder-tap', 'bear-weight-shift'], progressions: ['wall-handstand-shift', 'wall-hspu'], jointFriendlySwaps: { wrists: 'forearm-plank', shoulders: 'tuck-hollow-hold' } },
+  'wall-handstand-shift': { pattern: 'balance_skill', stressZones: ['wrists', 'shoulders'], unit: 'reps', defaultReps: 3, metabolicWeight: 1.2, regressions: ['wall-handstand', 'pike-shoulder-tap'], progressions: ['handstand-step'], jointFriendlySwaps: { wrists: 'forearm-plank', shoulders: 'tuck-hollow-hold' } },
+  'handstand-step': { pattern: 'balance_skill', stressZones: ['wrists', 'shoulders'], unit: 'seconds', defaultHoldSec: 10, metabolicWeight: 1.3, regressions: ['wall-handstand-shift', 'wall-handstand'], progressions: [], jointFriendlySwaps: { wrists: 'forearm-plank', shoulders: 'tuck-hollow-hold' } },
+
+  // Conditioning
+  'slow-mountain-climber': { pattern: 'conditioning', stressZones: ['wrists', 'shoulders'], unit: 'seconds', defaultHoldSec: 25, metabolicWeight: 1.4, regressions: ['dead-bug'], progressions: ['mountain-climber-sprint', 'step-back-burpee'], jointFriendlySwaps: { wrists: 'standing-cross-crunch', shoulders: 'standing-cross-crunch' } },
+  'mountain-climber-sprint': { pattern: 'conditioning', stressZones: ['wrists', 'shoulders', 'hips'], unit: 'seconds', defaultHoldSec: 30, metabolicWeight: 2.0, isExplosive: true, regressions: ['slow-mountain-climber', 'dead-bug'], progressions: [], jointFriendlySwaps: { wrists: 'high-knee-sprint', shoulders: 'high-knee-sprint', hips: 'shadow-boxing' } },
+  'skater-step': { pattern: 'conditioning', stressZones: ['knees', 'ankles_calves'], unit: 'seconds', defaultHoldSec: 25, metabolicWeight: 1.4, regressions: ['step-jack'], progressions: ['skater-bound', 'pogo-hop'], jointFriendlySwaps: { knees: 'shadow-boxing', ankles_calves: 'shadow-boxing' } },
+  'skater-bound': { pattern: 'conditioning', stressZones: ['knees', 'ankles_calves', 'hips'], unit: 'seconds', defaultHoldSec: 30, metabolicWeight: 1.9, isExplosive: true, regressions: ['skater-step', 'step-jack'], progressions: [], jointFriendlySwaps: { knees: 'single-leg-bridge', ankles_calves: 'shadow-boxing', hips: 'shadow-boxing' } },
+  'pogo-hop': { pattern: 'conditioning', stressZones: ['ankles_calves', 'knees'], unit: 'seconds', defaultHoldSec: 15, metabolicWeight: 1.5, isExplosive: true, regressions: ['calf-raise', 'step-jack'], progressions: ['single-leg-pogo'], jointFriendlySwaps: { ankles_calves: 'shadow-boxing', knees: 'shadow-boxing' } },
+  'high-knee-sprint': { pattern: 'conditioning', stressZones: ['ankles_calves', 'knees', 'hips'], unit: 'seconds', defaultHoldSec: 30, metabolicWeight: 2.0, isExplosive: true, regressions: ['jumping-jack', 'step-jack'], progressions: [], jointFriendlySwaps: { ankles_calves: 'shadow-boxing', knees: 'shadow-boxing', hips: 'shadow-boxing' } },
+  'step-back-burpee': { pattern: 'conditioning', stressZones: ['wrists', 'knees', 'lower_back'], unit: 'reps', defaultReps: 6, metabolicWeight: 1.6, regressions: ['step-jack'], progressions: ['burpee'], jointFriendlySwaps: { wrists: 'step-jack', knees: 'shadow-boxing', lower_back: 'standing-cross-crunch' } },
+  'burpee': { pattern: 'conditioning', stressZones: ['wrists', 'shoulders', 'knees', 'lower_back'], unit: 'reps', defaultReps: 10, metabolicWeight: 2.2, isExplosive: true, regressions: ['step-back-burpee', 'step-jack'], progressions: ['sprawl-jump'], jointFriendlySwaps: { wrists: 'high-knee-sprint', shoulders: 'skater-step', knees: 'shadow-boxing', lower_back: 'standing-cross-crunch' } },
+  'sprawl-jump': { pattern: 'conditioning', stressZones: ['wrists', 'shoulders', 'knees', 'ankles_calves'], unit: 'reps', defaultReps: 10, metabolicWeight: 2.1, isExplosive: true, regressions: ['step-back-burpee', 'jump-squat'], progressions: [], jointFriendlySwaps: { wrists: 'jump-squat', shoulders: 'skater-step', knees: 'shadow-boxing', ankles_calves: 'shadow-boxing' } },
+  'jumping-jack': { pattern: 'conditioning', stressZones: ['ankles_calves', 'knees', 'shoulders'], unit: 'seconds', defaultHoldSec: 25, metabolicWeight: 1.7, regressions: ['step-jack'], progressions: ['high-knee-sprint'], jointFriendlySwaps: { ankles_calves: 'shadow-boxing', knees: 'shadow-boxing', shoulders: 'standing-cross-crunch' } },
+  'shadow-boxing': { pattern: 'conditioning', stressZones: ['shoulders'], unit: 'seconds', defaultHoldSec: 30, metabolicWeight: 1.4, regressions: ['march-reach'], progressions: [], jointFriendlySwaps: { shoulders: 'standing-cross-crunch' } },
+  'standing-cross-crunch': { pattern: 'conditioning', stressZones: ['hips'], unit: 'seconds', defaultHoldSec: 30, metabolicWeight: 1.2, regressions: ['march-reach'], progressions: [], jointFriendlySwaps: {} },
+
+  // Cool-down / recovery
+  'childs-pose': { pattern: 'mobility', stressZones: [], unit: 'seconds', defaultHoldSec: 40, metabolicWeight: 0.3, regressions: [], progressions: [], jointFriendlySwaps: {} },
+  'hip-flexor-stretch': { pattern: 'mobility', stressZones: [], unit: 'seconds', defaultHoldSec: 30, metabolicWeight: 0.3, regressions: [], progressions: [], jointFriendlySwaps: {} },
+  'forearm-release': { pattern: 'mobility', stressZones: [], unit: 'seconds', defaultHoldSec: 30, metabolicWeight: 0.3, regressions: [], progressions: [], jointFriendlySwaps: {} },
+  'open-book': { pattern: 'mobility', stressZones: [], unit: 'reps', defaultReps: 4, metabolicWeight: 0.3, regressions: [], progressions: [], jointFriendlySwaps: {} },
+  'supine-hamstring-stretch': { pattern: 'mobility', stressZones: [], unit: 'seconds', defaultHoldSec: 20, metabolicWeight: 0.3, regressions: [], progressions: [], jointFriendlySwaps: {} },
+  'kneeling-lat-stretch': { pattern: 'mobility', stressZones: [], unit: 'seconds', defaultHoldSec: 35, metabolicWeight: 0.3, regressions: [], progressions: [], jointFriendlySwaps: {} },
+
+  // Screenshot additions (20 exercises)
+  'scorpions': { pattern: 'mobility', stressZones: ['lower_back', 'hips'], unit: 'reps', defaultReps: 10, metabolicWeight: 0.5, regressions: ['open-book'], progressions: [], jointFriendlySwaps: { lower_back: 'open-book', hips: 'open-book' } },
+  'inchworm-push-up': { pattern: 'mobility', stressZones: ['wrists', 'shoulders'], unit: 'reps', defaultReps: 7, metabolicWeight: 0.9, regressions: ['scapular-push-up'], progressions: ['push-up'], jointFriendlySwaps: { wrists: 'good-morning', shoulders: 'good-morning' } },
+  'assisted-stand-up': { pattern: 'mobility', stressZones: ['knees', 'hips', 'wrists'], unit: 'reps', defaultReps: 9, metabolicWeight: 0.7, regressions: ['bodyweight-squat'], progressions: [], jointFriendlySwaps: { knees: 'good-morning', hips: 'march-reach', wrists: 'bodyweight-squat' } },
+  'table-twist': { pattern: 'mobility', stressZones: ['wrists', 'shoulders'], unit: 'reps', defaultReps: 8, metabolicWeight: 0.6, regressions: ['open-book'], progressions: [], jointFriendlySwaps: { wrists: 'open-book', shoulders: 'open-book' } },
+  'ground-superman': { pattern: 'mobility', stressZones: ['lower_back', 'shoulders'], unit: 'reps', defaultReps: 9, metabolicWeight: 0.6, regressions: ['prone-t-raise'], progressions: ['prone-w-pull'], jointFriendlySwaps: { lower_back: 'prone-t-raise', shoulders: 'dead-bug' } },
+  'supine-side-stretch': { pattern: 'mobility', stressZones: [], unit: 'seconds', defaultHoldSec: 30, metabolicWeight: 0.3, regressions: [], progressions: [], jointFriendlySwaps: {} },
+  'cobra-stretch': { pattern: 'mobility', stressZones: [], unit: 'seconds', defaultHoldSec: 30, metabolicWeight: 0.3, regressions: [], progressions: [], jointFriendlySwaps: {} },
+  'worlds-greatest-stretch': { pattern: 'mobility', stressZones: [], unit: 'seconds', defaultHoldSec: 30, metabolicWeight: 0.4, regressions: [], progressions: [], jointFriendlySwaps: {} },
+  'forearm-stretch': { pattern: 'mobility', stressZones: [], unit: 'seconds', defaultHoldSec: 30, metabolicWeight: 0.3, regressions: [], progressions: [], jointFriendlySwaps: {} },
+  'calf-roll': { pattern: 'mobility', stressZones: [], unit: 'seconds', defaultHoldSec: 30, metabolicWeight: 0.3, regressions: [], progressions: [], jointFriendlySwaps: {} },
+  'wall-lat-stretch': { pattern: 'mobility', stressZones: [], unit: 'seconds', defaultHoldSec: 30, metabolicWeight: 0.3, regressions: [], progressions: [], jointFriendlySwaps: {} },
+  'cat-cow': { pattern: 'mobility', stressZones: ['wrists'], unit: 'reps', defaultReps: 8, metabolicWeight: 0.4, regressions: ['open-book'], progressions: [], jointFriendlySwaps: { wrists: 'open-book' } },
+  'down-dog-to-cobra': { pattern: 'mobility', stressZones: ['wrists', 'shoulders'], unit: 'reps', defaultReps: 10, metabolicWeight: 0.6, regressions: ['cat-cow'], progressions: ['pike-push-up'], jointFriendlySwaps: { wrists: 'cobra-stretch', shoulders: 'hip-flexor-stretch' } },
+  'lunge-and-reach': { pattern: 'mobility', stressZones: ['hips', 'wrists'], unit: 'reps', defaultReps: 8, metabolicWeight: 0.6, regressions: ['worlds-greatest-stretch'], progressions: [], jointFriendlySwaps: { hips: 'arm-circles', wrists: 'standing-knee-hug' } },
+  'bicycle-crunch': { pattern: 'core', stressZones: ['lower_back', 'hips'], unit: 'reps', defaultReps: 14, metabolicWeight: 1.2, regressions: ['dead-bug'], progressions: ['v-up'], jointFriendlySwaps: { lower_back: 'single-leg-bridge', hips: 'tuck-hollow-hold' } },
+  'chin-up': { pattern: 'pull', stressZones: ['upper_back', 'shoulders', 'elbows', 'fingers'], unit: 'reps', defaultReps: 6, metabolicWeight: 1.3, regressions: ['scapular-pull-up', 'band-row'], progressions: ['strict-pull-up', 'lock-off-pull-up'], jointFriendlySwaps: { fingers: 'band-row', elbows: 'prone-w-pull', shoulders: 'dead-bug', wrists: 'band-row' } },
+  'dumbbell-crunch': { pattern: 'core', stressZones: ['lower_back'], unit: 'reps', defaultReps: 10, metabolicWeight: 1.0, regressions: ['tuck-hollow-hold', 'dead-bug'], progressions: ['plate-sit-up'], jointFriendlySwaps: { lower_back: 'single-leg-bridge' } },
+  'alternating-one-arm-hang': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows', 'shoulders'], unit: 'reps', defaultReps: 6, metabolicWeight: 1.1, gripAxis: 'half_crimp', regressions: ['scapular-pull-up'], progressions: ['strict-pull-up'], jointFriendlySwaps: { fingers: 'band-row', wrists: 'prone-w-pull', elbows: 'prone-w-pull', shoulders: 'dead-bug' } },
+  'plate-sit-up': { pattern: 'core', stressZones: ['lower_back', 'shoulders'], unit: 'reps', defaultReps: 12, metabolicWeight: 1.2, regressions: ['dumbbell-crunch', 'tuck-hollow-hold'], progressions: ['v-up'], jointFriendlySwaps: { lower_back: 'single-leg-bridge', shoulders: 'tuck-hollow-hold' } },
+  'squat-reverse-lunge': { pattern: 'squat', stressZones: ['knees', 'hips'], unit: 'reps', defaultReps: 8, metabolicWeight: 1.3, regressions: ['bodyweight-squat', 'reverse-lunge'], progressions: ['split-squat', 'jump-lunge'], jointFriendlySwaps: { knees: 'single-leg-bridge', hips: 'dead-bug' } },
+};
+
+const VALID_PLAN_IDS = new Set(plans.map(p => p.id));
+const VALID_EQUIP_IDS = new Set(equipment.map(e => e.id));
+const VALID_GOAL_IDS = new Set(TRAINING_GOALS.map(g => g.id));
+const VALID_EXP_IDS = new Set(EXPERIENCE_TIERS.map(e => e.id));
+const VALID_ZONE_IDS = new Set(BODY_ZONES.map(z => z.id));
+const VALID_VARIANT_IDS = new Set(sessionVariants.map(v => v.id));
+const VALID_EFFORT_IDS = new Set(effortLevels.map(e => e.id));
+const VALID_FINGER_IDS = new Set(fingerWorkouts.map(w => w.id));
+const VALID_GRADE_IDS = new Set(climbingGrades.map(g => g.id));
+const EFFORT_ORDER = ['easy', 'standard', 'hard', 'advanced'];
+
+const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function clamp(n, min, max) {
+  return Math.max(min, Math.min(max, n));
+}
+
+const own = (obj, key) => (
+  obj != null &&
+  typeof key === 'string' &&
+  !(key in Object.prototype) &&
+  Object.hasOwn(obj, key)
+    ? obj[key]
+    : undefined
+);
+
+function roundHalf(n) {
+  return Math.round(n * 2) / 2;
+}
+
+function finiteNum(val, fallback = 0) {
+  if (val == null || typeof val === 'boolean' || typeof val === 'object') return fallback;
+  if (typeof val === 'string' && val.trim() === '') return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function estimateE1RM(weightKg, reps) {
+  if (!Number.isFinite(weightKg) || weightKg <= 0) return 0;
+  const r = clamp(Number(reps) || 1, 1, 30);
+  if (r === 1) return roundHalf(weightKg);
+  return roundHalf(weightKg * (1 + r / 30));
+}
+
+function hasEquipmentFor(exerciseId, equipmentIds) {
+  const item = getExerciseById(exerciseId);
+  if (!item) return false;
+  const gear = new Set(Array.isArray(equipmentIds) ? equipmentIds : []);
+  if (item.gear === 'Bodyweight' || item.gear === 'Clear wall') return true;
+  if (item.gear === 'Pull-up bar') return gear.has('bar');
+  if (item.gear === 'Resistance band') return gear.has('band');
+  if (item.gear === 'Pinch block') return gear.has('pinch');
+  if (item.isHang || item.gear.startsWith('Beastmaker')) return gear.has('bm1000') || gear.has('bm2000');
+  return true;
+}
+
+const VALID_FORMAT_IDS = new Set(['standard', 'superset', 'circuit', 'emom', 'amrap', 'tabata']);
+
+function parseSetsAndTargetsFromDose(exercise) {
+  const profile = own(EXERCISE_PROFILES, exercise?.id) ?? {
+    pattern: 'mobility',
+    unit: 'reps',
+    defaultReps: 8,
+    defaultHoldSec: 20,
+  };
+  const dose = exercise.dose || '';
+  const iv = exercise.intervals && typeof exercise.intervals === 'object' ? exercise.intervals : null;
+  const setsMatch = dose.match(/^(\d+)\s*(?:sets?|rounds?)?\s*×/i);
+  const restMatch = dose.match(/Rest\s+(\d+)\s*s/i);
+  const restSec = iv
+    ? (Number(iv.mode === 'repeater' ? iv.setRestSec : (iv.setRestSec ?? iv.restSec)) || (restMatch ? Number(restMatch[1]) : 60))
+    : (restMatch ? Number(restMatch[1]) : 60);
+  let targetSets = iv && Number.isFinite(Number(iv.sets)) && Number(iv.sets) > 0
+    ? Number(iv.sets)
+    : (setsMatch ? Number(setsMatch[1]) : (exercise.rounds || 1));
+  if (exercise.round && exercise.rounds) {
+    targetSets = 1; // superset / circuit step represents 1 round
+  }
+
+  let targetReps = null;
+  let targetHoldSec = null;
+
+  if (profile.unit === 'reps') {
+    const upTo = dose.match(/up to\s+(\d+)\s+/i);
+    const range = dose.match(/(\d+)[–-](\d+)\s+/);
+    const exactReps = !/\breps of \d+\s*s\s+on/i.test(dose)
+      ? dose.match(/(?:×\s*|^)(\d+)\s+(?:[a-z-]+\s+){0,2}reps?\b/i)
+      : null;
+    if (upTo) targetReps = Number(upTo[1]);
+    else if (range) targetReps = Math.round((Number(range[1]) + Number(range[2])) / 2);
+    else if (exactReps) targetReps = Number(exactReps[1]);
+    else targetReps = profile.defaultReps ?? 8;
+  } else if (profile.unit === 'kg_hang') {
+    if (iv && iv.mode === 'repeater') {
+      targetHoldSec = Math.max(10, (Number(iv.reps) || 6) * ((Number(iv.workSec) || 7) + (Number(iv.restSec) || 3)));
+    } else if (iv && iv.mode === 'hang') {
+      targetHoldSec = Number(iv.workSec) || profile.defaultHoldSec || 10;
+    } else {
+      const upToSec = dose.match(/up to\s+(\d+)\s*s\b/i);
+      const rangeSec = dose.match(/(\d+)[–-](\d+)\s*s\b/i);
+      const exactSec = dose.match(/(?:×\s*|^)(\d+)\s*s\b/i);
+      if (upToSec) targetHoldSec = Number(upToSec[1]);
+      else if (rangeSec) targetHoldSec = Math.round((Number(rangeSec[1]) + Number(rangeSec[2])) / 2);
+      else if (exactSec) targetHoldSec = Number(exactSec[1]);
+      else targetHoldSec = profile.defaultHoldSec ?? 10;
+    }
+  } else {
+    const upToSec = dose.match(/up to\s+(\d+)\s*s\b/i);
+    const rangeSec = dose.match(/(\d+)[–-](\d+)\s*s\b/i);
+    const exactSec = dose.match(/(?:×\s*|^)(\d+)\s*s\b/i);
+    if (upToSec) targetHoldSec = Number(upToSec[1]);
+    else if (rangeSec) targetHoldSec = Math.round((Number(rangeSec[1]) + Number(rangeSec[2])) / 2);
+    else if (exactSec) targetHoldSec = Number(exactSec[1]);
+    else if (iv && (iv.mode === 'tabata' || iv.mode === 'hang')) targetHoldSec = Number(iv.workSec) || profile.defaultHoldSec || 15;
+    else targetHoldSec = profile.defaultHoldSec ?? (iv ? Number(iv.workSec) : null) ?? 15;
+  }
+
+  return { targetSets, targetReps, targetHoldSec, restSec, profile };
+}
+
+export function createDefaultProfile(legacySetup = {}) {
+  const setup = legacySetup && typeof legacySetup === 'object' ? legacySetup : {};
+  const primaryPlan = VALID_PLAN_IDS.has(setup.plan) ? setup.plan : 'climb';
+  const sessionMinutes = Number.isFinite(Number(setup.minutes))
+    ? clamp(Math.round(Number(setup.minutes)), 15, 90)
+    : 35;
+  const equip = Array.isArray(setup.gear)
+    ? setup.gear.filter(id => VALID_EQUIP_IDS.has(id))
+    : Array.isArray(setup.equipment)
+      ? setup.equipment.filter(id => VALID_EQUIP_IDS.has(id))
+      : [];
+  const handstandStage = ['floor', 'wall', 'steps'].includes(setup.handstandStage)
+    ? setup.handstandStage
+    : 'floor';
+  const fingerWorkout = VALID_FINGER_IDS.has(setup.fingerWorkout)
+    ? setup.fingerWorkout
+    : 'a';
+
+  let experience = 'intermediate';
+  if (setup.effort === 'easy') experience = 'beginner';
+  else if (setup.effort === 'advanced') experience = 'advanced';
+  else if (VALID_EXP_IDS.has(setup.experience)) experience = setup.experience;
+
+  const defaultGradeForExp = experience === 'beginner' ? '6b' : experience === 'advanced' ? '7c+' : '7a';
+  const climbingGrade = VALID_GRADE_IDS.has(setup.climbingGrade) ? setup.climbingGrade : defaultGradeForExp;
+
+  return {
+    name: typeof setup.name === 'string' ? setup.name.trim() : '',
+    primaryPlan,
+    secondaryPlans: Array.isArray(setup.secondaryPlans)
+      ? setup.secondaryPlans.filter(id => VALID_PLAN_IDS.has(id) && id !== primaryPlan)
+      : [],
+    goal: VALID_GOAL_IDS.has(setup.goal) ? setup.goal : 'strength',
+    experience,
+    climbingGrade,
+    weeklyFrequency: Number.isFinite(Number(setup.weeklyFrequency))
+      ? clamp(Math.round(Number(setup.weeklyFrequency)), 2, 6)
+      : 3,
+    sessionMinutes,
+    equipment: equip,
+    handstandStage,
+    fingerWorkout,
+    benchmarks: {
+      bodyweightKg: Number.isFinite(Number(setup.benchmarks?.bodyweightKg))
+        ? clamp(Number(setup.benchmarks.bodyweightKg), 30, 200)
+        : 70,
+      maxHang10sAddedKg: Number.isFinite(Number(setup.benchmarks?.maxHang10sAddedKg))
+        ? clamp(Number(setup.benchmarks.maxHang10sAddedKg), -40, 100)
+        : 0,
+      maxPullUps: Number.isFinite(Number(setup.benchmarks?.maxPullUps))
+        ? clamp(Math.round(Number(setup.benchmarks.maxPullUps)), 0, 50)
+        : 6,
+      maxPushUps: Number.isFinite(Number(setup.benchmarks?.maxPushUps))
+        ? clamp(Math.round(Number(setup.benchmarks.maxPushUps)), 0, 100)
+        : 15,
+      maxSplitSquats: Number.isFinite(Number(setup.benchmarks?.maxSplitSquats))
+        ? clamp(Math.round(Number(setup.benchmarks.maxSplitSquats)), 0, 50)
+        : 10,
+      plankSeconds: Number.isFinite(Number(setup.benchmarks?.plankSeconds))
+        ? clamp(Math.round(Number(setup.benchmarks.plankSeconds)), 10, 300)
+        : 45,
+    },
+    constraints: Array.isArray(setup.constraints)
+      ? setup.constraints.filter(z => VALID_ZONE_IDS.has(z))
+      : [],
+    calibrated: Boolean(setup.calibrated),
+    updatedAt: Number.isFinite(setup.updatedAt) ? setup.updatedAt : Date.now(),
+  };
+}
+
+function normalizeSessionEntry(entry, index = 0) {
+  if (!entry || typeof entry !== 'object') return null;
+  if (!VALID_PLAN_IDS.has(entry.plan)) return null;
+  const seconds = finiteNum(entry.seconds, NaN);
+  const date = finiteNum(entry.date, NaN);
+  if (!Number.isFinite(seconds) || seconds < 0 || !Number.isFinite(date) || Number.isNaN(new Date(date).getTime())) {
+    return null;
+  }
+  const rawRpe = finiteNum(entry.sessionRpe, null);
+  const rawFatigue = finiteNum(entry.fatigue, null);
+  const rawPump = finiteNum(entry.pump, null);
+  const normalized = {
+    id: typeof entry.id === 'string' && entry.id ? entry.id : `sess-${date}-${index}`,
+    plan: entry.plan,
+    seconds: Math.round(seconds),
+    date,
+    variantId: VALID_VARIANT_IDS.has(entry.variantId) ? entry.variantId : 'classic',
+    effortId: VALID_EFFORT_IDS.has(entry.effortId) ? entry.effortId : 'standard',
+    fingerWorkoutId: VALID_FINGER_IDS.has(entry.fingerWorkoutId) ? entry.fingerWorkoutId : undefined,
+    phase: own(MESOCYCLE_PHASES, entry.phase) ? entry.phase : undefined,
+    weekNumber: Number.isInteger(entry.weekNumber) ? entry.weekNumber : undefined,
+    readiness: entry.readiness && typeof entry.readiness === 'object' && !Array.isArray(entry.readiness) ? entry.readiness : null,
+    sessionRpe: rawRpe != null ? clamp(rawRpe, 1, 10) : null,
+    fatigue: rawFatigue != null ? clamp(rawFatigue, 1, 5) : null,
+    pump: rawPump != null ? clamp(rawPump, 1, 5) : null,
+    sorenessTags: Array.isArray(entry.sorenessTags)
+      ? entry.sorenessTags.filter(z => VALID_ZONE_IDS.has(z))
+      : [],
+    notes: typeof entry.notes === 'string' ? entry.notes : '',
+    exercises: Array.isArray(entry.exercises)
+      ? entry.exercises
+          .filter(ex => ex && typeof ex === 'object' && !Array.isArray(ex))
+          .map(ex => ({
+            ...ex,
+            sets: Array.isArray(ex.sets)
+              ? ex.sets.filter(s => s && typeof s === 'object' && !Array.isArray(s))
+              : [],
+          }))
+      : [],
+  };
+  if (VALID_FORMAT_IDS.has(entry.format)) normalized.format = entry.format;
+  if (typeof entry.benchmarkId === 'string' && entry.benchmarkId.trim()) normalized.benchmarkId = entry.benchmarkId.trim();
+  if (typeof entry.benchmarkName === 'string' && entry.benchmarkName.trim()) normalized.benchmarkName = entry.benchmarkName.trim();
+  if (Number.isInteger(entry.targetRounds) && entry.targetRounds > 0) normalized.targetRounds = entry.targetRounds;
+  const rc = finiteNum(entry.roundsCompleted, null);
+  if (rc != null && rc >= 0) {
+    normalized.roundsCompleted = rc;
+  }
+  const er = finiteNum(entry.extraReps, null);
+  if (er != null && er >= 0) {
+    normalized.extraReps = Math.round(er);
+  }
+  const fs = finiteNum(entry.finishSeconds, null);
+  if (fs != null && fs > 0) {
+    normalized.finishSeconds = Math.round(fs);
+  }
+  const ss = finiteNum(entry.sweatScore, null);
+  if (ss != null) {
+    normalized.sweatScore = clamp(Math.round(ss), 0, 100);
+  }
+  const wd = finiteNum(entry.workDensity, null);
+  if (wd != null && wd >= 0) {
+    normalized.workDensity = Number(wd.toFixed(2));
+  }
+  const cv = finiteNum(entry.conditioningVolume, null);
+  if (cv != null && cv >= 0) {
+    normalized.conditioningVolume = Math.round(cv);
+  }
+  return normalized;
+}
+
+function isFingerSession(session) {
+  if (!session || typeof session !== 'object') return false;
+  if (session.plan === 'fingers') return true;
+  if (Array.isArray(session.exercises)) {
+    return session.exercises.some(ex => ex && typeof ex === 'object' && HEAVY_FINGER_IDS.has(ex.id));
+  }
+  return false;
+}
+
+export function generateMesocycle(profileInput, history = [], startDate = Date.now()) {
+  const profile = createDefaultProfile(profileInput);
+  const freq = clamp(profile.weeklyFrequency || 3, 2, 6);
+
+  // Evenly spaced training day indices (0 = Mon ... 6 = Sun)
+  const dayPatterns = {
+    2: [1, 4],
+    3: [0, 2, 4],
+    4: [0, 1, 3, 5],
+    5: [0, 1, 2, 4, 5],
+    6: [0, 1, 2, 3, 4, 5],
+  };
+  const activeDays = dayPatterns[freq] ?? dayPatterns[3];
+
+  const disciplinePool = [profile.primaryPlan, ...profile.secondaryPlans.filter(p => p !== profile.primaryPlan)];
+  const hasBoard = profile.equipment.includes('bm1000') || profile.equipment.includes('bm2000');
+
+  const waveSpec = [
+    { week: 1, phase: 'accumulation', volumeFactor: 0.95, rirTarget: 3, intensityRpeTarget: 7.0, focusNote: 'Establish baseline loads and clean movement quality.' },
+    { week: 2, phase: 'accumulation', volumeFactor: 1.05, rirTarget: 2.5, intensityRpeTarget: 7.5, focusNote: 'Add a rep per set or +1–2 kg on hangs while keeping form crisp.' },
+    { week: 3, phase: 'intensification', volumeFactor: 1.0, rirTarget: 2, intensityRpeTarget: 8.2, focusNote: 'Step up intensity and harder progressions; protect rest periods.' },
+    { week: 4, phase: 'peak', volumeFactor: 0.9, rirTarget: 1.5, intensityRpeTarget: 8.8, focusNote: 'Peak strength output and test benchmarks before deload.' },
+    { week: 5, phase: 'deload', volumeFactor: 0.65, rirTarget: 4, intensityRpeTarget: 6.0, focusNote: 'Cut volume ~35%, keep loads smooth, let tendons and CNS recover.' },
+  ];
+
+  const variantCycleByGoal = {
+    strength: ['classic', 'classic', 'variety'],
+    hypertrophy: ['classic', 'variety', 'classic'],
+    power_endurance: ['conditioning', 'classic', 'variety'],
+    skill: ['classic', 'variety', 'classic'],
+  };
+  const variantCycle = variantCycleByGoal[profile.goal] ?? ['classic', 'variety', 'conditioning'];
+  const fingerCycle = [profile.fingerWorkout || 'a', 'b', 'd', 'f', 'c', 'e'].filter((v, i, arr) => arr.indexOf(v) === i);
+
+  const weeks = waveSpec.map(spec => {
+    const phaseMeta = MESOCYCLE_PHASES[spec.phase];
+    let fingerDaysThisWeek = 0;
+    let lastFingerDay = -10;
+    let sessionCounter = 0;
+
+    const days = DAY_LABELS.map((dayLabel, dayIndex) => {
+      if (!activeDays.includes(dayIndex)) {
+        return {
+          dayIndex,
+          dayLabel,
+          isRest: true,
+          title: 'Active Recovery',
+          focus: 'Mobility, walking, or full rest',
+          completedSessionId: null,
+        };
+      }
+
+      let chosenPlan = disciplinePool[sessionCounter % disciplinePool.length];
+
+      // Enforce Beastmaker 2x/week ceiling and >= 48h spacing between finger sessions
+      if (chosenPlan === 'fingers') {
+        if (fingerDaysThisWeek >= 2 || (dayIndex - lastFingerDay) <= 1) {
+          chosenPlan = disciplinePool.find(p => p !== 'fingers') ?? 'climb';
+        } else {
+          fingerDaysThisWeek += 1;
+          lastFingerDay = dayIndex;
+        }
+      }
+
+      const planMeta = plans.find(p => p.id === chosenPlan) ?? plans[0];
+      const variantId = chosenPlan === 'fingers'
+        ? 'classic'
+        : variantCycle[(sessionCounter + spec.week - 1) % variantCycle.length];
+      const fingerWorkoutId = chosenPlan === 'fingers'
+        ? (spec.phase === 'deload' ? 'a' : fingerCycle[(fingerDaysThisWeek - 1 + spec.week - 1) % fingerCycle.length])
+        : undefined;
+
+      const baseMinutes = profile.sessionMinutes;
+      const minutes = spec.phase === 'deload'
+        ? clamp(Math.round((baseMinutes * 0.8) / 5) * 5, 15, 90)
+        : (chosenPlan === 'fingers' && hasBoard ? Math.max(30, baseMinutes) : baseMinutes);
+
+      sessionCounter += 1;
+
+      const title = chosenPlan === 'fingers'
+        ? `Fingers · Workout ${(fingerWorkoutId || 'a').toUpperCase()}`
+        : `${planMeta.category} · ${variantId.charAt(0).toUpperCase() + variantId.slice(1)}`;
+
+      return {
+        dayIndex,
+        dayLabel,
+        isRest: false,
+        planId: chosenPlan,
+        variantId,
+        fingerWorkoutId,
+        minutes,
+        title,
+        focus: spec.phase === 'deload' ? 'Deload & tissue recovery' : planMeta.focus,
+        completedSessionId: null,
+      };
+    });
+
+    return {
+      week: spec.week,
+      phase: spec.phase,
+      phaseName: phaseMeta.name,
+      volumeFactor: spec.volumeFactor,
+      intensityRpeTarget: spec.intensityRpeTarget,
+      rirTarget: spec.rirTarget,
+      focusNote: spec.focusNote,
+      days,
+    };
+  });
+
+  const goalMeta = TRAINING_GOALS.find(g => g.id === profile.goal) ?? TRAINING_GOALS[0];
+  const primaryMeta = plans.find(p => p.id === profile.primaryPlan) ?? plans[0];
+
+  return {
+    id: `meso-${startDate}`,
+    name: `${primaryMeta.category} · ${goalMeta.name} Wave`,
+    goal: profile.goal,
+    startDate,
+    currentWeek: 1,
+    weeks,
+  };
+}
+
+export function migrateState({ setup, sessions, adaptiveState } = {}) {
+  const now = Date.now();
+  const baseProfile = createDefaultProfile(adaptiveState?.profile ?? setup ?? {});
+
+  // Merge legacy sessions and adaptive sessions without duplicating
+  const rawSessions = [
+    ...(Array.isArray(sessions) ? sessions : []),
+    ...(Array.isArray(adaptiveState?.sessions) ? adaptiveState.sessions : []),
+  ];
+  const seenKeys = new Set();
+  const mergedSessions = [];
+  for (let i = 0; i < rawSessions.length; i++) {
+    const normalized = normalizeSessionEntry(rawSessions[i], i);
+    if (!normalized) continue;
+    const dedupeKey = `${normalized.plan}:${normalized.date}:${normalized.seconds}`;
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+    mergedSessions.push(normalized);
+  }
+  mergedSessions.sort((a, b) => a.date - b.date);
+
+  const hasValidMesocycle = Boolean(
+    adaptiveState?.mesocycle &&
+    typeof adaptiveState.mesocycle === 'object' &&
+    !Array.isArray(adaptiveState.mesocycle) &&
+    Array.isArray(adaptiveState.mesocycle.weeks) &&
+    adaptiveState.mesocycle.weeks.length === 5 &&
+    adaptiveState.mesocycle.weeks.every(
+      w =>
+        w &&
+        typeof w === 'object' &&
+        !Array.isArray(w) &&
+        Number.isInteger(w.week) &&
+        w.week >= 1 &&
+        w.week <= 5 &&
+        Number.isFinite(w.volumeFactor) &&
+        own(MESOCYCLE_PHASES, w.phase) &&
+        Array.isArray(w.days) &&
+        w.days.length > 0 &&
+        w.days.every(
+          d =>
+            d &&
+            typeof d === 'object' &&
+            !Array.isArray(d) &&
+            typeof d.dayLabel === 'string' &&
+            d.dayLabel.trim().length > 0 &&
+            Number.isInteger(d.dayIndex) &&
+            d.dayIndex >= 0 &&
+            d.dayIndex <= 6 &&
+            (d.isRest
+              ? (d.minutes == null || finiteNum(d.minutes, null) !== null)
+              : (VALID_PLAN_IDS.has(d.planId) && finiteNum(d.minutes, null) !== null)),
+        ),
+    )
+  );
+  const mesocycle = hasValidMesocycle
+    ? {
+        ...adaptiveState.mesocycle,
+        name: typeof adaptiveState.mesocycle.name === 'string' && adaptiveState.mesocycle.name.trim()
+          ? adaptiveState.mesocycle.name
+          : 'Training Wave',
+        currentWeek: clamp(Math.round(finiteNum(adaptiveState.mesocycle.currentWeek, 1)), 1, 5),
+        weeks: adaptiveState.mesocycle.weeks.map(w => {
+          const phaseMeta = MESOCYCLE_PHASES[w.phase];
+          return {
+            ...w,
+            phaseName: phaseMeta.name,
+            volumeFactor: clamp(w.volumeFactor, 0.4, 1.5),
+            intensityRpeTarget: finiteNum(w.intensityRpeTarget, phaseMeta.intensityRpeTarget),
+            rirTarget: finiteNum(w.rirTarget, phaseMeta.rirTarget),
+            focusNote: typeof w.focusNote === 'string' ? w.focusNote : phaseMeta.focusNote,
+            days: w.days.map(d => {
+              const safeLabel = /^[A-Za-z0-9 _-]{1,24}$/.test(d.dayLabel.trim())
+                ? d.dayLabel.trim()
+                : DAY_LABELS[d.dayIndex];
+              if (d.isRest) {
+                const restMins = finiteNum(d.minutes, null);
+                return {
+                  ...d,
+                  dayLabel: safeLabel,
+                  isRest: true,
+                  ...(restMins !== null ? { minutes: clamp(Math.round(restMins), 15, 90) } : {}),
+                };
+              }
+              const mins = clamp(Math.round(finiteNum(d.minutes, baseProfile.sessionMinutes)), 15, 90);
+              return {
+                ...d,
+                dayLabel: safeLabel,
+                isRest: false,
+                variantId: VALID_VARIANT_IDS.has(d.variantId) ? d.variantId : 'classic',
+                ...(d.planId === 'fingers'
+                  ? { fingerWorkoutId: VALID_FINGER_IDS.has(d.fingerWorkoutId) ? d.fingerWorkoutId : 'a' }
+                  : {}),
+                minutes: mins,
+              };
+            }),
+          };
+        }),
+      }
+    : generateMesocycle(baseProfile, mergedSessions, now);
+
+  const checkIns = Array.isArray(adaptiveState?.checkIns) ? adaptiveState.checkIns.slice(-60) : [];
+  const prs = {};
+  if (adaptiveState?.prs && typeof adaptiveState.prs === 'object' && !Array.isArray(adaptiveState.prs)) {
+    for (const [k, v] of Object.entries(adaptiveState.prs)) {
+      const validPrKey = !(k in Object.prototype) && (k.startsWith('benchmark:') || own(EXERCISE_PROFILES, k) || getExerciseById(k));
+      if (!validPrKey || !v || typeof v !== 'object' || Array.isArray(v)) continue;
+      const value = finiteNum(v.value, null);
+      if (value === null) continue;
+      const rawDate = finiteNum(v.date, null);
+      const prDate = rawDate !== null && !Number.isNaN(new Date(rawDate).getTime()) ? rawDate : now;
+      const exerciseName = typeof v.exerciseName === 'string' && v.exerciseName.trim()
+        ? v.exerciseName.trim()
+        : (getExerciseById(k)?.name || (k.startsWith('benchmark:') ? k.slice('benchmark:'.length) : k));
+      const unitStr = typeof v.unit === 'string' && v.unit.trim() ? ` ${v.unit.trim()}` : '';
+      const label = typeof v.label === 'string' && v.label.trim()
+        ? v.label.trim()
+        : `${value}${unitStr}`;
+      prs[k] = {
+        ...v,
+        exerciseId: typeof v.exerciseId === 'string' && v.exerciseId.trim() ? v.exerciseId.trim() : k,
+        exerciseName,
+        label,
+        value,
+        date: prDate,
+      };
+    }
+  }
+  const exerciseState = {};
+  if (adaptiveState?.exerciseState && typeof adaptiveState.exerciseState === 'object' && !Array.isArray(adaptiveState.exerciseState)) {
+    for (const [k, v] of Object.entries(adaptiveState.exerciseState)) {
+      if (!(k in Object.prototype) && (own(EXERCISE_PROFILES, k) || getExerciseById(k)) && v && typeof v === 'object' && !Array.isArray(v)) {
+        exerciseState[k] = {
+          ...v,
+          repAdjustment: finiteNum(v.repAdjustment, 0),
+          holdAdjustmentSec: finiteNum(v.holdAdjustmentSec, 0),
+          loadAdjustmentKg: finiteNum(v.loadAdjustmentKg, 0),
+          lastLoadKg: finiteNum(v.lastLoadKg, null),
+        };
+      }
+    }
+  }
+
+  return {
+    version: SCHEMA_VERSION,
+    profile: baseProfile,
+    mesocycle,
+    checkIns,
+    sessions: mergedSessions,
+    prs,
+    exerciseState,
+  };
+}
+
+export function exportBackup(state) {
+  const normalized = migrateState({ adaptiveState: state });
+  return JSON.stringify(
+    {
+      app: 'fieldwork',
+      exportedAt: Date.now(),
+      version: SCHEMA_VERSION,
+      data: normalized,
+    },
+    null,
+    2,
+  );
+}
+
+export function importBackup(jsonString) {
+  try {
+    const parsed = typeof jsonString === 'string' ? JSON.parse(jsonString) : jsonString;
+    if (!parsed || typeof parsed !== 'object') {
+      return { ok: false, error: 'Backup file is not a valid JSON object.' };
+    }
+    const candidate = parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed;
+    if (!candidate.profile && !Array.isArray(candidate.sessions)) {
+      return { ok: false, error: 'Backup is missing athlete profile or session history.' };
+    }
+    const state = migrateState({ adaptiveState: candidate });
+    return { ok: true, state };
+  } catch (err) {
+    return { ok: false, error: `Could not parse backup: ${err.message}` };
+  }
+}
+
+export function computeReadiness(checkInInput = {}, profileInput = {}, recentSessions = [], now = Date.now()) {
+  const checkIn = { ...DEFAULT_CHECKIN, ...(checkInInput || {}) };
+  const profile = createDefaultProfile(profileInput);
+
+  const sleep = clamp(Number(checkIn.sleep) || 3, 1, 5);
+  const energy = clamp(Number(checkIn.energy) || 3, 1, 5);
+  const motivation = clamp(Number(checkIn.motivation) || 3, 1, 5);
+  const sorenessMap = checkIn.soreness && typeof checkIn.soreness === 'object' ? checkIn.soreness : {};
+
+  // Weighted base score (0..100)
+  const sleepPct = ((sleep - 1) / 4) * 100;
+  const energyPct = ((energy - 1) / 4) * 100;
+  const motivationPct = ((motivation - 1) / 4) * 100;
+
+  const flaggedZones = [];
+  let sorenessPenalty = 0;
+  for (const zone of BODY_ZONES) {
+    const level = clamp(Number(sorenessMap[zone.id]) || 0, 0, 3);
+    const isConstraint = profile.constraints.includes(zone.id);
+    if (level > 0) {
+      flaggedZones.push({ zoneId: zone.id, name: zone.name, level, source: 'checkin' });
+      sorenessPenalty += level === 1 ? 3 : level === 2 ? 9 : 18;
+    } else if (isConstraint) {
+      flaggedZones.push({ zoneId: zone.id, name: zone.name, level: 2, source: 'constraint' });
+    }
+  }
+  sorenessPenalty = Math.min(35, sorenessPenalty);
+
+  // Inspect recent sessions for cumulative fatigue & Beastmaker 2x/week guardrail
+  const sessions = Array.isArray(recentSessions) ? recentSessions : [];
+  const last5Days = sessions.filter(s => s && (now - s.date) >= 0 && (now - s.date) <= 5 * DAY_MS);
+  const last7Days = sessions.filter(s => s && (now - s.date) >= 0 && (now - s.date) <= 7 * DAY_MS);
+
+  const highFatigueSessions = last5Days.filter(s => (s.sessionRpe ?? 0) >= 8.5 || (s.fatigue ?? 0) >= 4);
+  const fatigueTriggered = highFatigueSessions.length >= 2;
+  const fatiguePenalty = fatigueTriggered ? 10 : 0;
+
+  const fingerSessions7d = last7Days.filter(isFingerSession);
+  const recentFingerWithin36h = last7Days.some(s => isFingerSession(s) && (now - s.date) <= 36 * 60 * 60 * 1000);
+  const fingerBlocked = fingerSessions7d.length >= 2 || recentFingerWithin36h;
+  const fingerReason = fingerSessions7d.length >= 2
+    ? `Already logged ${fingerSessions7d.length} finger sessions in the last 7 days (2/week tendon cap).`
+    : recentFingerWithin36h
+      ? 'A finger session was logged within the last 36 hours. Give flexor tendons 48h to adapt.'
+      : null;
+
+  const rawScore = (sleepPct * 0.35) + (energyPct * 0.35) + (motivationPct * 0.15) + (100 * 0.15) - sorenessPenalty - fatiguePenalty;
+  const score = clamp(Math.round(rawScore), 0, 100);
+
+  let band = 'ready';
+  let label = 'Ready to train';
+  let summary = 'Normal recovery markers. Follow prescribed sets and targets.';
+  let modifiers = { volumeScale: 1.0, intensityDelta: 0, restScale: 1.0, rirOffset: 0 };
+
+  if (score >= 82 && !fatigueTriggered && !flaggedZones.some(z => z.level >= 3)) {
+    band = 'primed';
+    label = 'Primed to push';
+    summary = 'High sleep and energy. Room to add reps or step up progression if warm-up feels snappy.';
+    modifiers = { volumeScale: 1.0, intensityDelta: profile.experience === 'beginner' ? 0 : 1, restScale: 0.95, rirOffset: -1 };
+  } else if (score >= 60) {
+    band = 'ready';
+    label = 'Ready to train';
+    summary = 'Solid baseline readiness. Stay on plan and keep form clean.';
+    modifiers = { volumeScale: 1.0, intensityDelta: 0, restScale: 1.0, rirOffset: 0 };
+  } else if (score >= 40) {
+    band = 'caution';
+    label = 'Manage fatigue';
+    summary = 'Moderate fatigue or soreness detected. Trimming volume ~20% and extending rest to protect quality.';
+    modifiers = { volumeScale: 0.8, intensityDelta: -1, restScale: 1.15, rirOffset: 1 };
+  } else {
+    band = 'recover';
+    label = 'Recovery priority';
+    summary = 'Low readiness or sharp soreness. Reducing volume ~35%, lowering intensity, and swapping aggravating drills.';
+    modifiers = { volumeScale: 0.65, intensityDelta: -1, restScale: 1.25, rirOffset: 2 };
+  }
+
+  return {
+    score,
+    band,
+    label,
+    summary,
+    modifiers,
+    flaggedZones,
+    fatigueAlert: {
+      triggered: fatigueTriggered,
+      reason: fatigueTriggered
+        ? `${highFatigueSessions.length} high-strain sessions in the last 5 days. Volume nudged down to prevent overreaching.`
+        : null,
+    },
+    fingerGuardrail: {
+      sessionsLast7Days: fingerSessions7d.length,
+      blocked: fingerBlocked,
+      reason: fingerReason,
+    },
+  };
+}
+
+const GUARDRAIL_SAFE_POOL = [
+  'band-row',
+  'prone-w-pull',
+  'prone-t-raise',
+  'tuck-hollow-hold',
+  'dead-bug',
+  'single-leg-bridge',
+  'bird-dog',
+  'calf-raise',
+  'bent-knee-calf-raise',
+  'side-lying-hip-abduction',
+  'good-morning',
+  'forearm-release',
+];
+
+function chooseGuardrailSafeId(equipmentIds, flaggedZones = [], usedIds = null) {
+  const severeZoneIds = new Set(flaggedZones.filter(z => z.level >= 2).map(z => z.zoneId));
+  const picks = [];
+  for (const candId of GUARDRAIL_SAFE_POOL) {
+    if (HEAVY_FINGER_IDS.has(candId) || HANG_DRILL_IDS.has(candId)) continue;
+    const candProf = own(EXERCISE_PROFILES, candId);
+    if (!candProf || candProf.stressZones.includes('fingers')) continue;
+    if (!hasEquipmentFor(candId, equipmentIds)) continue;
+    if (!getExerciseById(candId)) continue;
+    picks.push({ candId, candProf });
+  }
+  const pass1 = picks.find(({ candId, candProf }) =>
+    !(usedIds && usedIds.has(candId)) && !candProf.stressZones.some(z => severeZoneIds.has(z)),
+  );
+  if (pass1) return pass1.candId;
+  const pass2 = picks.find(({ candId }) => !(usedIds && usedIds.has(candId)));
+  if (pass2) return pass2.candId;
+  return picks[0]?.candId ?? 'prone-w-pull';
+}
+
+function chooseSafeSwap(exerciseId, flaggedZones, equipmentIds, usedIds = null, heavyFingerBlocked = false) {
+  const prof = own(EXERCISE_PROFILES, exerciseId);
+  if (!prof || !flaggedZones.length) return null;
+
+  // Sort flagged zones by severity desc
+  const severeZones = flaggedZones
+    .filter(z => z.level >= 2 && prof.stressZones.includes(z.zoneId))
+    .sort((a, b) => b.level - a.level);
+
+  if (!severeZones.length) return null;
+  const trigger = severeZones[0];
+  const allSevereIds = new Set(flaggedZones.filter(z => z.level >= 2).map(z => z.zoneId));
+
+  const preferredSwap = own(prof.jointFriendlySwaps, trigger.zoneId);
+  const patternFallbacks = prof.pattern === 'conditioning'
+    ? ['shadow-boxing', 'standing-cross-crunch', 'high-knee-sprint', 'skater-step', 'step-jack', 'jump-squat', 'single-leg-bridge', 'tuck-hollow-hold', 'dead-bug', 'calf-raise', 'forearm-release']
+    : prof.pattern === 'squat' || prof.pattern === 'hinge' || prof.pattern === 'calf_ankle'
+      ? ['single-leg-bridge', 'side-lying-hip-abduction', 'good-morning', 'calf-raise', 'bent-knee-calf-raise', 'tuck-hollow-hold', 'dead-bug', 'standing-cross-crunch', 'forearm-plank', 'prone-w-pull', 'forearm-release']
+      : ['band-row', 'prone-w-pull', 'prone-t-raise', 'tuck-hollow-hold', 'dead-bug', 'single-leg-bridge', 'bird-dog', 'calf-raise', 'bent-knee-calf-raise', 'good-morning', 'side-lying-hip-abduction', 'forearm-plank', 'forearm-release'];
+
+  const candidates = [...new Set([
+    preferredSwap,
+    ...(prof.regressions || []),
+    ...patternFallbacks,
+  ].filter(Boolean))];
+
+  const valid = [];
+  for (const candId of candidates) {
+    if (candId === exerciseId) continue;
+    if (heavyFingerBlocked && (HEAVY_FINGER_IDS.has(candId) || HANG_DRILL_IDS.has(candId))) continue;
+    const candProf = own(EXERCISE_PROFILES, candId);
+    if (!candProf) continue;
+    if (!hasEquipmentFor(candId, equipmentIds)) continue;
+    // Ensure candidate does not stress the triggering severely flagged zone
+    if (candProf.stressZones.includes(trigger.zoneId)) continue;
+    const catalogEntry = getExerciseById(candId);
+    if (!catalogEntry) continue;
+    valid.push({ candId, candProf, catalogEntry });
+  }
+
+  const chosen = valid.find(({ candId, candProf }) =>
+    !(usedIds && usedIds.has(candId)) && !candProf.stressZones.some(z => allSevereIds.has(z)),
+  ) ?? valid.find(({ candId }) => !(usedIds && usedIds.has(candId)))
+    ?? valid.find(({ candProf }) => !candProf.stressZones.some(z => allSevereIds.has(z)))
+    ?? valid[0];
+
+  if (!chosen) return null;
+  const zoneLabel = trigger.name || trigger.zoneId;
+  const reason = trigger.source === 'constraint'
+    ? `Swapped to protect your ${zoneLabel.toLowerCase()} constraint.`
+    : trigger.level >= 3
+      ? `Swapped due to ${zoneLabel.toLowerCase()} pain (level 3).`
+      : `Swapped to offload sore ${zoneLabel.toLowerCase()}.`;
+  return { id: chosen.candId, entry: chosen.catalogEntry, reason, triggerZone: trigger.zoneId };
+}
+
+function getPreviousBest(exerciseId, history = []) {
+  let best = null;
+  for (const session of Array.isArray(history) ? history : []) {
+    if (!session || typeof session !== 'object' || !Array.isArray(session.exercises)) continue;
+    for (const ex of session.exercises) {
+      if (!ex || typeof ex !== 'object' || ex.id !== exerciseId || !Array.isArray(ex.sets)) continue;
+      for (const s of ex.sets) {
+        if (!s || typeof s !== 'object') continue;
+        const reps = finiteNum(s.reps, 0);
+        const holdSec = finiteNum(s.holdSec, 0);
+        const loadKg = finiteNum(s.loadKg, null);
+        const score = (loadKg != null ? loadKg * 10 : 0) + reps * 3 + holdSec;
+        if (!best || score > best._score) {
+          best = {
+            reps: reps || null,
+            holdSec: holdSec || null,
+            loadKg,
+            rpe: finiteNum(s.rpe, null),
+            date: session.date,
+            _score: score,
+          };
+        }
+      }
+    }
+  }
+  if (!best) return null;
+  const { _score, ...clean } = best;
+  return clean;
+}
+
+function buildAlternatives(exerciseId, equipmentIds, fingerBlocked = false) {
+  const prof = own(EXERCISE_PROFILES, exerciseId);
+  if (!prof) return { regressions: [], progressions: [], swaps: [] };
+
+  const toItem = id => {
+    if (fingerBlocked && HEAVY_FINGER_IDS.has(id)) return null;
+    const item = getExerciseById(id);
+    return item && hasEquipmentFor(id, equipmentIds) ? { id: item.id, name: item.name } : null;
+  };
+
+  const regressions = (prof.regressions || []).map(toItem).filter(Boolean);
+  const progressions = (prof.progressions || []).map(toItem).filter(Boolean);
+
+  const swapIds = new Set(Object.values(prof.jointFriendlySwaps || {}));
+  const swaps = [...swapIds]
+    .filter(id => id !== exerciseId && !regressions.some(r => r.id === id) && !progressions.some(p => p.id === id))
+    .map(id => {
+      const item = toItem(id);
+      return item ? { ...item, reason: 'Joint-friendly alternative' } : null;
+    })
+    .filter(Boolean);
+
+  return { regressions, progressions, swaps };
+}
+
+function applySwappedExerciseMeta(current, meta, boardName, gradeId, bw) {
+  const isHang = HANG_DRILL_IDS.has(meta.id);
+  const prof = own(EXERCISE_PROFILES, meta.id);
+  const isGripTarget = HEAVY_FINGER_IDS.has(meta.id) || prof?.pattern === 'grip';
+  const wasCircuitStep = current.round != null || current.superset != null;
+  const keepCircuitClock = wasCircuitStep && !isGripTarget && current.intervals && ['circuit', 'emom', 'amrap', 'tabata'].includes(current.intervals.mode);
+
+  const rx = getExercisePrescription(
+    meta.id,
+    current.seconds || 180,
+    boardName || 'Beastmaker 1000',
+    gradeId || '7a',
+    bw || 70,
+  );
+  const bothSides = Boolean(meta.bothSides ?? rx?.bothSides);
+
+  const next = {
+    ...current,
+    id: meta.id,
+    name: meta.name,
+    cue: meta.cue,
+    gear: isHang && boardName ? boardName : meta.gear,
+    bothSides,
+    ...(rx?.dose ? { dose: rx.dose } : {}),
+  };
+
+  if (isGripTarget && wasCircuitStep) {
+    delete next.superset;
+    delete next.round;
+    delete next.rounds;
+  }
+
+  if (keepCircuitClock) {
+    next.intervals = {
+      ...current.intervals,
+      perSide: bothSides,
+    };
+  } else if (rx?.intervals) {
+    next.intervals = { ...rx.intervals, perSide: bothSides };
+  } else {
+    delete next.intervals;
+  }
+
+  if (isHang) {
+    const holdMeta = getFingerHoldMeta(meta.id, boardName || 'Beastmaker 1000', gradeId, bw);
+    if (holdMeta) Object.assign(next, holdMeta);
+  } else {
+    delete next.boardHoldKey;
+    delete next.gripType;
+    delete next.holdName;
+    delete next.edgeMm;
+    delete next.intensityPct;
+    delete next.recommendedLoadPctBw;
+    delete next.recommendedLoadKg;
+    delete next.gradeRange;
+  }
+  return next;
+}
+
+function computeSessionDemand(mainBlock, effortId = 'standard') {
+  const exercises = Array.isArray(mainBlock?.exercises) ? mainBlock.exercises : [];
+  const totalSec = Math.max(1, Number(mainBlock?.seconds) || exercises.reduce((n, e) => n + (e.seconds || 0), 0) || 1);
+  let workSec = 0;
+  let restSec = 0;
+  let weightedWork = 0;
+  let conditioningExercises = 0;
+
+  for (const ex of exercises) {
+    const prof = own(EXERCISE_PROFILES, ex.id);
+    const mw = prof?.metabolicWeight ?? (prof?.pattern === 'conditioning' ? 1.8 : 1.0);
+    if (prof?.pattern === 'conditioning') conditioningExercises += 1;
+    const iv = ex.intervals;
+    let exWork = 0;
+    let exRest = 0;
+    if (iv && typeof iv === 'object') {
+      const sets = Math.max(1, Number(iv.sets) || 1);
+      const reps = Math.max(1, Number(iv.reps) || 1);
+      const w = Math.max(1, Number(iv.workSec) || 10);
+      const r = Math.max(0, Number(iv.restSec) || 0);
+      const sr = Math.max(0, Number(iv.setRestSec) || r);
+      exWork = sets * reps * w;
+      exRest = sets * Math.max(0, reps - 1) * r + sets * sr;
+    } else {
+      const sets = Math.max(1, Number(ex.targetSets) || 1);
+      const perSetWork = Number(ex.targetHoldSec) || ((Number(ex.targetReps) || 8) * 3);
+      exWork = sets * perSetWork;
+      exRest = sets * (Number(ex.restSec) || 45);
+    }
+    if (ex.seconds && exWork + exRest > ex.seconds * 1.5) {
+      const ratio = ex.seconds / Math.max(1, exWork + exRest);
+      exWork = Math.round(exWork * ratio);
+      exRest = Math.max(0, ex.seconds - exWork);
+    }
+    workSec += exWork;
+    restSec += exRest;
+    weightedWork += exWork * mw;
+  }
+
+  workSec = Math.min(totalSec, Math.round(workSec));
+  restSec = Math.max(1, Math.round(restSec));
+  const workToRestRatio = Number((workSec / restSec).toFixed(2));
+  const densityPct = clamp(Math.round((workSec / totalSec) * 100), 0, 100);
+  const effortMult = effortId === 'easy' ? 0.78 : effortId === 'standard' ? 1.0 : effortId === 'hard' ? 1.15 : 1.25;
+  const fmt = mainBlock?.format;
+  const formatBonus = fmt === 'amrap' ? 16 : fmt === 'emom' ? 13 : fmt === 'circuit' ? 11 : fmt === 'superset' ? 4 : 0;
+  const avgMetabolic = workSec > 0 ? weightedWork / workSec : 0.8;
+  const sweatScore = clamp(Math.round(avgMetabolic * 28 * effortMult + densityPct * 0.36 + formatBonus), 5, 100);
+  const workDensity = Number((weightedWork / Math.max(1, totalSec / 60)).toFixed(2));
+  const demandBand = sweatScore >= 80
+    ? 'max_sweat'
+    : sweatScore >= 62
+      ? 'high'
+      : sweatScore >= 42
+        ? 'moderate'
+        : sweatScore >= 25
+          ? 'neural'
+          : 'recovery';
+
+  return {
+    sweatScore,
+    workDensity,
+    workToRestRatio,
+    densityPct,
+    demandBand,
+    conditioningExercises,
+  };
+}
+
+export function buildAdaptiveSession({
+  profile: profileInput,
+  mesocycle: mesoInput,
+  checkIn = DEFAULT_CHECKIN,
+  history = [],
+  exerciseState = {},
+  planId,
+  minutes,
+  variantId,
+  effortId,
+  fingerWorkoutId,
+  climbingGrade,
+  manualSwaps = {},
+  now = Date.now(),
+} = {}) {
+  const profile = createDefaultProfile(profileInput);
+  const hasValidMesocycle = Boolean(
+    mesoInput &&
+    typeof mesoInput === 'object' &&
+    Array.isArray(mesoInput.weeks) &&
+    mesoInput.weeks.length > 0 &&
+    mesoInput.weeks.every(w => w && typeof w === 'object')
+  );
+  const mesocycle = hasValidMesocycle ? mesoInput : generateMesocycle(profile, history, now);
+  const safeCurWeek = clamp(Math.round(finiteNum(mesocycle.currentWeek, 1)), 1, mesocycle.weeks.length);
+  const currentWeekIdx = clamp(safeCurWeek - 1, 0, mesocycle.weeks.length - 1);
+  const rawWeekPlan = mesocycle.weeks[currentWeekIdx];
+  const weekPlan = rawWeekPlan && typeof rawWeekPlan === 'object'
+    ? rawWeekPlan
+    : generateMesocycle(profile, history, now).weeks[0];
+  const rawWeek = finiteNum(weekPlan.week, NaN);
+  const weekNumber = Number.isFinite(rawWeek) && rawWeek >= 1
+    ? clamp(Math.round(rawWeek), 1, 5)
+    : (currentWeekIdx + 1);
+  const volumeFactor = finiteNum(weekPlan.volumeFactor, 1.0);
+  const phase = own(MESOCYCLE_PHASES, weekPlan.phase) ?? MESOCYCLE_PHASES.accumulation;
+
+  const readiness = computeReadiness(checkIn, profile, history, now);
+  const chosenPlanId = VALID_PLAN_IDS.has(planId) ? planId : profile.primaryPlan;
+  const chosenMinutes = Number.isFinite(Number(minutes))
+    ? clamp(Math.round(Number(minutes)), 15, 90)
+    : profile.sessionMinutes;
+  const chosenVariant = VALID_VARIANT_IDS.has(variantId) ? variantId : 'classic';
+  const chosenFingerWorkout = VALID_FINGER_IDS.has(fingerWorkoutId) ? fingerWorkoutId : profile.fingerWorkout;
+  const chosenGrade = VALID_GRADE_IDS.has(climbingGrade) ? climbingGrade : (profile.climbingGrade || '7a');
+  const bw = profile.benchmarks.bodyweightKg || 70;
+  const boardName = profile.equipment.includes('bm1000')
+    ? 'Beastmaker 1000'
+    : profile.equipment.includes('bm2000')
+      ? 'Beastmaker 2000'
+      : null;
+
+  const isDeload = phase.id === 'deload' || readiness.band === 'recover' || Boolean(readiness.fatigueAlert.triggered && readiness.score < 55);
+
+  // Determine effective effort level
+  const expTier = EXPERIENCE_TIERS.find(t => t.id === profile.experience) ?? EXPERIENCE_TIERS[1];
+  const baseEffort = VALID_EFFORT_IDS.has(effortId) ? effortId : expTier.defaultEffort;
+  let effortIdx = EFFORT_ORDER.indexOf(baseEffort);
+  if (phase.id === 'deload') effortIdx = Math.max(0, effortIdx - 1);
+  else if (phase.id === 'peak' && readiness.band === 'primed') effortIdx = Math.min(EFFORT_ORDER.length - 1, effortIdx + 1);
+  effortIdx = clamp(effortIdx + readiness.modifiers.intensityDelta, 0, EFFORT_ORDER.length - 1);
+  const effectiveEffort = EFFORT_ORDER[effortIdx];
+
+  const baseBlocks = buildSession(
+    chosenPlanId,
+    chosenMinutes,
+    profile.equipment,
+    profile.handstandStage,
+    chosenVariant,
+    effectiveEffort,
+    chosenFingerWorkout,
+    chosenGrade,
+    bw,
+  );
+
+  const adaptations = [];
+
+  if (phase.id === 'deload') {
+    adaptations.push({
+      type: 'deload',
+      title: `Week ${weekNumber} · Deload Wave`,
+      detail: 'Volume reduced ~35% and RIR raised to 4 so connective tissue and CNS supercompensate.',
+    });
+  } else {
+    adaptations.push({
+      type: 'periodization',
+      title: `Week ${weekNumber} · ${phase.name}`,
+      detail: typeof weekPlan.focusNote === 'string' && weekPlan.focusNote
+        ? weekPlan.focusNote
+        : phase.summary,
+    });
+  }
+
+  if (readiness.band !== 'ready') {
+    adaptations.push({
+      type: 'readiness',
+      title: `Readiness ${readiness.score}/100 · ${readiness.label}`,
+      detail: readiness.summary,
+    });
+  }
+
+  if (readiness.fatigueAlert.triggered) {
+    adaptations.push({
+      type: 'deload',
+      title: 'Cumulative Fatigue Guardrail',
+      detail: readiness.fatigueAlert.reason,
+    });
+  }
+
+  const soreZones = readiness.flaggedZones.filter(z => z.level >= 2);
+  if (soreZones.length > 0) {
+    const zoneNames = soreZones.map(z => z.name).join(', ');
+    adaptations.push({
+      type: 'soreness',
+      title: `Joint protection · ${zoneNames}`,
+      detail: `Protecting flagged ${zoneNames.toLowerCase()} by swapping aggravating movements and moderating strain.`,
+    });
+  }
+
+  const fingerFlagged = readiness.flaggedZones.some(z => z.zoneId === 'fingers' && z.level >= 2);
+  const heavyFingerBlocked = readiness.fingerGuardrail.blocked;
+  const fingerGuarded = (chosenPlanId === 'fingers' || chosenPlanId === 'climb') && heavyFingerBlocked;
+  let tendonGuardrailTriggered = fingerGuarded;
+  if (fingerGuarded) {
+    adaptations.push({
+      type: 'tendon_guardrail',
+      title: 'Beastmaker Tendon Guardrail Active',
+      detail: readiness.fingerGuardrail.reason + ' Heavy hangs converted to submaximal shoulder/pulling prep.',
+    });
+  }
+
+  const combinedVolumeScale = clamp(volumeFactor * readiness.modifiers.volumeScale, 0.55, 1.15);
+  const goalMeta = TRAINING_GOALS.find(g => g.id === profile.goal) ?? TRAINING_GOALS[0];
+  const baseRir = clamp(Math.round(((phase.rirTarget + goalMeta.rirTarget) / 2) + readiness.modifiers.rirOffset), 1, 5);
+  const totalMaxHangKg = bw + (profile.benchmarks.maxHang10sAddedKg || 0);
+
+  const enrichedBlocks = baseBlocks.map((blk, blockIdx) => {
+    const isWarmupBlock = blockIdx === 0;
+    const isMainBlock = blockIdx === 1;
+    const warmSafeId = !blk.exercises.some(e => e.id === 'arm-circles')
+      ? 'arm-circles'
+      : !blk.exercises.some(e => e.id === 'scapular-push-up')
+        ? 'scapular-push-up'
+        : 'forearm-release';
+
+    const usedIds = new Set(blk.exercises.map(e => e.id));
+    const circuitSwapByOrigin = new Map();
+    const preEnrichMeta = [];
+
+    const enrichExercise = (baseCurrent, { originalId, swapped, swapReason, baseDeltas, baseRationaleParts }) => {
+      let current = { ...baseCurrent };
+      const deltas = [...baseDeltas];
+      const rationaleParts = [...baseRationaleParts];
+
+      const parsed = parseSetsAndTargetsFromDose(current);
+      const exProfile = parsed.profile;
+      const exHistoryState = own(exerciseState, current.id) ?? null;
+
+      let targetSets = parsed.targetSets;
+      let targetReps = parsed.targetReps;
+      let targetHoldSec = parsed.targetHoldSec;
+      let targetLoadKg = null;
+      const ivMode = current.intervals?.mode;
+      const isFixedClock = ivMode === 'emom' || ivMode === 'tabata';
+      const isCondRound = ivMode === 'circuit' || ivMode === 'amrap';
+      let restSec;
+      if (isFixedClock) {
+        restSec = parsed.restSec;
+      } else if (isCondRound && current.seconds > 0) {
+        const minWork = Math.min(5, Math.max(1, current.seconds - 1));
+        const maxRest = Math.max(0, current.seconds - minWork);
+        const scaled = Math.round((parsed.restSec * readiness.modifiers.restScale * goalMeta.restScale) / 5) * 5;
+        restSec = clamp(scaled, Math.min(4, maxRest), maxRest);
+      } else {
+        restSec = Math.max(20, Math.round((parsed.restSec * readiness.modifiers.restScale * goalMeta.restScale) / 5) * 5);
+      }
+
+      if (isMainBlock) {
+        // Adjust set count for standalone (non-superset-step) exercises
+        if (!current.round && targetSets > 1) {
+          const scaledSets = Math.max(1, Math.round(targetSets * combinedVolumeScale));
+          if (scaledSets !== targetSets) {
+            deltas.push(`${scaledSets > targetSets ? '+' : ''}${scaledSets - targetSets} set${Math.abs(scaledSets - targetSets) === 1 ? '' : 's'}`);
+            rationaleParts.push(
+              scaledSets < targetSets
+                ? `Volume trimmed to ${scaledSets} sets for ${phase.id === 'deload' ? 'deload recovery' : 'current readiness'}.`
+                : `Added set for ${phase.name.toLowerCase()} volume build.`,
+            );
+            targetSets = scaledSets;
+          }
+        }
+
+        // Compute Beastmaker hang load from 10s max benchmark or grade-calibrated %BW + wave progression
+        if (exProfile.unit === 'kg_hang') {
+          const waveBonusKg = phase.id === 'deload' ? 0 : (weekNumber - 1) * 1.5;
+          const readinessLoadFactor = readiness.band === 'recover' ? 0.9 : readiness.band === 'caution' ? 0.95 : 1.0;
+          const historyBonusKg = finiteNum(exHistoryState?.loadAdjustmentKg, 0);
+          if (profile.benchmarks.maxHang10sAddedKg !== 0) {
+            const pct = exProfile.pctOfMax ?? 0.85;
+            const targetTotalKg = roundHalf(totalMaxHangKg * pct * readinessLoadFactor + waveBonusKg + historyBonusKg);
+            targetLoadKg = roundHalf(targetTotalKg - bw);
+          } else if (Number.isFinite(current.recommendedLoadPctBw)) {
+            const baseAddedKg = (bw * current.recommendedLoadPctBw) / 100;
+            const targetTotalKg = roundHalf((bw + baseAddedKg) * readinessLoadFactor + waveBonusKg + historyBonusKg);
+            targetLoadKg = roundHalf(targetTotalKg - bw);
+          } else {
+            const pct = exProfile.pctOfMax ?? 0.85;
+            const targetTotalKg = roundHalf(totalMaxHangKg * pct * readinessLoadFactor + waveBonusKg + historyBonusKg);
+            targetLoadKg = roundHalf(targetTotalKg - bw);
+          }
+          current = {
+            ...current,
+            recommendedLoadKg: targetLoadKg,
+            recommendedLoadPctBw: Math.round((targetLoadKg / bw) * 100),
+          };
+          if (historyBonusKg > 0) {
+            deltas.push(`+${historyBonusKg} kg progression`);
+            rationaleParts.push(`Added +${historyBonusKg} kg based on clean RPE in your last hang session.`);
+          } else if (waveBonusKg > 0) {
+            deltas.push(`+${waveBonusKg} kg wave`);
+            rationaleParts.push(`Week ${weekNumber} wave progression (+${waveBonusKg} kg toward ${chosenGrade} target).`);
+          }
+        } else if (exProfile.unit === 'reps' && targetReps != null) {
+          // Apply progressive overload from exerciseState
+          const repDelta = finiteNum(exHistoryState?.repAdjustment, 0);
+          if (repDelta !== 0 && !isDeload) {
+            targetReps = Math.max(2, targetReps + repDelta);
+            deltas.push(`${repDelta > 0 ? '+' : ''}${repDelta} rep${Math.abs(repDelta) === 1 ? '' : 's'}`);
+            rationaleParts.push(
+              repDelta > 0
+                ? `Progressed by +${repDelta} reps after hitting previous target with reps in reserve.`
+                : `Eased target by ${repDelta} reps after high RPE in your last session.`,
+            );
+          }
+          if (isDeload) {
+            const deloadReps = Math.max(2, Math.round(targetReps * 0.8));
+            if (deloadReps < targetReps) {
+              targetReps = deloadReps;
+              deltas.push('Deload reps');
+            }
+          }
+          const prevLoadKg = finiteNum(exHistoryState?.lastLoadKg, null);
+          if (prevLoadKg != null && prevLoadKg > 0) {
+            const repLoadAdj = finiteNum(exHistoryState?.loadAdjustmentKg, 0);
+            targetLoadKg = roundHalf(prevLoadKg + (isDeload ? 0 : repLoadAdj));
+          }
+        } else if (exProfile.unit === 'seconds' && targetHoldSec != null) {
+          const holdDelta = finiteNum(exHistoryState?.holdAdjustmentSec, 0);
+          if (holdDelta !== 0 && !isDeload) {
+            targetHoldSec = Math.max(5, targetHoldSec + holdDelta);
+            deltas.push(`${holdDelta > 0 ? '+' : ''}${holdDelta} s`);
+            rationaleParts.push(
+              holdDelta > 0
+                ? `Extended hold by +${holdDelta} s based on previous clean sets.`
+                : `Shortened hold by ${Math.abs(holdDelta)} s to restore quality.`,
+            );
+          }
+          if (isDeload) {
+            targetHoldSec = Math.max(5, Math.round(targetHoldSec * 0.8));
+          }
+        }
+
+        if (!isFixedClock && readiness.modifiers.restScale > 1.05 && restSec > parsed.restSec) {
+          deltas.push(`+${restSec - parsed.restSec} s rest`);
+        }
+      }
+
+      const targetRir = isMainBlock ? baseRir : 4;
+      const targetRpe = clamp(10 - targetRir, 5, 9.5);
+
+      // Synchronize structured intervals through scaling/swaps and enforce slot clock budget
+      let syncedIntervals;
+      if (current.intervals && typeof current.intervals === 'object') {
+        const iv = { ...current.intervals, sets: targetSets, perSide: Boolean(current.bothSides) };
+        if (iv.mode === 'repeater') {
+          if (current.seconds > 0) {
+            let sets = Math.max(1, targetSets);
+            let reps = Math.max(1, Number(iv.reps) || 1);
+            const w = Math.max(1, Number(iv.workSec) || 7);
+            const r = Math.max(0, Number(iv.restSec) || 3);
+            const workPerSet = () => reps * w + Math.max(0, reps - 1) * r;
+            while (sets > 1 && sets * workPerSet() + (sets - 1) * 15 > current.seconds) {
+              sets -= 1;
+            }
+            while (reps > 1 && sets * workPerSet() > current.seconds) {
+              reps -= 1;
+            }
+            const maxRestForBudget = sets > 1
+              ? Math.max(0, Math.floor((current.seconds - sets * workPerSet()) / (sets - 1)))
+              : Math.max(0, current.seconds - workPerSet());
+            if (restSec > maxRestForBudget) {
+              restSec = maxRestForBudget;
+            }
+            targetSets = sets;
+            iv.sets = sets;
+            iv.reps = reps;
+          }
+          iv.setRestSec = restSec;
+        } else if (iv.mode === 'hang') {
+          if (targetHoldSec != null) iv.workSec = targetHoldSec;
+          if (current.seconds > 0) {
+            let sets = Math.max(1, targetSets);
+            let work = Math.max(1, Number(iv.workSec) || 10);
+            const perSetWork = () => (iv.perSide ? 2 * work + 5 : work);
+            while (sets > 1 && sets * perSetWork() + (sets - 1) * 15 > current.seconds) {
+              sets -= 1;
+            }
+            if (sets === 1 && perSetWork() > current.seconds) {
+              work = iv.perSide ? Math.max(1, Math.floor((current.seconds - 5) / 2)) : Math.max(1, current.seconds);
+            }
+            const maxRestForBudget = sets > 1
+              ? Math.max(0, Math.floor((current.seconds - sets * perSetWork()) / (sets - 1)))
+              : Math.max(0, current.seconds - perSetWork());
+            if (restSec > maxRestForBudget) {
+              restSec = maxRestForBudget;
+            }
+            targetSets = sets;
+            iv.sets = sets;
+            iv.workSec = work;
+            if (targetHoldSec != null) targetHoldSec = work;
+          }
+          iv.restSec = restSec;
+          iv.setRestSec = restSec;
+        } else if (iv.mode === 'circuit' || iv.mode === 'amrap') {
+          if (current.seconds > 0) {
+            iv.workSec = Math.max(1, current.seconds - restSec);
+            iv.restSec = Math.max(0, current.seconds - iv.workSec);
+            iv.setRestSec = iv.restSec;
+            restSec = iv.restSec;
+            if (targetHoldSec != null && targetHoldSec > iv.workSec) {
+              targetHoldSec = iv.workSec;
+            }
+          } else {
+            iv.restSec = restSec;
+            iv.setRestSec = restSec;
+          }
+        } else if (!isFixedClock) {
+          iv.restSec = restSec;
+          iv.setRestSec = restSec;
+        }
+        syncedIntervals = iv;
+      } else {
+        syncedIntervals = {
+          mode: exProfile.unit === 'kg_hang' ? 'hang' : 'standard',
+          workSec: targetHoldSec ?? (targetReps ? targetReps * 3 : 30),
+          restSec,
+          reps: 1,
+          sets: targetSets,
+          setRestSec: restSec,
+          perSide: Boolean(current.bothSides),
+        };
+      }
+
+      // Update dose string cleanly when adapted on main block, or sync rest text when restSec shifted
+      let adaptedDose = current.dose;
+      if (isMainBlock && (swapped || deltas.length > 0)) {
+        if (exProfile.unit === 'kg_hang') {
+          const loadLabel = targetLoadKg != null
+            ? (targetLoadKg >= 0 ? `+${targetLoadKg} kg` : `${targetLoadKg} kg assisted`)
+            : 'bodyweight';
+          const sideSuffix = current.bothSides ? ' per side' : '';
+          if (syncedIntervals.mode === 'repeater') {
+            adaptedDose = `${targetSets} sets × ${syncedIntervals.reps} reps of ${syncedIntervals.workSec} s on / ${syncedIntervals.restSec} s off${sideSuffix} (${loadLabel}, target RPE ${targetRpe}). Rest ${restSec} s between sets.`;
+          } else {
+            adaptedDose = `${targetSets} × ${targetHoldSec} s${sideSuffix} (${loadLabel}, target RPE ${targetRpe}). Rest ${restSec} s between sets.`;
+          }
+        } else if (exProfile.unit === 'reps' && targetReps != null) {
+          const prefix = current.round ? '' : `${targetSets} × `;
+          const sideSuffix = current.bothSides ? ' per side' : '';
+          adaptedDose = `${prefix}${targetReps} reps${sideSuffix} (leave ${targetRir} RIR · RPE ${targetRpe}). Rest ${restSec} s.`;
+        } else if (targetHoldSec != null) {
+          const prefix = current.round ? '' : `${targetSets} × `;
+          const sideSuffix = current.bothSides ? ' per side' : '';
+          adaptedDose = `${prefix}${targetHoldSec} s hold${sideSuffix} (RPE ${targetRpe}). Rest ${restSec} s.`;
+        }
+      } else if (!isFixedClock && restSec !== parsed.restSec && typeof adaptedDose === 'string') {
+        adaptedDose = adaptedDose.replace(/\b(rest)\s+\d+\s*s\b/i, (_, word) => `${word} ${restSec} s`);
+      }
+
+      return {
+        ...current,
+        dose: adaptedDose,
+        intervals: syncedIntervals,
+        originalId,
+        swapped,
+        swapReason,
+        pattern: exProfile.pattern,
+        targetSets,
+        targetReps,
+        targetHoldSec,
+        targetLoadKg,
+        targetRir,
+        targetRpe,
+        restSec,
+        rationale: rationaleParts.length ? rationaleParts.join(' ') : null,
+        deltas,
+        previousBest: getPreviousBest(current.id, history),
+        alternatives: buildAlternatives(current.id, profile.equipment, heavyFingerBlocked),
+      };
+    };
+
+    let exercises = blk.exercises.map((ex, exIdx) => {
+      let current = { ...ex };
+      const originalId = ex.id;
+      let swapped = false;
+      let swapReason = null;
+      const deltas = [];
+      const rationaleParts = [];
+      const originKey = ex.round != null || ex.superset != null ? `${ex.superset ?? ''}:${originalId}` : null;
+
+      // 1. Apply explicit manual swap from UI if valid (subject to tendon guardrail across ALL plans!)
+      const manualTarget = own(manualSwaps, originalId);
+      let manuallySwapped = false;
+      if (manualTarget && manualTarget !== current.id && getExerciseById(manualTarget)) {
+        if (isMainBlock && heavyFingerBlocked && HEAVY_FINGER_IDS.has(manualTarget)) {
+          const safeId = chooseGuardrailSafeId(profile.equipment, readiness.flaggedZones, usedIds);
+          usedIds.add(safeId);
+          current = applySwappedExerciseMeta(current, getExerciseById(safeId), boardName, chosenGrade, bw);
+          swapped = true;
+          tendonGuardrailTriggered = true;
+          swapReason = readiness.fingerGuardrail.reason;
+          deltas.push('Tendon guardrail');
+          rationaleParts.push('Blocked swap to heavy hang to respect the 2x/week Beastmaker tendon recovery cap.');
+        } else if (isWarmupBlock && (heavyFingerBlocked || fingerFlagged) && HANG_DRILL_IDS.has(manualTarget)) {
+          const safeMeta = getExerciseById(warmSafeId);
+          current = applySwappedExerciseMeta(current, safeMeta, boardName, chosenGrade, bw);
+          swapped = true;
+          if (heavyFingerBlocked) tendonGuardrailTriggered = true;
+          swapReason = heavyFingerBlocked ? readiness.fingerGuardrail.reason : 'Replaced Beastmaker warm-up hang due to finger soreness.';
+          deltas.push(heavyFingerBlocked ? 'Tendon guardrail' : 'Swapped (fingers)');
+          rationaleParts.push(swapReason);
+        } else {
+          usedIds.add(manualTarget);
+          current = applySwappedExerciseMeta(current, getExerciseById(manualTarget), boardName, chosenGrade, bw);
+          swapped = true;
+          manuallySwapped = true;
+          swapReason = 'Selected by athlete.';
+          deltas.push('Swapped');
+          rationaleParts.push('Swapped to your chosen variation.');
+        }
+      }
+
+      if (isWarmupBlock && (heavyFingerBlocked || fingerFlagged) && HANG_DRILL_IDS.has(current.id)) {
+        const safeMeta = getExerciseById(warmSafeId);
+        current = applySwappedExerciseMeta(current, safeMeta, boardName, chosenGrade, bw);
+        swapped = true;
+        if (heavyFingerBlocked) tendonGuardrailTriggered = true;
+        swapReason = heavyFingerBlocked ? readiness.fingerGuardrail.reason : 'Replaced Beastmaker ramp hang to protect sore fingers.';
+        deltas.push(heavyFingerBlocked ? 'Tendon guardrail' : 'Swapped (fingers)');
+        rationaleParts.push(swapReason);
+        if (!heavyFingerBlocked) {
+          adaptations.push({
+            type: 'swap',
+            title: `${ex.name} → ${safeMeta.name}`,
+            detail: swapReason,
+            exerciseId: safeMeta.id,
+          });
+        }
+      }
+
+      if (isMainBlock && !manuallySwapped) {
+        // 2. Enforce Beastmaker 2x/week + 36h tendon guardrail unconditionally on heavy hangs
+        if (heavyFingerBlocked && HEAVY_FINGER_IDS.has(current.id)) {
+          const cached = originKey && circuitSwapByOrigin.get(originKey);
+          const safeId = cached ? cached.id : chooseGuardrailSafeId(profile.equipment, readiness.flaggedZones, usedIds);
+          usedIds.add(safeId);
+          if (originKey && !cached) circuitSwapByOrigin.set(originKey, { id: safeId, reason: readiness.fingerGuardrail.reason });
+          current = applySwappedExerciseMeta(current, getExerciseById(safeId), boardName, chosenGrade, bw);
+          swapped = true;
+          tendonGuardrailTriggered = true;
+          swapReason = readiness.fingerGuardrail.reason;
+          deltas.push('Tendon guardrail');
+          rationaleParts.push('Replaced heavy hang to respect the 2x/week Beastmaker tendon recovery cap.');
+        } else if (!swapped) {
+          // 3. Apply joint-friendly swap for sore zones (level >= 2) or constraints
+          const cached = originKey && circuitSwapByOrigin.get(originKey);
+          const safeSwap = cached
+            ? { id: cached.id, entry: getExerciseById(cached.id), reason: cached.reason, triggerZone: cached.triggerZone }
+            : chooseSafeSwap(current.id, readiness.flaggedZones, profile.equipment, usedIds, heavyFingerBlocked);
+          if (safeSwap && safeSwap.entry) {
+            usedIds.add(safeSwap.id);
+            if (originKey && !cached) {
+              circuitSwapByOrigin.set(originKey, { id: safeSwap.id, reason: safeSwap.reason, triggerZone: safeSwap.triggerZone });
+            }
+            current = applySwappedExerciseMeta(current, safeSwap.entry, boardName, chosenGrade, bw);
+            swapped = true;
+            swapReason = safeSwap.reason;
+            deltas.push(`Swapped (${safeSwap.triggerZone.replace('_', ' ')})`);
+            rationaleParts.push(safeSwap.reason);
+            adaptations.push({
+              type: 'swap',
+              title: `${ex.name} → ${safeSwap.entry.name}`,
+              detail: safeSwap.reason,
+              exerciseId: safeSwap.entry.id,
+            });
+          }
+        }
+      } else if (isMainBlock && heavyFingerBlocked && HEAVY_FINGER_IDS.has(current.id)) {
+        const cached = originKey && circuitSwapByOrigin.get(originKey);
+        const safeId = cached ? cached.id : chooseGuardrailSafeId(profile.equipment, readiness.flaggedZones, usedIds);
+        usedIds.add(safeId);
+        if (originKey && !cached) circuitSwapByOrigin.set(originKey, { id: safeId, reason: readiness.fingerGuardrail.reason });
+        current = applySwappedExerciseMeta(current, getExerciseById(safeId), boardName, chosenGrade, bw);
+        swapped = true;
+        tendonGuardrailTriggered = true;
+        swapReason = readiness.fingerGuardrail.reason;
+        deltas.push('Tendon guardrail');
+        rationaleParts.push('Replaced heavy hang to respect the 2x/week Beastmaker tendon recovery cap.');
+      }
+
+      const swapMeta = {
+        originalId,
+        swapped,
+        swapReason,
+        baseDeltas: deltas,
+        baseRationaleParts: rationaleParts,
+      };
+      preEnrichMeta[exIdx] = { base: current, swapMeta };
+      return enrichExercise(current, swapMeta);
+    });
+
+    // Enforce heavy-finger / grip-before-conditioning safety invariant post-swap
+    let targetRounds = blk.targetRounds;
+    if (isMainBlock) {
+      const isGripEx = e => HEAVY_FINGER_IDS.has(e.id) || e.pattern === 'grip';
+
+      // Deduplicate cloned circuit/superset rounds when a station was swapped into a grip exercise
+      const seenCircuitGrip = new Map();
+      const deduped = [];
+      for (let i = 0; i < exercises.length; i++) {
+        const e = exercises[i];
+        const origEx = blk.exercises[i];
+        const wasCircuit = origEx && (origEx.round != null || origEx.superset != null);
+        if (wasCircuit && e.swapped && isGripEx(e)) {
+          const key = `${origEx.superset ?? ''}:${e.originalId}:${e.id}`;
+          if (seenCircuitGrip.has(key)) {
+            const rec = seenCircuitGrip.get(key);
+            rec.entry.seconds = (rec.entry.seconds || 0) + (e.seconds || 0);
+            rec.merged = true;
+            continue;
+          }
+          const clean = { ...e };
+          delete clean.superset;
+          delete clean.round;
+          delete clean.rounds;
+          seenCircuitGrip.set(key, {
+            entry: clean,
+            dedupIdx: deduped.length,
+            pre: preEnrichMeta[i],
+            merged: false,
+          });
+          deduped.push(clean);
+        } else {
+          deduped.push(e);
+        }
+      }
+      for (const rec of seenCircuitGrip.values()) {
+        if (!rec.merged) continue;
+        const targetMeta = getExerciseById(rec.entry.id);
+        if (!targetMeta) continue;
+        const refitBase = applySwappedExerciseMeta(
+          { ...rec.pre.base, seconds: rec.entry.seconds },
+          targetMeta,
+          boardName,
+          chosenGrade,
+          bw,
+        );
+        delete refitBase.superset;
+        delete refitBase.round;
+        delete refitBase.rounds;
+        deduped[rec.dedupIdx] = enrichExercise(refitBase, rec.pre.swapMeta);
+      }
+      exercises = deduped;
+
+      // Order swapped grip exercises ahead of ALL non-grip exercises in the main block (even if firstCondIdx === -1),
+      // and ensure no grip exercise ever follows conditioning.
+      const firstNonGripIdx = exercises.findIndex(e => !isGripEx(e));
+      const firstCondIdx = exercises.findIndex(e => e.pattern === 'conditioning');
+      const shouldMoveGrip = (e, i) =>
+        isGripEx(e) && (
+          (firstNonGripIdx !== -1 && i > firstNonGripIdx && e.swapped) ||
+          (firstCondIdx !== -1 && i > firstCondIdx)
+        );
+      if (exercises.some(shouldMoveGrip)) {
+        const movedGrip = [];
+        const remaining = [];
+        for (let i = 0; i < exercises.length; i++) {
+          const e = exercises[i];
+          if (shouldMoveGrip(e, i)) {
+            const clean = { ...e };
+            delete clean.superset;
+            delete clean.round;
+            delete clean.rounds;
+            movedGrip.push(clean);
+          } else {
+            remaining.push(e);
+          }
+        }
+        const insertAt = remaining.findIndex(e => !isGripEx(e));
+        const splitAt = insertAt === -1 ? remaining.length : insertAt;
+        exercises = [
+          ...remaining.slice(0, splitAt),
+          ...movedGrip,
+          ...remaining.slice(splitAt),
+        ];
+      }
+      if (Number.isFinite(targetRounds) && targetRounds > 1 && (isDeload || readiness.band === 'caution' || readiness.band === 'recover')) {
+        targetRounds = Math.max(1, Math.round(targetRounds * combinedVolumeScale));
+      }
+    }
+
+    return {
+      ...blk,
+      ...(targetRounds != null ? { targetRounds } : {}),
+      exercises,
+    };
+  });
+
+  if (tendonGuardrailTriggered && !fingerGuarded) {
+    adaptations.push({
+      type: 'tendon_guardrail',
+      title: 'Beastmaker Tendon Guardrail Active',
+      detail: readiness.fingerGuardrail.reason + ' Heavy hangs blocked to protect flexor tendons.',
+    });
+  }
+
+  // Deduplicate swap adaptations if superset rounds repeated the same exercise
+  const seenAdapt = new Set();
+  const uniqueAdaptations = adaptations.filter(a => {
+    const key = `${a.type}:${a.title}`;
+    if (seenAdapt.has(key)) return false;
+    seenAdapt.add(key);
+    return true;
+  });
+
+  const coachHeadline = tendonGuardrailTriggered
+    ? 'Tendon guardrail active — heavy hangs swapped to recovery pulling.'
+    : isDeload
+      ? 'Deload mode — crisp technique, reduced volume, high recovery.'
+      : readiness.band === 'primed'
+        ? `Primed (${readiness.score}/100) — push Week ${weekNumber} ${phase.name.toLowerCase()} targets.`
+        : readiness.band === 'caution'
+          ? `Readiness ${readiness.score}/100 — trimmed volume and added rest to keep form sharp.`
+          : `Week ${weekNumber} ${phase.name} — on-track targets tailored to your recent sessions.`;
+
+  const demand = computeSessionDemand(enrichedBlocks[1], effectiveEffort);
+
+  return {
+    planId: chosenPlanId,
+    minutes: chosenMinutes,
+    variantId: chosenVariant,
+    effortId: effectiveEffort,
+    fingerWorkoutId: chosenFingerWorkout,
+    climbingGrade: chosenGrade,
+    phase,
+    weekNumber,
+    readiness,
+    blocks: enrichedBlocks,
+    adaptations: uniqueAdaptations,
+    coachHeadline,
+    isDeload,
+    demand,
+  };
+}
+
+export function evaluateSetAutoregulation(exercise = {}, loggedSets = []) {
+  const ex = exercise && typeof exercise === 'object' ? exercise : {};
+  const sets = Array.isArray(loggedSets) ? loggedSets.filter(s => s && typeof s === 'object') : [];
+  if (sets.length === 0) {
+    const rpeText = finiteNum(ex.targetRpe, 7.5);
+    const rirText = finiteNum(ex.targetRir, 2);
+    return {
+      status: 'on_track',
+      headline: 'Ready for set 1',
+      adjustment: `Aim for RPE ${rpeText} (${rirText} RIR).`,
+    };
+  }
+
+  const last = sets[sets.length - 1];
+  const rawTargetRpe = finiteNum(ex.targetRpe, null);
+  const targetRpe = rawTargetRpe != null && rawTargetRpe > 0 ? clamp(rawTargetRpe, 1, 10) : 8;
+  const rawTargetReps = finiteNum(ex.targetReps, null);
+  const targetReps = rawTargetReps != null && rawTargetReps > 0 ? rawTargetReps : null;
+  const rawTargetHold = finiteNum(ex.targetHoldSec, null);
+  const targetHoldSec = rawTargetHold != null && rawTargetHold > 0 ? rawTargetHold : null;
+  const rawBaseRest = finiteNum(ex.restSec, null);
+  const baseRest = rawBaseRest != null && rawBaseRest > 0 ? rawBaseRest : 60;
+
+  if (last.quality === 'pain') {
+    return {
+      status: 'stop_pain',
+      headline: 'Stop this exercise — sharp pain reported',
+      adjustment: 'End remaining sets for this movement and switch to a joint-friendly alternative or move on.',
+      nextSetTarget: { reps: 0, holdSec: 0, restSec: baseRest + 30 },
+    };
+  }
+
+  const rawLastRpe = finiteNum(last.rpe, null);
+  const rawLastRir = finiteNum(last.rir, null);
+  const effectiveRpe = rawLastRpe != null
+    ? clamp(rawLastRpe, 1, 10)
+    : rawLastRir != null
+      ? clamp(10 - rawLastRir, 1, 10)
+      : targetRpe;
+
+  const lastReps = finiteNum(last.reps, 0);
+  const lastHold = finiteNum(last.holdSec, 0);
+  const missedTarget = (targetReps && lastReps > 0 && lastReps < targetReps - 1) ||
+    (targetHoldSec && lastHold > 0 && lastHold < targetHoldSec * 0.8);
+
+  const isFixedClock = ex.intervals?.mode === 'emom' || ex.intervals?.mode === 'tabata';
+  const lastLoadKg = finiteNum(last.loadKg, null);
+
+  if (effectiveRpe >= 9.5 || (last.quality === 'grind' && effectiveRpe >= 9) || (missedTarget && effectiveRpe >= 8.5)) {
+    const nextReps = targetReps ? Math.max(1, targetReps - 1) : null;
+    const nextHold = targetHoldSec ? Math.max(5, Math.round(targetHoldSec * 0.85)) : null;
+    const nextLoad = lastLoadKg != null ? roundHalf(lastLoadKg - 2) : null;
+    const nextRest = isFixedClock ? baseRest : baseRest + 30;
+    return {
+      status: 'ease_off',
+      headline: 'RPE spiked — trim next set slightly',
+      adjustment: isFixedClock
+        ? `Keep clock fixed (${baseRest} s rest)${nextReps ? ` and cap next set at ${nextReps} reps` : nextHold ? ` and aim for ${nextHold} s` : ''}.`
+        : `Keep quality high: add +30 s rest${nextReps ? ` and cap next set at ${nextReps} reps` : nextHold ? ` and aim for ${nextHold} s` : ''}.`,
+      nextSetTarget: {
+        ...(nextReps != null ? { reps: nextReps } : {}),
+        ...(nextHold != null ? { holdSec: nextHold } : {}),
+        ...(nextLoad != null ? { loadKg: nextLoad } : {}),
+        restSec: nextRest,
+      },
+    };
+  }
+
+  if (effectiveRpe <= Math.max(5.5, targetRpe - 1.5) && last.quality !== 'grind') {
+    const nextReps = targetReps ? targetReps + 1 : null;
+    const nextHold = targetHoldSec ? targetHoldSec + 3 : null;
+    const nextLoad = lastLoadKg != null ? roundHalf(lastLoadKg + 1.5) : null;
+    return {
+      status: 'push',
+      headline: 'Strong & crisp — room to progress',
+      adjustment: `RPE ${effectiveRpe} is below target (${targetRpe}). ${nextReps ? `Try ${nextReps} reps` : nextHold ? `Try ${nextHold} s` : 'Add +1–2 kg'} on the next set if form stays locked.`,
+      nextSetTarget: {
+        ...(nextReps != null ? { reps: nextReps } : {}),
+        ...(nextHold != null ? { holdSec: nextHold } : {}),
+        ...(nextLoad != null ? { loadKg: nextLoad } : {}),
+        restSec: baseRest,
+      },
+    };
+  }
+
+  return {
+    status: 'on_track',
+    headline: 'Right in the sweet spot',
+    adjustment: `RPE ${effectiveRpe} matches today’s target (${targetRpe}). Hold the same pace and rest ${baseRest} s.`,
+    nextSetTarget: {
+      ...(targetReps != null ? { reps: targetReps } : {}),
+      ...(targetHoldSec != null ? { holdSec: targetHoldSec } : {}),
+      restSec: baseRest,
+    },
+  };
+}
+
+function formatBenchmarkTime(sec, roundsCompleted = null) {
+  const s = Math.max(1, Math.round(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  const timeStr = m > 0 ? `${m}:${String(rem).padStart(2, '0')}` : `${rem} s`;
+  return roundsCompleted ? `${timeStr} (${roundsCompleted} rds)` : timeStr;
+}
+
+export function recordCompletedSession(stateInput, sessionPayload) {
+  const state = migrateState({ adaptiveState: stateInput });
+  const rawDate = finiteNum(sessionPayload?.date, null);
+  const now = rawDate != null && !Number.isNaN(new Date(rawDate).getTime()) ? rawDate : Date.now();
+  const savedSession = normalizeSessionEntry(
+    {
+      ...sessionPayload,
+      id: sessionPayload?.id || `sess-${now}-${state.sessions.length}`,
+      date: now,
+    },
+    state.sessions.length,
+  );
+
+  if (!savedSession) {
+    throw new Error('Invalid session payload: requires valid plan, seconds >= 0, and date.');
+  }
+
+  const nextPrs = { ...state.prs };
+  const nextExState = { ...state.exerciseState };
+  const newPRs = [];
+  const nextSessionChanges = [];
+  let weightedEffortPoints = 0;
+  let totalEffortWeightSum = 0;
+  let loggedSetsCount = 0;
+  let conditioningVolume = 0;
+
+  for (const ex of savedSession.exercises) {
+    if (!ex || typeof ex.id !== 'string' || !ex.id || !Array.isArray(ex.sets) || ex.sets.length === 0) continue;
+    const prof = own(EXERCISE_PROFILES, ex.id) ?? { unit: 'reps', pattern: 'mobility', metabolicWeight: 1.0 };
+    const catalogItem = getExerciseById(ex.id);
+    const exName = ex.name || catalogItem?.name || ex.id;
+
+    const validSets = ex.sets.filter(s => s && typeof s === 'object');
+    if (!validSets.length) continue;
+
+    const mw = prof.metabolicWeight ?? (prof.pattern === 'conditioning' ? 1.8 : 1.0);
+    for (const st of validSets) {
+      loggedSetsCount += 1;
+      const r = finiteNum(st.reps, 0);
+      const h = finiteNum(st.holdSec, 0);
+      const pts = r * 2.5 + h;
+      weightedEffortPoints += Math.max(10, pts) * mw;
+      totalEffortWeightSum += mw;
+      if (prof.pattern === 'conditioning' || prof.isExplosive) {
+        conditioningVolume += r + Math.round(h / 2);
+      }
+    }
+
+    const hadPain = validSets.some(s => s.quality === 'pain');
+    const rpeValues = validSets.map(s => finiteNum(s.rpe, null)).filter(v => v != null);
+    const avgRpe = rpeValues.length ? rpeValues.reduce((a, b) => a + b, 0) / rpeValues.length : (savedSession.sessionRpe ?? 7.5);
+
+    const maxReps = Math.max(0, ...validSets.map(s => finiteNum(s.reps, 0)));
+    const maxHold = Math.max(0, ...validSets.map(s => finiteNum(s.holdSec, 0)));
+    const loads = validSets.map(s => finiteNum(s.loadKg, null)).filter(v => v != null);
+    const maxLoad = loads.length ? Math.max(...loads) : null;
+
+    const bw = state.profile.benchmarks.bodyweightKg || 70;
+    const bestE1RM = maxLoad != null && maxReps > 0
+      ? estimateE1RM(bw + maxLoad, maxReps)
+      : maxLoad != null && prof.unit === 'kg_hang'
+        ? roundHalf(bw + maxLoad)
+        : null;
+
+    // PR Detection
+    const canPersistId = !(ex.id in Object.prototype) && Boolean(own(EXERCISE_PROFILES, ex.id) || catalogItem);
+    const prevPR = own(nextPrs, ex.id) ?? null;
+    if (prof.unit === 'kg_hang' && maxLoad != null) {
+      if (!prevPR || maxLoad > prevPR.value) {
+        const pr = {
+          exerciseId: ex.id,
+          exerciseName: exName,
+          metric: 'loadKg',
+          value: maxLoad,
+          previousValue: prevPR?.value ?? null,
+          unit: 'kg',
+          date: now,
+          label: `${maxLoad >= 0 ? '+' : ''}${maxLoad} kg hang`,
+        };
+        if (canPersistId) nextPrs[ex.id] = pr;
+        if (prevPR) newPRs.push(pr);
+      }
+    } else if (prof.unit === 'reps' && maxReps > 0) {
+      const metricValue = bestE1RM && maxLoad > 0 ? bestE1RM : maxReps;
+      const metric = bestE1RM && maxLoad > 0 ? 'e1rm' : 'reps';
+      if (!prevPR || metricValue > prevPR.value) {
+        const pr = {
+          exerciseId: ex.id,
+          exerciseName: exName,
+          metric,
+          value: metricValue,
+          previousValue: prevPR?.value ?? null,
+          unit: metric === 'e1rm' ? 'kg e1RM' : 'reps',
+          date: now,
+          label: metric === 'e1rm' ? `${metricValue} kg e1RM` : `${metricValue} reps`,
+        };
+        if (canPersistId) nextPrs[ex.id] = pr;
+        if (prevPR) newPRs.push(pr);
+      }
+    } else if (prof.unit === 'seconds' && maxHold > 0) {
+      if (!prevPR || maxHold > prevPR.value) {
+        const pr = {
+          exerciseId: ex.id,
+          exerciseName: exName,
+          metric: 'holdSec',
+          value: maxHold,
+          previousValue: prevPR?.value ?? null,
+          unit: 's',
+          date: now,
+          label: `${maxHold} s hold`,
+        };
+        if (canPersistId) nextPrs[ex.id] = pr;
+        if (prevPR) newPRs.push(pr);
+      }
+    }
+
+    // Autoregulation & Double-Progression state update for NEXT session
+    const prevEx = own(nextExState, ex.id) ?? {
+      repAdjustment: 0,
+      holdAdjustmentSec: 0,
+      loadAdjustmentKg: 0,
+      lastAvgRpe: null,
+      lastLoadKg: null,
+      streak: 0,
+    };
+
+    let repAdjustment = finiteNum(prevEx.repAdjustment, 0);
+    let holdAdjustmentSec = finiteNum(prevEx.holdAdjustmentSec, 0);
+    let loadAdjustmentKg = finiteNum(prevEx.loadAdjustmentKg, 0);
+    let direction = 'hold';
+    let summary = 'Hold current targets';
+    let reason = `Average RPE ${avgRpe.toFixed(1)} was right on target.`;
+
+    if (hadPain) {
+      direction = 'swap';
+      repAdjustment = Math.max(-2, repAdjustment - 1);
+      summary = 'Flagged for joint-friendly swap next session';
+      reason = 'Pain was logged during a set — protecting this joint next time.';
+    } else if (avgRpe <= 7.2 && validSets.every(s => s.quality !== 'grind')) {
+      direction = 'up';
+      if (prof.unit === 'kg_hang') {
+        loadAdjustmentKg = roundHalf(loadAdjustmentKg + 1.5);
+        summary = `+1.5 kg next hang session`;
+        reason = `Completed sets cleanly at avg RPE ${avgRpe.toFixed(1)} — ready for a tendon-safe load bump.`;
+      } else if (prof.unit === 'reps') {
+        repAdjustment = Math.min(6, repAdjustment + 1);
+        summary = `+1 rep per set next time`;
+        reason = `Hit reps cleanly at avg RPE ${avgRpe.toFixed(1)} with reserve to spare.`;
+      } else {
+        holdAdjustmentSec = Math.min(20, holdAdjustmentSec + 3);
+        summary = `+3 s hold next time`;
+        reason = `Controlled holds at avg RPE ${avgRpe.toFixed(1)}.`;
+      }
+    } else if (avgRpe >= 9.2) {
+      direction = 'down';
+      if (prof.unit === 'kg_hang') {
+        loadAdjustmentKg = roundHalf(Math.max(-5, loadAdjustmentKg - 1.5));
+        summary = `-1.5 kg next hang session`;
+        reason = `Avg RPE ${avgRpe.toFixed(1)} was near maximal — dialing back slightly to protect finger pulleys.`;
+      } else if (prof.unit === 'reps') {
+        repAdjustment = Math.max(-3, repAdjustment - 1);
+        summary = `-1 rep per set next time`;
+        reason = `Avg RPE ${avgRpe.toFixed(1)} was very high — trimming target to restore bar speed & form.`;
+      } else {
+        holdAdjustmentSec = Math.max(-10, holdAdjustmentSec - 3);
+        summary = `-3 s hold next time`;
+        reason = `High strain (RPE ${avgRpe.toFixed(1)}) — shortening hold slightly next session.`;
+      }
+    }
+
+    if (canPersistId) {
+      nextExState[ex.id] = {
+        repAdjustment,
+        holdAdjustmentSec,
+        loadAdjustmentKg,
+        lastAvgRpe: Number(avgRpe.toFixed(1)),
+        lastLoadKg: maxLoad ?? finiteNum(prevEx.lastLoadKg, null),
+        lastMaxReps: maxReps || prevEx.lastMaxReps || null,
+        lastMaxHoldSec: maxHold || prevEx.lastMaxHoldSec || null,
+        lastDirection: direction,
+        lastSummary: summary,
+        lastReason: reason,
+        updatedAt: now,
+      };
+    }
+
+    nextSessionChanges.push({
+      exerciseId: ex.id,
+      exerciseName: exName,
+      direction,
+      summary,
+      reason,
+    });
+  }
+
+  if (savedSession.roundsCompleted != null) {
+    conditioningVolume += Math.round(savedSession.roundsCompleted * 10 + (savedSession.extraReps || 0));
+  }
+  if (savedSession.conditioningVolume == null) {
+    savedSession.conditioningVolume = conditioningVolume;
+  }
+  if (savedSession.workDensity == null) {
+    const mins = Math.max(1, savedSession.seconds / 60);
+    savedSession.workDensity = Number((weightedEffortPoints / mins).toFixed(2));
+  }
+  if (savedSession.sweatScore == null) {
+    const avgMw = loggedSetsCount > 0 ? totalEffortWeightSum / loggedSetsCount : (savedSession.variantId === 'conditioning' ? 1.7 : 1.0);
+    const rpeFactor = ((savedSession.sessionRpe ?? 7) / 10) * 32;
+    const pumpFactor = ((savedSession.pump ?? 3) / 5) * 14;
+    const fmtBonus = savedSession.format === 'amrap' ? 16 : savedSession.format === 'emom' ? 13 : (savedSession.format === 'circuit' || savedSession.format === 'tabata' || savedSession.variantId === 'conditioning') ? 11 : 0;
+    const densityFactor = Math.min(24, savedSession.workDensity * 1.4);
+    savedSession.sweatScore = clamp(Math.round(avgMw * 16 + rpeFactor + pumpFactor + fmtBonus + densityFactor * 0.4), 5, 100);
+  }
+
+  // Benchmark / Circuit PR Scoring (AMRAP rounds+reps higher-is-better, For-Time finishSeconds lower-is-better)
+  const isBenchmark = Boolean(savedSession.benchmarkId || savedSession.benchmarkName) ||
+    (['circuit', 'amrap', 'emom', 'tabata'].includes(savedSession.format) && (savedSession.roundsCompleted != null || savedSession.finishSeconds != null));
+  if (isBenchmark) {
+    const benchSlug = (savedSession.benchmarkId || savedSession.benchmarkName || `${savedSession.plan}-${savedSession.format}`)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
+    const benchKey = `benchmark:${benchSlug}`;
+    const benchLabel = savedSession.benchmarkName || savedSession.benchmarkId || `${savedSession.plan} ${savedSession.format}`;
+    const prevPR = nextPrs[benchKey] ?? null;
+
+    if (savedSession.format === 'amrap' || (savedSession.roundsCompleted != null && !savedSession.finishSeconds)) {
+      const rounds = Number(savedSession.roundsCompleted) || 0;
+      const extraReps = Number(savedSession.extraReps) || 0;
+      const score = Math.round(rounds * 1000 + extraReps);
+      if (score > 0 && (!prevPR || score > prevPR.value)) {
+        const pr = {
+          exerciseId: benchKey,
+          exerciseName: benchLabel,
+          metric: 'amrap_score',
+          value: score,
+          previousValue: prevPR?.value ?? null,
+          roundsCompleted: rounds,
+          extraReps,
+          unit: 'rounds',
+          date: now,
+          label: `${rounds} rds${extraReps ? ` + ${extraReps}` : ''}`,
+        };
+        nextPrs[benchKey] = pr;
+        if (prevPR) newPRs.push(pr);
+      }
+    } else if (savedSession.finishSeconds > 0 &&
+      (savedSession.targetRounds == null || savedSession.roundsCompleted == null || savedSession.roundsCompleted >= savedSession.targetRounds)) {
+      if (!prevPR || savedSession.finishSeconds < prevPR.value) {
+        const pr = {
+          exerciseId: benchKey,
+          exerciseName: benchLabel,
+          metric: 'finishSec',
+          value: savedSession.finishSeconds,
+          previousValue: prevPR?.value ?? null,
+          roundsCompleted: savedSession.roundsCompleted ?? savedSession.targetRounds ?? null,
+          unit: 's',
+          date: now,
+          label: formatBenchmarkTime(savedSession.finishSeconds, savedSession.roundsCompleted ?? savedSession.targetRounds ?? null),
+        };
+        nextPrs[benchKey] = pr;
+        if (prevPR) newPRs.push(pr);
+      }
+    }
+  }
+
+  const nextSessions = [...state.sessions, savedSession].sort((a, b) => a.date - b.date);
+
+  // Auto-deload detection: 2+ consecutive recent sessions with RPE >= 9 or fatigue >= 4
+  const recent2 = nextSessions.slice(-2);
+  const autoDeloadTriggered = recent2.length === 2 &&
+    recent2.every(s => (s.sessionRpe ?? 0) >= 9 || (s.fatigue ?? 0) >= 4);
+
+  // Advance mesocycle progress
+  const nextMesocycle = state?.mesocycle && typeof state.mesocycle === 'object'
+    ? structuredClone(state.mesocycle)
+    : generateMesocycle(state?.profile, nextSessions, now);
+  const safeCurWeek = Array.isArray(nextMesocycle?.weeks) && nextMesocycle.weeks.length > 0
+    ? clamp(Math.round(finiteNum(nextMesocycle.currentWeek, 1)), 1, nextMesocycle.weeks.length)
+    : 1;
+  if (nextMesocycle && typeof nextMesocycle === 'object') {
+    nextMesocycle.currentWeek = safeCurWeek;
+  }
+  const weekObj = Array.isArray(nextMesocycle?.weeks)
+    ? nextMesocycle.weeks[clamp(safeCurWeek - 1, 0, nextMesocycle.weeks.length - 1)]
+    : null;
+  if (weekObj && Array.isArray(weekObj.days)) {
+    const openDay = weekObj.days.find(d => d && !d.isRest && !d.completedSessionId && d.planId === savedSession.plan)
+      ?? weekObj.days.find(d => d && !d.isRest && !d.completedSessionId);
+    if (openDay) openDay.completedSessionId = savedSession.id;
+
+    const allDone = weekObj.days.filter(d => d && !d.isRest).every(d => Boolean(d.completedSessionId));
+    if (allDone && safeCurWeek < nextMesocycle.weeks.length) {
+      nextMesocycle.currentWeek = safeCurWeek + 1;
+    }
+  }
+  if (autoDeloadTriggered && safeCurWeek < 5) {
+    nextSessionChanges.unshift({
+      exerciseId: null,
+      exerciseName: 'Mesocycle Wave',
+      direction: 'deload',
+      summary: 'Auto-deload recommended',
+      reason: 'Two consecutive high-fatigue sessions (RPE ≥ 9 or fatigue ≥ 4). Next session volume will drop ~35%.',
+    });
+  }
+
+  const nextState = {
+    ...state,
+    mesocycle: nextMesocycle,
+    sessions: nextSessions,
+    prs: nextPrs,
+    exerciseState: nextExState,
+  };
+
+  return {
+    state: nextState,
+    session: savedSession,
+    newPRs,
+    nextSessionChanges,
+    autoDeloadTriggered,
+  };
+}
+
+function getWeekStart(timestamp) {
+  const d = new Date(timestamp);
+  const day = (d.getDay() + 6) % 7; // Monday = 0
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - day);
+  return d.getTime();
+}
+
+const GRIP_AXIS_EXERCISES = [
+  { id: 'half_crimp', label: 'Half-Crimp', offset: 4, ids: new Set(['bm-max-hang', 'bm-density-hang', 'bm-repeaters', 'bm-min-edge', 'bm-center-edge', 'bm-offset-hang', 'bm-one-arm-hang', 'board-hang', 'bm-ramp-hang']) },
+  { id: 'open_drag',  label: '3F Drag',    offset: 1, ids: new Set(['bm-3f-drag', 'bm-mono-hang', 'bm-one-arm-hang']) },
+  { id: 'sloper',     label: 'Slopers',    offset: -3, ids: new Set(['bm-sloper-hang']) },
+  { id: 'pocket_2f',  label: '2F Pockets', offset: -2, ids: new Set(['bm-pocket', 'bm-front2-pocket', 'bm-back2-pocket', 'bm-shallow-pocket']) },
+  { id: 'pinch',      label: 'Pinch',      offset: 0, ids: new Set(['pinch-lift', 'pinch-hold', 'plate-pinch']) },
+];
+
+const HOLD_KEY_EXERCISES = {
+  'jug': ['bm-ramp-hang', 'board-hang'],
+  'deep-edge': ['bm-ramp-hang', 'bm-density-hang', 'board-hang', 'bm-max-hang'],
+  'large-edge': ['bm-max-hang', 'bm-repeaters', 'board-hang'],
+  'small-edge': ['bm-min-edge'],
+  'center-top-edge': ['bm-center-edge', 'bm-one-arm-hang'],
+  'center-bottom-edge': ['bm-center-edge', 'bm-one-arm-hang'],
+  'center-edge': ['bm-center-edge', 'bm-one-arm-hang'],
+  'center-edge-small': ['bm-center-edge', 'bm-one-arm-hang'],
+  'sloper-35': ['bm-sloper-hang'],
+  'sloper-45': ['bm-sloper-hang'],
+  'sloper': ['bm-sloper-hang'],
+  'sloper-22': ['bm-sloper-hang'],
+  'sloper-steep': ['bm-sloper-hang'],
+  'upper-incut-3f': ['bm-front2-pocket', 'bm-3f-drag'],
+  'three-finger-pocket': ['bm-3f-drag'],
+  'three-finger-small': ['bm-3f-drag'],
+  'front-two-pocket': ['bm-front2-pocket'],
+  'middle-two-pocket': ['bm-pocket'],
+  'back-two-pocket': ['bm-back2-pocket'],
+  'shallow-two-pocket': ['bm-shallow-pocket'],
+  'offset-pair': ['bm-offset-hang'],
+  'offset-sloper-edge': ['bm-offset-hang'],
+  'mono-pocket': ['bm-mono-hang'],
+  'mono-pocket-small': ['bm-mono-hang'],
+};
+
+export function getHoldStats(stateInput, boardHoldKey) {
+  const state = migrateState({ adaptiveState: stateInput });
+  const key = typeof boardHoldKey === 'string' && boardHoldKey.trim() ? boardHoldKey.trim() : 'large-edge';
+  const matchIds = own(HOLD_KEY_EXERCISES, key) ?? (getExerciseById(key) ? [key] : ['bm-max-hang']);
+  const matchSet = new Set(matchIds);
+
+  let sessionsCount = 0;
+  let bestLoadKg = null;
+  let lastRpe = null;
+  let lastDate = null;
+
+  for (const s of state.sessions) {
+    if (!Array.isArray(s.exercises)) continue;
+    const matched = s.exercises.filter(ex => ex && matchSet.has(ex.id));
+    if (!matched.length) continue;
+
+    sessionsCount += 1;
+    if (lastDate === null || s.date >= lastDate) {
+      lastDate = s.date;
+      const rpes = matched.flatMap(ex => (Array.isArray(ex.sets) ? ex.sets : []).map(st => Number(st?.rpe)).filter(Number.isFinite));
+      lastRpe = rpes.length
+        ? Number((rpes.reduce((a, b) => a + b, 0) / rpes.length).toFixed(1))
+        : (Number.isFinite(s.sessionRpe) ? s.sessionRpe : lastRpe);
+    }
+
+    for (const ex of matched) {
+      for (const st of Array.isArray(ex.sets) ? ex.sets : []) {
+        if (!st || typeof st !== 'object') continue;
+        const load = finiteNum(st.loadKg, null);
+        if (load !== null) {
+          if (bestLoadKg === null || load > bestLoadKg) bestLoadKg = roundHalf(load);
+        }
+      }
+    }
+  }
+
+  const matchingExercises = matchIds
+    .map(id => getExerciseById(id))
+    .filter(Boolean)
+    .map(item => ({ id: item.id, name: item.name, gear: item.gear }));
+
+  return {
+    holdKey: key,
+    sessions: sessionsCount,
+    bestLoadKg,
+    lastRpe,
+    lastDate,
+    matchingExercises,
+  };
+}
+
+function computeGripProfile(state) {
+  const { profile, sessions } = state;
+  const gIdx = Math.max(0, climbingGrades.findIndex(g => g.id === profile.climbingGrade));
+  // Smooth baseline seeded from climbingGrade (6a -> ~42, 7a -> ~60, 8c -> ~86)
+  const gradeBase = Math.round(42 + (gIdx / Math.max(1, climbingGrades.length - 1)) * 44);
+  const bw = profile.benchmarks.bodyweightKg || 70;
+  const maxHangBonus = profile.benchmarks.maxHang10sAddedKg > 0
+    ? Math.min(12, Math.round((profile.benchmarks.maxHang10sAddedKg / bw) * 20))
+    : 0;
+
+  const axes = GRIP_AXIS_EXERCISES.map(axis => {
+    let axisSessions = 0;
+    let bestLoadKg = null;
+    let totalCleanSets = 0;
+
+    for (const s of sessions) {
+      if (!Array.isArray(s.exercises)) continue;
+      const matched = s.exercises.filter(ex => ex && axis.ids.has(ex.id));
+      if (!matched.length) continue;
+      axisSessions += 1;
+      for (const ex of matched) {
+        for (const st of Array.isArray(ex.sets) ? ex.sets : []) {
+          if (!st || typeof st !== 'object') continue;
+          if (st.quality !== 'pain') totalCleanSets += 1;
+          const load = finiteNum(st.loadKg, null);
+          if (load !== null) {
+            if (bestLoadKg === null || load > bestLoadKg) bestLoadKg = roundHalf(load);
+          }
+        }
+      }
+    }
+
+    const loadBonus = bestLoadKg != null && bestLoadKg > 0
+      ? Math.min(18, Math.round((bestLoadKg / bw) * 28))
+      : 0;
+    const volumeBonus = Math.min(14, axisSessions * 3 + Math.floor(totalCleanSets / 4));
+    const benchmarkBoost = (axis.id === 'half_crimp' || axis.id === 'open_drag') ? maxHangBonus : 0;
+    const score = clamp(gradeBase + axis.offset + Math.max(loadBonus, benchmarkBoost) + volumeBonus, 15, 100);
+
+    return {
+      id: axis.id,
+      label: axis.label,
+      score,
+      bestLoadKg,
+      sessions: axisSessions,
+    };
+  });
+
+  return { axes };
+}
+
+export function computeAnalytics(stateInput, now = Date.now()) {
+  const state = migrateState({ adaptiveState: stateInput });
+  const { sessions, profile, prs, exerciseState } = state;
+
+  const totalSessions = sessions.length;
+  const totalMinutes = Math.round(sessions.reduce((sum, s) => sum + (s.seconds || 0), 0) / 60);
+
+  const thisWeekStart = getWeekStart(now);
+  const sessionsThisWeek = sessions.filter(s => s.date >= thisWeekStart).length;
+  const weeklyGoal = profile.weeklyFrequency || 3;
+  const adherencePct = Math.min(100, Math.round((sessionsThisWeek / weeklyGoal) * 100));
+
+  // Consecutive active weeks streak
+  const weekBuckets = new Set(sessions.map(s => getWeekStart(s.date)));
+  let currentStreakWeeks = 0;
+  let cursor = thisWeekStart;
+  if (!weekBuckets.has(cursor)) cursor -= 7 * DAY_MS;
+  while (weekBuckets.has(cursor)) {
+    currentStreakWeeks += 1;
+    cursor -= 7 * DAY_MS;
+  }
+
+  const rpeEntries = sessions.map(s => s.sessionRpe).filter(Number.isFinite);
+  const avgSessionRpe = rpeEntries.length
+    ? Number((rpeEntries.reduce((a, b) => a + b, 0) / rpeEntries.length).toFixed(1))
+    : null;
+
+  const readinessEntries = sessions.map(s => s.readiness?.score).filter(Number.isFinite);
+  const avgReadiness = readinessEntries.length
+    ? Math.round(readinessEntries.reduce((a, b) => a + b, 0) / readinessEntries.length)
+    : null;
+
+  // Strength trend (normalized index starting around 100)
+  const bw = profile.benchmarks.bodyweightKg || 70;
+  const strengthTrend = sessions.slice(-16).map((s, idx) => {
+    let perfPoints = 0;
+    let setCount = 0;
+    let e1rmSum = 0;
+    let e1rmCount = 0;
+    for (const ex of Array.isArray(s.exercises) ? s.exercises : []) {
+      if (!ex || typeof ex !== 'object') continue;
+      for (const st of Array.isArray(ex.sets) ? ex.sets : []) {
+        if (!st || typeof st !== 'object') continue;
+        setCount += 1;
+        const reps = Number(st.reps) || 0;
+        const hold = Number(st.holdSec) || 0;
+        const load = Number.isFinite(Number(st.loadKg)) ? Number(st.loadKg) : 0;
+        perfPoints += reps * 1.5 + hold * 0.6 + Math.max(0, load) * 2.5;
+        if (reps > 0) {
+          e1rmSum += estimateE1RM(bw + load, reps);
+          e1rmCount += 1;
+        }
+      }
+    }
+    const index = setCount > 0
+      ? Math.round(80 + Math.min(60, perfPoints / Math.max(1, setCount)))
+      : Math.round(90 + Math.min(25, (s.seconds || 0) / 120));
+    const d = new Date(s.date);
+    return {
+      date: s.date,
+      label: `${d.getMonth() + 1}/${d.getDate()}`,
+      index,
+      e1rmAvg: e1rmCount > 0 ? roundHalf(e1rmSum / e1rmCount) : null,
+      plan: s.plan,
+    };
+  });
+
+  // Weekly volume for last 8 weeks
+  const weeklyVolume = [];
+  for (let w = 7; w >= 0; w--) {
+    const start = thisWeekStart - w * 7 * DAY_MS;
+    const end = start + 7 * DAY_MS;
+    const inWeek = sessions.filter(s => s.date >= start && s.date < end);
+    const d = new Date(start);
+    const totalSets = inWeek.reduce(
+      (sum, s) => sum + (Array.isArray(s.exercises) ? s.exercises : []).reduce((es, ex) => es + (Array.isArray(ex?.sets) ? ex.sets.length : 0), 0),
+      0,
+    );
+    const wRpes = inWeek.map(s => s.sessionRpe).filter(Number.isFinite);
+    weeklyVolume.push({
+      weekLabel: `${d.getMonth() + 1}/${d.getDate()}`,
+      sessions: inWeek.length,
+      minutes: Math.round(inWeek.reduce((sum, s) => sum + (s.seconds || 0), 0) / 60),
+      totalSets,
+      avgRpe: wRpes.length ? Number((wRpes.reduce((a, b) => a + b, 0) / wRpes.length).toFixed(1)) : null,
+    });
+  }
+
+  // Readiness vs performance correlation
+  const readinessCorrelation = sessions
+    .filter(s => Number.isFinite(s.readiness?.score))
+    .slice(-16)
+    .map(s => {
+      const setsLogged = (Array.isArray(s.exercises) ? s.exercises : []).reduce((n, ex) => n + (Array.isArray(ex?.sets) ? ex.sets.length : 0), 0);
+      const rpe = s.sessionRpe ?? 7;
+      const performanceScore = clamp(Math.round(60 + setsLogged * 2.2 - Math.max(0, rpe - 8) * 6), 20, 100);
+      return {
+        date: s.date,
+        readiness: s.readiness.score,
+        performanceScore,
+        sessionRpe: rpe,
+        plan: s.plan,
+      };
+    });
+
+  // Movement pattern balance
+  const patternCounts = Object.create(null);
+  let totalPatternSets = 0;
+  for (const s of sessions.slice(-20)) {
+    for (const ex of Array.isArray(s.exercises) ? s.exercises : []) {
+      if (!ex || typeof ex !== 'object') continue;
+      const pat = (typeof ex.pattern === 'string' && ex.pattern !== '__proto__' ? ex.pattern : null)
+        || own(EXERCISE_PROFILES, ex.id)?.pattern
+        || 'mobility';
+      const cnt = Array.isArray(ex.sets) ? ex.sets.length : 1;
+      patternCounts[pat] = (own(patternCounts, pat) || 0) + cnt;
+      totalPatternSets += cnt;
+    }
+  }
+  const patternBalance = MOVEMENT_PATTERNS.map(({ id, label }) => {
+    const sets = own(patternCounts, id) || 0;
+    return {
+      pattern: id,
+      label,
+      sets,
+      pct: totalPatternSets > 0 ? Math.round((sets / totalPatternSets) * 100) : 0,
+    };
+  }).filter(p => p.sets > 0);
+
+  // PR Wall
+  const prWall = Object.entries(prs)
+    .filter(([k, p]) => !(k in Object.prototype) && p && typeof p === 'object' && !Array.isArray(p))
+    .map(([, p]) => p)
+    .sort((a, b) => (b.date || 0) - (a.date || 0));
+
+  // Recovery status & local zone fatigue (decays over 72 hours)
+  const zoneFatigue = Object.fromEntries(BODY_ZONES.map(z => [z.id, 0]));
+  const last7d = sessions.filter(s => (now - s.date) >= 0 && (now - s.date) <= 7 * DAY_MS);
+  const fingerSessionsLast7d = last7d.filter(isFingerSession).length;
+
+  for (const s of last7d) {
+    const hoursAgo = (now - s.date) / (60 * 60 * 1000);
+    if (hoursAgo > 72) continue;
+    const decay = Math.max(0, 1 - hoursAgo / 72);
+    const strain = ((s.sessionRpe ?? 7) / 10) * decay;
+
+    for (const tag of s.sorenessTags || []) {
+      if (own(zoneFatigue, tag) !== undefined) {
+        zoneFatigue[tag] = Math.min(100, Math.round(zoneFatigue[tag] + 45 * decay));
+      }
+    }
+    for (const ex of s.exercises || []) {
+      const prof = own(EXERCISE_PROFILES, ex?.id);
+      if (!prof) continue;
+      const setBoost = Math.min(1.5, (ex.sets?.length || 2) / 3);
+      for (const z of prof.stressZones) {
+        if (own(zoneFatigue, z) !== undefined) {
+          zoneFatigue[z] = Math.min(100, Math.round(zoneFatigue[z] + 22 * strain * setBoost));
+        }
+      }
+    }
+  }
+
+  const maxZoneFatigue = Math.max(0, ...Object.values(zoneFatigue));
+  const overallRecovery = maxZoneFatigue >= 65 ? 'fatigued' : maxZoneFatigue >= 35 ? 'recovering' : 'fresh';
+
+  // Next adaptation preview from exerciseState
+  const nextAdaptationPreview = Object.entries(exerciseState)
+    .filter(([, st]) => st && st.lastDirection && st.lastDirection !== 'hold')
+    .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0))
+    .slice(0, 6)
+    .map(([exerciseId, st]) => ({
+      exerciseId,
+      exerciseName: getExerciseById(exerciseId)?.name || exerciseId,
+      direction: st.lastDirection,
+      summary: st.lastSummary,
+      reason: st.lastReason,
+    }));
+
+  const sweatScores = sessions.map(s => s.sweatScore).filter(Number.isFinite);
+  const workDensities = sessions.map(s => s.workDensity).filter(Number.isFinite);
+  const condSessions7d = last7d.filter(
+    s => s.variantId === 'conditioning' || ['circuit', 'emom', 'amrap', 'tabata'].includes(s.format) || (s.sweatScore ?? 0) >= 60,
+  );
+  const sweatSummary = {
+    avgSweatScore: sweatScores.length ? Math.round(sweatScores.reduce((a, b) => a + b, 0) / sweatScores.length) : null,
+    peakSweatScore: sweatScores.length ? Math.max(...sweatScores) : null,
+    avgWorkDensity: workDensities.length ? Number((workDensities.reduce((a, b) => a + b, 0) / workDensities.length).toFixed(2)) : null,
+    conditioningSessions7d: condSessions7d.length,
+    conditioningMinutes7d: Math.round(condSessions7d.reduce((sum, s) => sum + (s.seconds || 0), 0) / 60),
+    benchmarkPRs: prWall.filter(p => p.metric === 'finishSec' || p.metric === 'amrap_score'),
+  };
+
+  return {
+    summary: {
+      totalSessions,
+      totalMinutes,
+      sessionsThisWeek,
+      weeklyGoal,
+      adherencePct,
+      currentStreakWeeks,
+      avgSessionRpe,
+      avgReadiness,
+    },
+    strengthTrend,
+    weeklyVolume,
+    readinessCorrelation,
+    patternBalance,
+    prWall,
+    recoveryStatus: {
+      overall: overallRecovery,
+      fingerSessionsLast7d,
+      fingerCap: 2,
+      zoneFatigue,
+    },
+    nextAdaptationPreview,
+    gripProfile: computeGripProfile(state),
+    sweatSummary,
+  };
+}

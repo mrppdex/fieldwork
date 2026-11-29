@@ -1,0 +1,4113 @@
+import {
+  plans,
+  equipment,
+  buildSession,
+  sessionVariants,
+  effortLevels,
+  fingerWorkouts,
+  climbingGrades,
+  getExerciseById,
+  getFingerHoldMeta,
+  getExercisePrescription,
+} from "./engine.mjs";
+import {
+  TRAINING_GOALS,
+  EXPERIENCE_TIERS,
+  BODY_ZONES,
+  DEFAULT_CHECKIN,
+  migrateState,
+  generateMesocycle,
+  buildAdaptiveSession,
+  evaluateSetAutoregulation,
+  recordCompletedSession,
+  computeAnalytics,
+  getHoldStats,
+  exportBackup,
+  importBackup,
+  createDefaultProfile,
+} from "./adaptive.mjs";
+import { mountDemo3D } from "./viewer3d.mjs";
+import { demoSVG, boardGuideSVG, getBoardHoldSpec } from "./demos.mjs";
+import {
+  icon,
+  bodyMapSVG,
+  handPulleySVG,
+  readinessRingSVG,
+  timerRingSVG,
+  TIMER_RING_RADIUS,
+  gripRadarSVG,
+  mesocycleWaveSVG,
+} from "./icons.mjs";
+
+const main = document.querySelector("#main") || document.querySelector("main");
+const playerDialog = document.querySelector("#player");
+const viewerDialog = document.querySelector("#viewer");
+const cmdkDialog = document.querySelector("#cmdk");
+const $ = (sel, root = document) => root.querySelector(sel);
+
+const titleFor = {
+  climb: "Climbing",
+  run: "Running",
+  cali: "Calisthenics",
+  hands: "Handstand",
+  fingers: "Fingers",
+};
+
+const shortProtocolLabel = {
+  a: "A · Max Force",
+  b: "B · Multi-Grip",
+  c: "C · Min Edge",
+  d: "D · 7:3 Repeaters",
+  e: "E · 1-Arm / Offset",
+  f: "F · Density Hangs",
+};
+
+const handstandStages = {
+  floor: [
+    "Floor drills",
+    "Build wrist tolerance, shoulder support, and controlled weight transfer.",
+  ],
+  wall: [
+    "Wall holds & shifts",
+    "Choose this only if you have a clear wall and can walk up and down safely.",
+  ],
+  steps: [
+    "Freestanding steps",
+    "Choose this only if you already hold a steady freestanding handstand and can exit reliably.",
+  ],
+};
+
+const SORENESS_LABELS = ["Clear", "Tight", "Sore", "Pain"];
+const blockLabels = ["Active warm-up", "Main block", "Cool-down"];
+const blockShort = ["Warm-up", "Main", "Cool-down"];
+const planById = (id) => plans.find((p) => p.id === id) || plans[0];
+const effortById = (id) => effortLevels.find((l) => l.id === id) || effortLevels[1];
+const gradeById = (id) =>
+  climbingGrades.find((g) => g.id === id) ||
+  climbingGrades.find((g) => g.id === "7a") ||
+  climbingGrades[0];
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+// ============================================================================
+// Storage & State Migration
+// ============================================================================
+
+function readStorage(key, fallback) {
+  try {
+    const raw = localStorage.getItem(`fieldwork.${key}`);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+let noticeTimer;
+function notice(text) {
+  const el = $("#notice");
+  if (!el) return;
+  el.textContent = text;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => {
+    if (el.textContent === text) el.textContent = "";
+  }, 4200);
+}
+
+function writeStorage(key, value) {
+  try {
+    localStorage.setItem(`fieldwork.${key}`, JSON.stringify(value));
+    return true;
+  } catch {
+    notice("Storage is unavailable. Changes will last only in this tab.");
+    return false;
+  }
+}
+
+function loadInitialState() {
+  const legacySetup = readStorage("setup", null);
+  const legacySessions = readStorage("sessions", []);
+  const adaptiveState = readStorage("adaptive.v2", null);
+  const setupWithBw =
+    legacySetup &&
+    typeof legacySetup === "object" &&
+    legacySetup.bodyweightKg != null &&
+    !legacySetup.benchmarks
+      ? { ...legacySetup, benchmarks: { bodyweightKg: legacySetup.bodyweightKg } }
+      : legacySetup;
+  return migrateState({
+    setup: setupWithBw,
+    sessions: legacySessions,
+    adaptiveState,
+  });
+}
+
+let state = loadInitialState();
+
+function persistState() {
+  const ok = writeStorage("adaptive.v2", state);
+  writeStorage("setup", {
+    plan: sessionPlanId,
+    minutes: sessionMinutes,
+    gear: state.profile.equipment,
+    includeBodyweight,
+    activeBoardView,
+    handstandStage: state.profile.handstandStage,
+    sessionVariant,
+    effort: sessionEffort,
+    fingerWorkout: sessionFingerWorkout,
+    climbingGrade: state.profile.climbingGrade,
+    bodyweightKg: state.profile.benchmarks.bodyweightKg,
+  });
+  writeStorage("sessions", state.sessions);
+  return ok;
+}
+
+const legacySetup = readStorage("setup", {}) || {};
+let sessionPlanId = planById(legacySetup.plan || state.profile.primaryPlan).id;
+let sessionMinutes = Number.isInteger(legacySetup.minutes)
+  ? Math.max(15, Math.min(90, legacySetup.minutes))
+  : state.profile.sessionMinutes;
+let sessionVariant =
+  sessionVariants.find((v) => v.id === legacySetup.sessionVariant)?.id ??
+  "classic";
+let sessionEffort =
+  effortLevels.find((e) => e.id === legacySetup.effort)?.id ??
+  EXPERIENCE_TIERS.find((t) => t.id === state.profile.experience)?.defaultEffort ??
+  "standard";
+let sessionFingerWorkout =
+  fingerWorkouts.find((f) => f.id === legacySetup.fingerWorkout)?.id ??
+  state.profile.fingerWorkout ??
+  "a";
+let includeBodyweight = legacySetup.includeBodyweight !== false;
+let activeBoardView =
+  legacySetup.activeBoardView === "2000"
+    ? "2000"
+    : legacySetup.activeBoardView === "1000"
+      ? "1000"
+      : null;
+
+function clampCheckinScore(val, min, max, fallback) {
+  if (val == null || val === "") return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
+}
+
+function loadCheckin() {
+  const saved = readStorage("checkin", null);
+  if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+    const soreness = {};
+    if (saved.soreness && typeof saved.soreness === "object" && !Array.isArray(saved.soreness)) {
+      for (const z of BODY_ZONES) {
+        const rawVal = saved.soreness[z.id];
+        if (rawVal == null || rawVal === "") continue;
+        const raw = Number(rawVal);
+        const lvl = Number.isFinite(raw) ? Math.max(0, Math.min(3, Math.round(raw))) : 0;
+        if (lvl > 0) soreness[z.id] = lvl;
+      }
+    }
+    return {
+      sleep: clampCheckinScore(saved.sleep, 1, 5, DEFAULT_CHECKIN.sleep),
+      energy: clampCheckinScore(saved.energy, 1, 5, DEFAULT_CHECKIN.energy),
+      motivation: clampCheckinScore(saved.motivation, 1, 5, DEFAULT_CHECKIN.motivation),
+      soreness,
+    };
+  }
+  return { ...DEFAULT_CHECKIN, soreness: {} };
+}
+
+let checkIn = loadCheckin();
+
+let manualSwaps = {};
+let selectedWeek = state.mesocycle?.currentWeek || 1;
+let activeStationIdx = -1; // -1 = auto-select first Main Block exercise
+let inspectedHoldKey = null;
+let readinessDrawerOpen = false;
+let libraryPlan = "all";
+let libraryBlock = "all";
+let query = "";
+let shownExercises = [];
+let currentAdaptive = null;
+let currentStations = [];
+
+// Theme & Sound
+const savedTheme = readStorage("theme", null);
+const systemColorSchemeMedia = matchMedia("(prefers-color-scheme: light)");
+let theme =
+  savedTheme === "light" || savedTheme === "dark"
+    ? savedTheme
+    : systemColorSchemeMedia?.matches
+      ? "light"
+      : "dark";
+let soundEnabled = readStorage("sound", true) !== false;
+
+function applyTheme(next, { persist = true } = {}) {
+  theme = next === "light" ? "light" : "dark";
+  document.documentElement.dataset.theme = theme;
+  const meta = $('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", theme === "dark" ? "#070a09" : "#f3f4ef");
+  const btn = $('button[data-action="toggle-theme"]');
+  if (btn) {
+    btn.innerHTML = icon(theme === "dark" ? "sun" : "moon", 17);
+    btn.setAttribute(
+      "aria-label",
+      theme === "dark" ? "Switch to light theme" : "Switch to dark theme",
+    );
+  }
+  if (persist) writeStorage("theme", theme);
+}
+
+systemColorSchemeMedia?.addEventListener?.("change", (ev) => {
+  if (!readStorage("theme", null)) {
+    applyTheme(ev.matches ? "light" : "dark", { persist: false });
+  }
+});
+
+// Web Audio API countdown & completion chimes
+let audioCtx = null;
+function playTone(freq = 660, dur = 0.14, delay = 0, gainPeak = 0.1) {
+  if (!soundEnabled) return;
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!audioCtx) audioCtx = new Ctx();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    const now = audioCtx.currentTime + delay;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(freq, now);
+    gain.gain.setValueAtTime(0.0008, now);
+    gain.gain.exponentialRampToValueAtTime(gainPeak, now + 0.018);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
+  } catch {
+    // Ignore audio context errors on restricted devices
+  }
+}
+
+function playChime(kind = "complete") {
+  if (kind === "tick") {
+    playTone(520, 0.09, 0, 0.07);
+  } else if (kind === "go") {
+    playTone(880, 0.22, 0, 0.12);
+  } else if (kind === "switch") {
+    playTone(740, 0.14, 0, 0.1);
+    playTone(740, 0.14, 0.16, 0.1);
+  } else if (kind === "rest") {
+    playTone(523.25, 0.18, 0, 0.1);
+    playTone(659.25, 0.22, 0.12, 0.1);
+  } else {
+    playTone(587.33, 0.18, 0, 0.1);
+    playTone(880, 0.24, 0.12, 0.11);
+  }
+}
+
+window.addEventListener("storage", (event) => {
+  if (
+    event.key === "fieldwork.adaptive.v2" ||
+    event.key === "fieldwork.sessions" ||
+    event.key === null
+  ) {
+    state = loadInitialState();
+    render();
+  }
+});
+
+// ============================================================================
+// Formatting, Routing & 3D WebGL Lifecycle
+// ============================================================================
+
+const fmtDate = (date, opts) => {
+  if (date == null || date === "") return "—";
+  const d = new Date(date);
+  return Number.isNaN(d.getTime()) ? "—" : new Intl.DateTimeFormat(undefined, opts).format(d);
+};
+
+const fmtClock = (s) => {
+  const sec = Math.max(0, Math.floor(s));
+  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+};
+
+const fmtDuration = (s) => {
+  const sec = Math.max(0, Math.round(s));
+  if (sec % 60) {
+    return `${Math.floor(sec / 60) ? `${Math.floor(sec / 60)}m ` : ""}${sec % 60}s`;
+  }
+  return `${sec / 60} min`;
+};
+
+function currentRoute() {
+  const raw = location.hash.slice(1).toLowerCase();
+  if (raw === "planner" || raw === "today" || !raw) return "today";
+  if (raw === "dashboard" || raw === "progress") return "progress";
+  if (raw === "program") return "program";
+  if (raw === "library") return "library";
+  return "today";
+}
+
+let disposeStage3D;
+let disposePlayer3D;
+let disposeViewer3D;
+
+function clearStage3D() {
+  disposeStage3D?.();
+  disposeStage3D = undefined;
+}
+function clearPlayer3D() {
+  disposePlayer3D?.();
+  disposePlayer3D = undefined;
+}
+function clearViewer3D() {
+  disposeViewer3D?.();
+  disposeViewer3D = undefined;
+}
+
+function mount3DInto(container, exerciseId, slot = "stage") {
+  if (!container || !exerciseId) return;
+  if (slot === "stage") clearStage3D();
+  else if (slot === "player") clearPlayer3D();
+  else clearViewer3D();
+
+  const disposer = mountDemo3D(container, exerciseId);
+  let wrappedDisposer = disposer;
+  if (disposer) {
+    const hint = document.createElement("small");
+    hint.className = "orbit-hint";
+    hint.textContent = "Drag to orbit · Arrow keys · Pause";
+    container.querySelector(".demo3d-controls")?.before(hint);
+    const onContextLost = () => {
+      if (slot === "stage") disposeStage3D = undefined;
+      else if (slot === "player") disposePlayer3D = undefined;
+      else {
+        disposeViewer3D = undefined;
+        const meta = viewerDialog?.querySelector(".movement-meta");
+        if (
+          meta &&
+          !meta.querySelector('[data-action="motion"]') &&
+          !matchMedia("(prefers-reduced-motion: reduce)").matches
+        ) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "textlink";
+          btn.dataset.action = "motion";
+          btn.textContent = "Pause animation";
+          meta.append(btn);
+        }
+      }
+    };
+    container.addEventListener?.("demo3d-contextlost", onContextLost, { once: true });
+    wrappedDisposer = () => {
+      container.removeEventListener?.("demo3d-contextlost", onContextLost);
+      disposer();
+    };
+  }
+  if (slot === "stage") disposeStage3D = wrappedDisposer;
+  else if (slot === "player") disposePlayer3D = wrappedDisposer;
+  else disposeViewer3D = wrappedDisposer;
+}
+
+function getAdaptiveSession() {
+  currentAdaptive = buildAdaptiveSession({
+    profile: state.profile,
+    mesocycle: state.mesocycle,
+    checkIn,
+    history: state.sessions,
+    exerciseState: state.exerciseState,
+    planId: sessionPlanId,
+    minutes: sessionMinutes,
+    variantId: sessionVariant,
+    effortId: sessionEffort,
+    fingerWorkoutId: sessionFingerWorkout,
+    climbingGrade: state.profile.climbingGrade,
+    manualSwaps,
+  });
+  return currentAdaptive;
+}
+
+function flattenStations(session) {
+  const out = [];
+  session.blocks.forEach((b, blockIdx) => {
+    const seenSuperset = new Set();
+    for (const ex of b.exercises) {
+      if (ex.superset && ex.round > 1) continue;
+      if (ex.superset) {
+        const sk = `${blockIdx}:${ex.superset}:${ex.id}`;
+        if (seenSuperset.has(sk)) continue;
+        seenSuperset.add(sk);
+      }
+      out.push({
+        ...ex,
+        blockIdx,
+        blockName: blockLabels[blockIdx],
+        blockShort: blockShort[blockIdx],
+      });
+    }
+  });
+  return out;
+}
+
+function updateHeaderTelemetry(session) {
+  const phaseEl = $("#header-phase");
+  if (phaseEl && session) {
+    phaseEl.dataset.phase = session.phase.id;
+    const label = $(".pill-label", phaseEl);
+    if (label) label.textContent = `W${session.weekNumber} · ${session.phase.name}`;
+  }
+  const readyEl = $("#header-readiness");
+  if (readyEl && session) {
+    readyEl.dataset.band = session.readiness.band;
+    const score = $(".pill-score", readyEl);
+    if (score) score.textContent = String(session.readiness.score);
+    readyEl.setAttribute(
+      "aria-label",
+      `Readiness score ${session.readiness.score} out of 100 (${session.readiness.label})`,
+    );
+  }
+  if (main && session) {
+    main.dataset.readinessBand = session.readiness.band;
+  }
+}
+
+// Hydrate Floating Glass Command Dock & Header icons
+document.querySelectorAll("nav.command-dock a[data-nav]").forEach((a) => {
+  a.insertAdjacentHTML("afterbegin", icon(a.dataset.nav, 17));
+});
+const profileBtn = $('button[data-action="open-profile"]');
+if (profileBtn) profileBtn.innerHTML = icon("user", 17);
+const cmdkTrigger = $('button[data-action="open-cmdk"]');
+if (cmdkTrigger) cmdkTrigger.insertAdjacentHTML("afterbegin", icon("command", 14));
+applyTheme(theme);
+
+function intro(kicker, title, desc, rightHtml = "") {
+  const dateBadge = `<div class="date">${icon("calendar", 14)} ${fmtDate(Date.now(), {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  })}</div>`;
+  return `<section class="intro"><div><span class="kicker">${kicker}</span><h1 id="view-heading" tabindex="-1">${title}</h1><p class="subtitle">${desc}</p></div><div class="intro-actions">${rightHtml}${dateBadge}</div></section>`;
+}
+
+const footer =
+  '<footer class="footline"><b>FIELDWORK / KINETIC PRECISION LAB</b><span>OFFLINE-FIRST · ZERO DEPENDENCIES</span></footer>';
+
+// ============================================================================
+// Shared Telemetry Helpers
+// ============================================================================
+
+function preferredBoardModel() {
+  const equip = state.profile.equipment || [];
+  const has1000 = equip.includes("bm1000");
+  const has2000 = equip.includes("bm2000");
+  if (has1000 && has2000) {
+    if (activeBoardView === "2000" || activeBoardView === "1000") return activeBoardView;
+    return equip.indexOf("bm2000") < equip.indexOf("bm1000") ? "2000" : "1000";
+  }
+  if (has2000) return "2000";
+  if (has1000) return "1000";
+  return null;
+}
+
+function resolveBoardModel(gear = "") {
+  if (!gear || !gear.startsWith("Beastmaker")) return null;
+  const equip = state.profile.equipment || [];
+  if (
+    equip.includes("bm1000") &&
+    equip.includes("bm2000") &&
+    (activeBoardView === "1000" || activeBoardView === "2000")
+  ) {
+    return activeBoardView;
+  }
+  if (gear.includes("2000") && !gear.includes("1000")) return "2000";
+  if (gear.includes("1000") && !gear.includes("2000")) return "1000";
+  return preferredBoardModel() || "1000";
+}
+
+function formatPreviousBest(prev) {
+  if (!prev) return "";
+  const parts = [];
+  if (prev.loadKg != null) parts.push(`${prev.loadKg >= 0 ? "+" : ""}${prev.loadKg} kg`);
+  if (prev.reps) parts.push(`${prev.reps} reps`);
+  if (prev.holdSec) parts.push(`${prev.holdSec}s`);
+  if (prev.rpe) parts.push(`RPE ${prev.rpe}`);
+  return parts.join(" · ");
+}
+
+function deltaKind(text) {
+  const t = text.toLowerCase();
+  if (t.includes("tendon") || t.includes("guardrail")) return "safety";
+  if (t.includes("deload")) return "deload";
+  if (t.includes("swap")) return "swap";
+  if (t.includes("rest") || t.startsWith("-")) return "caution";
+  if (t.startsWith("+") || t.includes("wave") || t.includes("progression")) return "progress";
+  return "info";
+}
+
+function hasAlternatives(e) {
+  if (!e?.alternatives) return Boolean(e?.swapped);
+  const { regressions = [], progressions = [], swaps = [] } = e.alternatives;
+  return Boolean(e.swapped || regressions.length || progressions.length || swaps.length);
+}
+
+function fingerSpecsMarkup(e) {
+  if (!e || (!e.holdName && !e.gripType && !e.edgeMm && e.recommendedLoadPctBw == null)) {
+    return "";
+  }
+  const loadKg =
+    e.targetLoadKg != null
+      ? e.targetLoadKg
+      : e.recommendedLoadKg != null
+        ? e.recommendedLoadKg
+        : null;
+  const pctBwText =
+    e.recommendedLoadPctBw != null
+      ? `${e.recommendedLoadPctBw > 0 ? `+${e.recommendedLoadPctBw}` : e.recommendedLoadPctBw}% BW`
+      : "";
+  const loadText =
+    loadKg != null
+      ? `${loadKg > 0 ? `+${loadKg}` : loadKg === 0 ? "BW (0" : `${loadKg}`} kg${loadKg === 0 ? ")" : ""}${
+          pctBwText ? ` · ${pctBwText}` : ""
+        }`
+      : pctBwText;
+
+  const pills = [
+    e.holdName
+      ? `<span class="spec-badge hold">${escapeHtml(e.holdName)}${e.edgeMm ? ` · ${e.edgeMm} mm` : ""}</span>`
+      : e.edgeMm
+        ? `<span class="spec-badge hold">${e.edgeMm} mm edge</span>`
+        : "",
+    e.gripType ? `<span class="spec-badge">${escapeHtml(e.gripType)}</span>` : "",
+    loadText ? `<span class="spec-badge load">${escapeHtml(loadText)}</span>` : "",
+    e.gradeRange ? `<span class="spec-badge">${escapeHtml(e.gradeRange)}</span>` : "",
+  ].filter(Boolean);
+
+  return pills.length ? `<div class="finger-specs">${pills.join("")}</div>` : "";
+}
+
+// ============================================================================
+// View 1: Stage-First Kinetic Precision Lab Cockpit (#today)
+// ============================================================================
+
+function rulerTicksMarkup(count = 16) {
+  return `<div class="ruler-ticks" aria-hidden="true">${Array.from({ length: count }, (_, i) => `<i class="${i % 4 === 0 ? "major" : ""}"></i>`).join("")}</div>`;
+}
+
+function renderHoldInspector(model, holdKey, activeEx) {
+  const spec = getBoardHoldSpec(model, holdKey);
+  const stats = getHoldStats(state, holdKey);
+  const swapTarget = stats.matchingExercises.find((m) => m.id !== activeEx.id) || stats.matchingExercises[0];
+  return `<div class="hold-inspector" id="hold-inspector">
+    <div class="hold-inspector-head">
+      <div>
+        <span class="micro" style="color:var(--mint-ink);">Hold Inspector · BM${model}</span>
+        <h4>${escapeHtml(spec.label)}</h4>
+      </div>
+      ${
+        inspectedHoldKey
+          ? `<button type="button" class="tiny-btn" data-action="clear-hold-inspect">Active drill</button>`
+          : `<span class="spec-badge hold">${icon("crosshair", 11)} Active</span>`
+      }
+    </div>
+    <p class="help" style="margin-top:4px;">${escapeHtml(spec.instruction)}</p>
+    <div class="hold-inspector-stats">
+      <span class="spec-badge">${stats.sessions} session${stats.sessions === 1 ? "" : "s"}</span>
+      <span class="spec-badge load">Best: ${stats.bestLoadKg != null ? `${stats.bestLoadKg >= 0 ? "+" : ""}${stats.bestLoadKg} kg` : "—"}</span>
+      ${stats.lastRpe != null ? `<span class="spec-badge">Last RPE ${stats.lastRpe}</span>` : ""}
+      ${
+        swapTarget && swapTarget.id !== activeEx.id
+          ? `<button type="button" class="tiny-btn" data-quick-swap="${escapeHtml(activeEx.originalId || activeEx.id)}:${escapeHtml(swapTarget.id)}">${icon("swap", 11)} Use ${escapeHtml(swapTarget.name)}</button>`
+          : ""
+      }
+    </div>
+  </div>`;
+}
+
+function renderReadinessDrawer(session) {
+  const r = session.readiness;
+  const activeZones = BODY_ZONES.filter((z) => (checkIn.soreness[z.id] || 0) > 0);
+  const puckX = ((checkIn.sleep - 1) / 4) * 100;
+  const puckY = (1 - (checkIn.energy - 1) / 4) * 100;
+
+  return `
+  <details class="readiness-drawer" id="readiness-studio" ${readinessDrawerOpen ? "open" : ""}>
+    <summary>
+      <div class="readiness-drawer-left">
+        <div class="gauge-box" style="width:52px;height:52px;">
+          ${readinessRingSVG(r.score, r.band, 52)}
+          <div class="gauge-center">
+            <span class="gauge-score" style="font-size:15px;">${r.score}</span>
+          </div>
+        </div>
+        <div>
+          <span class="micro" style="color:var(--mint-ink);">10s Readiness & Tendon Check-in · ${escapeHtml(r.label)}</span>
+          <div style="font-size:13.5px;font-weight:620;margin-top:2px;">${escapeHtml(session.coachHeadline)}</div>
+        </div>
+      </div>
+      <div class="readiness-drawer-right">
+        <div class="delta-chips">
+          ${session.adaptations
+            .slice(0, 3)
+            .map((a) => `<span class="delta-chip">${escapeHtml(a.title)}</span>`)
+            .join("")}
+        </div>
+        <span class="turn">${icon("chevron", 15)}</span>
+      </div>
+    </summary>
+
+    <div class="readiness-drawer-body">
+      <div class="readiness-lab-grid">
+        <div class="readiness-pad-wrap">
+          <div class="panel-head" style="margin-bottom:8px;">
+            <span class="micro">Drag Readiness Pad (Sleep × Energy)</span>
+            <span class="spec-badge">Sleep ${checkIn.sleep}/5 · Energy ${checkIn.energy}/5</span>
+          </div>
+          <div class="readiness-pad" id="readiness-pad" role="application" aria-label="2D Readiness Pad: Sleep ${checkIn.sleep} of 5, Energy ${checkIn.energy} of 5. Use arrow keys or drag to adjust." tabindex="0">
+            <span class="pad-axis-top">High Energy</span>
+            <span class="pad-axis-bottom">Fatigued</span>
+            <span class="pad-axis-left">Low Sleep</span>
+            <span class="pad-axis-right">Rested</span>
+            <div class="pad-puck" style="left:${puckX}%;top:${puckY}%;"></div>
+          </div>
+          <div class="checkin-row" style="margin-top:12px;">
+            <span class="checkin-label">${icon("flame", 14)} Drive & focus</span>
+            <div class="scale-pills" role="group" aria-label="Motivation 1 to 5">
+              ${[1, 2, 3, 4, 5]
+                .map(
+                  (v) =>
+                    `<button type="button" class="scale-pill ${checkIn.motivation === v ? "on" : ""}" aria-pressed="${checkIn.motivation === v}" data-checkin="motivation" data-value="${v}">${v}</button>`,
+                )
+                .join("")}
+            </div>
+          </div>
+        </div>
+
+        <div class="body-map-panel">
+          <div class="body-map-head">
+            <span>Tendon & Joint Soreness Map</span>
+            ${
+              activeZones.length
+                ? `<button type="button" class="textlink" data-action="clear-soreness">Clear (${activeZones.length})</button>`
+                : `<span>Tap zone to cycle 0→3</span>`
+            }
+          </div>
+          <div class="soreness-svgs">
+            ${handPulleySVG(checkIn.soreness)}
+            ${bodyMapSVG(checkIn.soreness)}
+          </div>
+          <div class="zone-pills" role="group" aria-label="Body zone soreness toggles">
+            ${BODY_ZONES.map((z) => {
+              const rawLvl = Number(checkIn.soreness[z.id]);
+              const lvl = Number.isFinite(rawLvl) ? Math.max(0, Math.min(3, Math.round(rawLvl))) : 0;
+              return `<button type="button" class="zone-pill" data-zone="${z.id}" data-level="${lvl}" title="${z.name}: ${SORENESS_LABELS[lvl]}">${escapeHtml(z.name.split(" ")[0])}${lvl ? ` · ${lvl}` : ""}</button>`;
+            }).join("")}
+          </div>
+        </div>
+      </div>
+    </div>
+  </details>`;
+}
+
+function formatIntervalChip(ex) {
+  const iv = ex?.intervals;
+  if (!iv || iv.mode === "standard") return "";
+  if (iv.mode === "repeater") return `${iv.workSec}:${iv.restSec} × ${iv.reps}`;
+  if (iv.mode === "hang") return `${iv.workSec}s hang × ${iv.sets}${iv.perSide ? " /side" : ""}`;
+  if (iv.mode === "tabata") return `TABATA ${iv.workSec}:${iv.restSec}`;
+  if (iv.mode === "emom") return `EMOM ${iv.workSec}s`;
+  if (iv.mode === "amrap") return `AMRAP ${iv.workSec}s`;
+  if (iv.mode === "circuit") return `CIRCUIT ${iv.workSec}s`;
+  return "";
+}
+
+const DEMAND_BAND_LABEL = {
+  max_sweat: "Max Sweat",
+  high: "High Demand",
+  moderate: "Moderate",
+  neural: "Neural / Power",
+  recovery: "Recovery",
+};
+
+function renderTodayView() {
+  const session = getAdaptiveSession();
+  updateHeaderTelemetry(session);
+  currentStations = flattenStations(session);
+
+  if (activeStationIdx < 0 || activeStationIdx >= currentStations.length) {
+    const firstMain = currentStations.findIndex((s) => s.blockIdx === 1);
+    activeStationIdx = firstMain >= 0 ? firstMain : 0;
+  }
+  const activeEx = currentStations[activeStationIdx] || currentStations[0];
+  const gear = state.profile.equipment;
+  const gr = gradeById(state.profile.climbingGrade);
+  const bwKg = state.profile.benchmarks.bodyweightKg;
+  const demand = session.demand;
+  const mainBlock = session.blocks?.[1];
+  const gradeIdx = Math.max(0, climbingGrades.findIndex((g) => g.id === gr.id));
+  const gradePct = (gradeIdx / Math.max(1, climbingGrades.length - 1)) * 100;
+  const minPct = ((sessionMinutes - 15) / (90 - 15)) * 100;
+
+  const boardModel = resolveBoardModel(activeEx?.gear);
+  const showBoardPane = Boolean(boardModel);
+  const activeHoldKey = inspectedHoldKey || activeEx?.boardHoldKey || activeEx?.id || "large-edge";
+
+  const prevStr = formatPreviousBest(activeEx?.previousBest);
+  const activeIntervalChip = formatIntervalChip(activeEx);
+  const activeBadges = [
+    ...(activeEx?.deltas || []).map(
+      (d) => `<span class="rationale-badge" data-kind="${deltaKind(d)}">${escapeHtml(d)}</span>`,
+    ),
+    activeIntervalChip
+      ? `<span class="spec-badge hold">${icon("clock", 11)} ${escapeHtml(activeIntervalChip)}</span>`
+      : "",
+    activeEx?.targetRpe
+      ? `<span class="rationale-badge" data-kind="target">Target RPE ${activeEx.targetRpe}</span>`
+      : "",
+    prevStr
+      ? `<span class="ghost-line">${icon("trophy", 11)} Best: ${escapeHtml(prevStr)}</span>`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("");
+
+  const protocolOrStyleStrip =
+    sessionPlanId === "fingers"
+      ? `<div class="protocol-strip" role="group" aria-label="Beastmaker finger protocol">
+          ${fingerWorkouts
+            .map(
+              (fw) =>
+                `<button type="button" class="hw-pill ${sessionFingerWorkout === fw.id ? "on" : ""}" aria-pressed="${sessionFingerWorkout === fw.id}" data-finger-workout="${fw.id}" title="${escapeHtml(fw.description)}">${shortProtocolLabel[fw.id] || fw.name}</button>`,
+            )
+            .join("")}
+        </div>`
+      : `<div class="protocol-strip" role="group" aria-label="Workout style and effort">
+          ${sessionVariants
+            .map(
+              (v) =>
+                `<button type="button" class="hw-pill ${sessionVariant === v.id ? "on" : ""}" aria-pressed="${sessionVariant === v.id}" data-variant="${v.id}">${v.name}</button>`,
+            )
+            .join("")}
+          <span class="strip-divider" aria-hidden="true"></span>
+          ${effortLevels
+            .map(
+              (lv) =>
+                `<button type="button" class="hw-pill ${sessionEffort === lv.id ? "on" : ""}" aria-pressed="${sessionEffort === lv.id}" data-effort="${lv.id}">${lv.name}</button>`,
+            )
+            .join("")}
+          ${
+            sessionPlanId === "hands"
+              ? `<span class="strip-divider" aria-hidden="true"></span>${Object.entries(handstandStages)
+                  .map(
+                    ([sid, [sname]]) =>
+                      `<button type="button" class="hw-pill ${state.profile.handstandStage === sid ? "on" : ""}" aria-pressed="${state.profile.handstandStage === sid}" data-hs-stage="${sid}">${sname}</button>`,
+                  )
+                  .join("")}`
+              : ""
+          }
+        </div>`;
+
+  return `<div class="cockpit-shell">
+    <h1 id="view-heading" class="sr" tabindex="-1">Today Cockpit</h1>
+    <section class="hardware-deck" aria-label="Session controls">
+      <div class="deck-top-row">
+        <div class="hardware-pills" role="group" aria-label="Training discipline">
+          ${plans
+            .map(
+              (pl) =>
+                `<button type="button" class="hw-pill ${pl.id === session.planId ? "on" : ""}" aria-pressed="${pl.id === session.planId}" data-plan="${pl.id}">${icon(pl.id, 15)}<span>${titleFor[pl.id]}</span></button>`,
+            )
+            .join("")}
+        </div>
+        <div class="hardware-pills" role="group" aria-label="Available equipment">
+          ${[{ id: "none", name: "Bodyweight", short: "BW" }, ...equipment]
+            .map((eq) => {
+              const on = eq.id === "none" ? includeBodyweight || !gear.length : gear.includes(eq.id);
+              const shortName =
+                eq.short ||
+                eq.name
+                  .replace("Beastmaker ", "BM")
+                  .replace("Pull-up bar", "Bar")
+                  .replace("Resistance band", "Band")
+                  .replace("Pinch block", "Pinch");
+              return `<button type="button" class="hw-pill subtle ${on ? "on" : ""}" aria-pressed="${on}" data-gear="${eq.id}" title="${eq.name}">${shortName}</button>`;
+            })
+            .join("")}
+        </div>
+      </div>
+
+      ${protocolOrStyleStrip}
+
+      <div class="scrubber-row">
+        <div class="scrubber-dial" data-scrubber="minutes">
+          <div class="scrubber-head">
+            <span class="micro">${icon("clock", 12)} Duration</span>
+            <strong class="scrubber-val">${sessionMinutes}<small> min</small></strong>
+          </div>
+          <div class="scrubber-track" role="slider" tabindex="0" aria-label="Session duration in minutes" aria-valuemin="15" aria-valuemax="90" aria-valuenow="${sessionMinutes}" data-track="minutes">
+            ${rulerTicksMarkup(16)}
+            <div class="scrubber-fill" style="width:${minPct}%"></div>
+            <div class="scrubber-thumb" style="left:${minPct}%"></div>
+          </div>
+          <div class="scrubber-step-btns">
+            <button type="button" class="tiny-btn" data-delta="-5" aria-label="Decrease 5 minutes" ${sessionMinutes <= 15 ? "disabled" : ""}>−5m</button>
+            <button type="button" class="tiny-btn" data-delta="5" aria-label="Increase 5 minutes" ${sessionMinutes >= 90 ? "disabled" : ""}>+5m</button>
+          </div>
+        </div>
+
+        <div class="scrubber-dial" data-scrubber="grade" data-accent="coral">
+          <div class="scrubber-head">
+            <span class="micro">${icon("fingers", 12)} Climbing Grade <span class="grade-tier-pill" data-tier="${gr.tier}">${gr.tier}</span></span>
+            <strong class="scrubber-val">${gr.label}<small> · ${gr.defaultEdgeMm}mm</small></strong>
+          </div>
+          <div class="scrubber-track" role="slider" tabindex="0" aria-label="Climbing grade 6a to 8c" aria-valuemin="0" aria-valuemax="${climbingGrades.length - 1}" aria-valuenow="${gradeIdx}" aria-valuetext="${gr.label}" data-track="grade">
+            ${rulerTicksMarkup(17)}
+            <div class="scrubber-fill" style="width:${gradePct}%"></div>
+            <div class="scrubber-thumb" style="left:${gradePct}%"></div>
+          </div>
+          <div class="scrubber-step-btns">
+            <button type="button" class="tiny-btn" data-grade-delta="-1" aria-label="Previous grade" ${gradeIdx <= 0 ? "disabled" : ""}>−</button>
+            <button type="button" class="tiny-btn" data-action="open-profile" title="Calibrate bodyweight and benchmarks">BW ${bwKg} kg</button>
+            <button type="button" class="tiny-btn" data-grade-delta="1" aria-label="Next grade" ${gradeIdx >= climbingGrades.length - 1 ? "disabled" : ""}>+</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="live-stage ${showBoardPane ? "" : "single-pane"}" aria-label="Live 3D and Beastmaker Stage">
+      <div class="stage-card">
+        <div class="stage-card-head">
+          <div>
+            <span class="micro" style="color:var(--mint-ink);">Live 3D Rig · Station ${activeStationIdx + 1}/${currentStations.length}</span>
+            <h3>${escapeHtml(activeEx?.name || "Session ready")}</h3>
+          </div>
+          <button type="button" class="tiny-btn" data-action="open-active-demo">${icon("play", 10)} Expand</button>
+        </div>
+        <div id="stage-3d" class="stage-viewport">${activeEx ? demoSVG(activeEx.id) : ""}</div>
+      </div>
+
+      ${
+        showBoardPane
+          ? `<div class="stage-card">
+              <div class="stage-card-head">
+                <div>
+                  <span class="micro" style="color:var(--accent-ink);">Interactive Board · Tap any hold</span>
+                  <h3>Beastmaker ${boardModel}</h3>
+                </div>
+                <div class="hardware-pills">
+                  <button type="button" class="tiny-btn ${boardModel === "1000" ? "on" : ""}" aria-pressed="${boardModel === "1000"}" data-board-view="1000">1000</button>
+                  <button type="button" class="tiny-btn ${boardModel === "2000" ? "on" : ""}" aria-pressed="${boardModel === "2000"}" data-board-view="2000">2000</button>
+                </div>
+              </div>
+              <div id="stage-board" class="stage-board-wrap">
+                ${boardGuideSVG(boardModel, activeHoldKey, { interactive: true })}
+              </div>
+              ${renderHoldInspector(boardModel, activeHoldKey, activeEx)}
+            </div>`
+          : ""
+      }
+    </section>
+
+    <section class="metro-section" aria-label="Session station timeline">
+      <div class="panel-head" style="margin-bottom:10px;gap:10px;flex-wrap:wrap;">
+        <span class="micro">${icon("layers", 13)} Kinetic Metro Track · ${currentStations.length} stations · ${session.minutes} min</span>
+        <div class="demand-strip">
+          ${
+            demand
+              ? `<span class="demand-badge" data-band="${escapeHtml(demand.demandBand)}">${icon("flame", 11)} Sweat ${demand.sweatScore}/100 · ${escapeHtml(DEMAND_BAND_LABEL[demand.demandBand] || demand.demandBand)}</span>
+                 <span class="spec-badge">Density ${demand.densityPct}% · W:R ${demand.workToRestRatio}:1</span>`
+              : ""
+          }
+          ${
+            mainBlock?.format && mainBlock.format !== "standard"
+              ? `<span class="spec-badge hold">${escapeHtml(mainBlock.benchmarkName || mainBlock.format.toUpperCase())}${mainBlock.targetRounds ? ` · ${mainBlock.targetRounds} rds` : ""}</span>`
+              : ""
+          }
+          <span class="micro" style="color:var(--muted);">W${session.weekNumber} ${escapeHtml(session.phase.name)}</span>
+        </div>
+      </div>
+      <div class="metro-track" role="group" aria-label="Workout stations">
+        ${currentStations
+          .map((st, idx) => {
+            const isAct = idx === activeStationIdx;
+            const stBoard = resolveBoardModel(st.gear);
+            const ivChip = formatIntervalChip(st);
+            return `<button type="button" class="metro-node ${isAct ? "active" : ""}" data-station="${idx}" ${isAct ? 'aria-current="step"' : ""}>
+              <div class="metro-node-top">
+                <span class="metro-idx">0${idx + 1}</span>
+                <span class="metro-block">${st.blockShort}</span>
+              </div>
+              <b>${escapeHtml(st.name)}</b>
+              <small>${escapeHtml(st.holdName || st.gear)}${st.targetLoadKg != null ? ` · ${st.targetLoadKg >= 0 ? "+" : ""}${st.targetLoadKg}kg` : ""}${ivChip ? ` · ${escapeHtml(ivChip)}` : ""}</small>
+              ${stBoard ? `<div class="mini-board-preview" style="width:100%;margin-top:6px;">${boardGuideSVG(stBoard, st.boardHoldKey || st.id, { compact: true })}</div>` : ""}
+            </button>`;
+          })
+          .join("")}
+      </div>
+
+      ${
+        activeEx
+          ? `<div class="active-station-card">
+              <div class="active-station-info">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span class="local-label">${escapeHtml(activeEx.blockName)}</span>
+                  <span class="time-tag">${fmtDuration(activeEx.seconds)}</span>
+                </div>
+                <h2 style="margin:4px 0;">${escapeHtml(activeEx.name)}</h2>
+                <p class="help" style="color:var(--ink-soft);">${escapeHtml(activeEx.cue)}</p>
+                <p class="help" style="margin-top:4px;"><b>Prescription:</b> ${escapeHtml(activeEx.dose)}</p>
+                ${fingerSpecsMarkup(activeEx)}
+                ${activeBadges ? `<div class="exercise-badges">${activeBadges}</div>` : ""}
+                ${activeEx.rationale ? `<p class="help" style="margin-top:6px;">${icon("spark", 11)} ${escapeHtml(activeEx.rationale)}</p>` : ""}
+              </div>
+              <div class="active-station-actions">
+                ${
+                  hasAlternatives(activeEx)
+                    ? `<button type="button" class="neutral" data-action="swap-active">${icon("swap", 14)} Swap</button>`
+                    : ""
+                }
+                <button type="button" class="primary accent-cta" data-action="start">
+                  ${icon("play", 14)} Launch Action Mode ${icon("arrow", 15)}
+                </button>
+              </div>
+            </div>`
+          : ""
+      }
+    </section>
+
+    ${renderReadinessDrawer(session)}
+  </div>${footer}`;
+}
+
+// ============================================================================
+// View 2: Program (Mountain-Profile Mesocycle Wave & Athlete Calibration)
+// ============================================================================
+
+function profileFormFields(profile, idPrefix = "prof") {
+  const goalOpts = TRAINING_GOALS.map(
+    (g) =>
+      `<option value="${g.id}" ${profile.goal === g.id ? "selected" : ""}>${g.name} — ${g.repRange[0]}–${g.repRange[1]} reps</option>`,
+  ).join("");
+  const expOpts = EXPERIENCE_TIERS.map(
+    (t) =>
+      `<option value="${t.id}" ${profile.experience === t.id ? "selected" : ""}>${t.name}</option>`,
+  ).join("");
+  const planOpts = plans
+    .map(
+      (p) =>
+        `<option value="${p.id}" ${profile.primaryPlan === p.id ? "selected" : ""}>${p.name}</option>`,
+    )
+    .join("");
+  const currentGrade = gradeById(profile.climbingGrade).id;
+  const gradeOpts = climbingGrades
+    .map(
+      (g) =>
+        `<option value="${g.id}" ${currentGrade === g.id ? "selected" : ""}>${g.label} · ${g.tier[0].toUpperCase() + g.tier.slice(1)} (${g.defaultEdgeMm} mm · ${g.maxHangPctBw}% BW)</option>`,
+    )
+    .join("");
+
+  return `
+    <div class="form-grid">
+      <div class="form-field">
+        <label for="${idPrefix}-name">Athlete name (optional)</label>
+        <input class="field-input" id="${idPrefix}-name" name="name" type="text" placeholder="e.g. Alex" value="${escapeHtml(profile.name)}" />
+      </div>
+      <div class="form-field">
+        <label for="${idPrefix}-primary">Primary discipline</label>
+        <select class="setup-select" id="${idPrefix}-primary" name="primaryPlan">${planOpts}</select>
+      </div>
+      <div class="form-field">
+        <label for="${idPrefix}-grade">Climbing grade (6a–8c finger calibration)</label>
+        <select class="setup-select" id="${idPrefix}-grade" name="climbingGrade">${gradeOpts}</select>
+      </div>
+      <div class="form-field">
+        <label for="${idPrefix}-goal">Training goal</label>
+        <select class="setup-select" id="${idPrefix}-goal" name="goal">${goalOpts}</select>
+      </div>
+      <div class="form-field">
+        <label for="${idPrefix}-exp">Experience tier</label>
+        <select class="setup-select" id="${idPrefix}-exp" name="experience">${expOpts}</select>
+      </div>
+      <div class="form-field">
+        <label for="${idPrefix}-freq">Weekly training days (2–6)</label>
+        <input class="field-input" id="${idPrefix}-freq" name="weeklyFrequency" type="number" min="2" max="6" value="${profile.weeklyFrequency}" />
+      </div>
+      <div class="form-field">
+        <label for="${idPrefix}-mins">Default session minutes</label>
+        <input class="field-input" id="${idPrefix}-mins" name="sessionMinutes" type="number" min="15" max="90" step="5" value="${profile.sessionMinutes}" />
+      </div>
+      <div class="form-field">
+        <label for="${idPrefix}-bw">Bodyweight (kg)</label>
+        <input class="field-input" id="${idPrefix}-bw" name="bodyweightKg" type="number" min="30" max="200" step="0.5" value="${profile.benchmarks.bodyweightKg}" />
+      </div>
+      <div class="form-field">
+        <label for="${idPrefix}-hang">10 s max hang added load (kg, 20 mm)</label>
+        <input class="field-input" id="${idPrefix}-hang" name="maxHang10sAddedKg" type="number" min="-40" max="100" step="0.5" value="${profile.benchmarks.maxHang10sAddedKg}" />
+      </div>
+      <div class="form-field">
+        <label for="${idPrefix}-pull">Strict pull-ups (max reps)</label>
+        <input class="field-input" id="${idPrefix}-pull" name="maxPullUps" type="number" min="0" max="50" value="${profile.benchmarks.maxPullUps}" />
+      </div>
+      <div class="form-field">
+        <label for="${idPrefix}-push">Push-ups (max reps)</label>
+        <input class="field-input" id="${idPrefix}-push" name="maxPushUps" type="number" min="0" max="100" value="${profile.benchmarks.maxPushUps}" />
+      </div>
+      <div class="form-field">
+        <label for="${idPrefix}-squat">Split squats / leg (max reps)</label>
+        <input class="field-input" id="${idPrefix}-squat" name="maxSplitSquats" type="number" min="0" max="50" value="${profile.benchmarks.maxSplitSquats}" />
+      </div>
+      <div class="form-field">
+        <label for="${idPrefix}-plank">Plank hold (seconds)</label>
+        <input class="field-input" id="${idPrefix}-plank" name="plankSeconds" type="number" min="10" max="300" step="5" value="${profile.benchmarks.plankSeconds}" />
+      </div>
+
+      <div class="form-field full">
+        <label>Secondary disciplines</label>
+        <div class="chips">
+          ${plans
+            .map((pl) => {
+              const checked = profile.secondaryPlans.includes(pl.id);
+              return `<label class="chip ${checked ? "on" : ""}" style="cursor:pointer;"><input type="checkbox" name="secondaryPlans" value="${pl.id}" ${checked ? "checked" : ""} style="margin-right:5px;">${titleFor[pl.id]}</label>`;
+            })
+            .join("")}
+        </div>
+      </div>
+
+      <div class="form-field full">
+        <label>Available equipment (select all you have)</label>
+        <div class="chips">
+          <label class="chip ${includeBodyweight || !profile.equipment.length ? "on" : ""}" style="cursor:pointer;"><input type="checkbox" name="includeBodyweight" value="1" ${includeBodyweight || !profile.equipment.length ? "checked" : ""} style="margin-right:5px;">Bodyweight</label>
+          ${equipment
+            .map((eq) => {
+              const checked = profile.equipment.includes(eq.id);
+              return `<label class="chip ${checked ? "on" : ""}" style="cursor:pointer;"><input type="checkbox" name="equipment" value="${eq.id}" ${checked ? "checked" : ""} style="margin-right:5px;">${escapeHtml(eq.name)}</label>`;
+            })
+            .join("")}
+        </div>
+      </div>
+
+      <div class="form-field full">
+        <label>Persistent joint / tendon constraints (auto-protected)</label>
+        <div class="chips">
+          ${BODY_ZONES.map((z) => {
+            const checked = profile.constraints.includes(z.id);
+            return `<label class="chip ${checked ? "on" : ""}" style="cursor:pointer;"><input type="checkbox" name="constraints" value="${z.id}" ${checked ? "checked" : ""} style="margin-right:5px;">${escapeHtml(z.name)}</label>`;
+          }).join("")}
+        </div>
+      </div>
+    </div>`;
+}
+
+function saveProfileFromForm(form) {
+  const fd = new FormData(form);
+  const primaryPlan = String(fd.get("primaryPlan") || state.profile.primaryPlan);
+  const secondaryPlans = fd
+    .getAll("secondaryPlans")
+    .map(String)
+    .filter((id) => id !== primaryPlan);
+  const constraints = fd.getAll("constraints").map(String);
+  const hasEquipmentInputs = Boolean(form.querySelector('input[name="equipment"]'));
+  const nextEquip = hasEquipmentInputs ? fd.getAll("equipment").map(String) : state.profile.equipment;
+  if (activeBoardView === "1000" && !nextEquip.includes("bm1000")) {
+    activeBoardView = nextEquip.includes("bm2000") ? "2000" : null;
+  } else if (activeBoardView === "2000" && !nextEquip.includes("bm2000")) {
+    activeBoardView = nextEquip.includes("bm1000") ? "1000" : null;
+  }
+  if (form.querySelector('input[name="includeBodyweight"]')) {
+    includeBodyweight = fd.has("includeBodyweight") || !nextEquip.length;
+  }
+
+  const updated = createDefaultProfile({
+    ...state.profile,
+    name: String(fd.get("name") || "").trim(),
+    plan: primaryPlan,
+    primaryPlan,
+    secondaryPlans,
+    goal: String(fd.get("goal") || state.profile.goal),
+    experience: String(fd.get("experience") || state.profile.experience),
+    climbingGrade: String(fd.get("climbingGrade") || state.profile.climbingGrade || "7a"),
+    weeklyFrequency: Number(fd.get("weeklyFrequency") || state.profile.weeklyFrequency),
+    minutes: Number(fd.get("sessionMinutes") || state.profile.sessionMinutes),
+    sessionMinutes: Number(fd.get("sessionMinutes") || state.profile.sessionMinutes),
+    equipment: nextEquip,
+    constraints,
+    benchmarks: {
+      bodyweightKg: Number(fd.get("bodyweightKg")),
+      maxHang10sAddedKg: Number(fd.get("maxHang10sAddedKg")),
+      maxPullUps: Number(fd.get("maxPullUps")),
+      maxPushUps: Number(fd.get("maxPushUps")),
+      maxSplitSquats: Number(fd.get("maxSplitSquats")),
+      plankSeconds: Number(fd.get("plankSeconds")),
+    },
+    calibrated: true,
+    updatedAt: Date.now(),
+  });
+
+  state = {
+    ...state,
+    profile: updated,
+    mesocycle: generateMesocycle(updated, state.sessions, Date.now()),
+  };
+  sessionPlanId = updated.primaryPlan;
+  sessionMinutes = updated.sessionMinutes;
+  sessionEffort =
+    EXPERIENCE_TIERS.find((t) => t.id === updated.experience)?.defaultEffort ??
+    sessionEffort;
+  selectedWeek = state.mesocycle.currentWeek;
+  activeStationIdx = -1;
+  manualSwaps = {};
+  persistState();
+  notice("Profile calibrated & 5-week wave regenerated.");
+}
+
+function renderProgramView() {
+  const session = getAdaptiveSession();
+  updateHeaderTelemetry(session);
+  const meso = state.mesocycle;
+  const activeWeekIdx = Math.max(0, Math.min(meso.weeks.length - 1, selectedWeek - 1));
+  const weekObj = meso.weeks[activeWeekIdx];
+  const weekNum = Number.isInteger(Number(weekObj.week)) ? Number(weekObj.week) : activeWeekIdx + 1;
+  const todayDayIdx = (new Date().getDay() + 6) % 7;
+
+  return (
+    intro(
+      "Periodized training wave",
+      escapeHtml(meso.name),
+      "Click any week on the mountain profile to inspect its load wave, Beastmaker tendon spacing, and daily schedule.",
+      `<button type="button" class="ghost-btn" data-action="regen-wave">${icon("refresh", 14)} New wave</button>`,
+    ) +
+    `<section class="panel wave-stage-panel">
+      <div class="panel-head">
+        <span class="micro">${icon("mountain", 14)} 5-Week Load & Intensity Profile</span>
+        <div class="demand-strip">
+          <span class="spec-badge">Grade ${escapeHtml(state.profile.climbingGrade || "7a")} · BW ${state.profile.benchmarks.bodyweightKg} kg</span>
+          ${
+            session.demand
+              ? `<span class="demand-badge" data-band="${escapeHtml(session.demand.demandBand)}">${icon("flame", 11)} Today Sweat ${session.demand.sweatScore}/100</span>`
+              : ""
+          }
+          <span class="spec-badge">Active: Week 0${meso.currentWeek}</span>
+        </div>
+      </div>
+      <div class="mountain-wave-wrap">${mesocycleWaveSVG(meso.weeks, weekNum)}</div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <span class="micro">Week 0${weekNum} · ${escapeHtml(weekObj.phaseName)}</span>
+          <h2 style="margin-top:4px;">Weekly training schedule</h2>
+          <p class="help" style="margin-top:4px;">${escapeHtml(weekObj.focusNote)}</p>
+        </div>
+        ${
+          weekNum !== meso.currentWeek
+            ? `<button type="button" class="neutral" data-action="set-active-week" data-week="${weekNum}">Set as active week</button>`
+            : `<span class="rationale-badge" data-kind="progress">${icon("check", 12)} Active week</span>`
+        }
+      </div>
+
+      <div class="week-schedule">
+        ${weekObj.days
+          .map((d, idx) => {
+            const dayIdxNum = Number.isInteger(Number(d.dayIndex)) ? Number(d.dayIndex) : idx;
+            const isToday = weekNum === meso.currentWeek && dayIdxNum === todayDayIdx;
+            const isDone = Boolean(d.completedSessionId);
+            const minsRaw = d.minutes != null && d.minutes !== "" ? Number(d.minutes) : NaN;
+            const minsVal = Number.isFinite(minsRaw) && minsRaw > 0 ? Math.round(minsRaw) : null;
+            return `<div class="sched-day ${d.isRest ? "is-rest" : ""} ${isToday ? "is-today" : ""} ${isDone ? "is-done" : ""}">
+              <div class="sched-day-head">
+                <span>${escapeHtml(d.dayLabel)}${isToday ? " · Today" : ""}</span>
+                ${isDone ? icon("checkCircle", 14) : d.isRest ? icon("leaf", 13) : icon(d.planId, 14)}
+              </div>
+              <h4>${escapeHtml(d.title)}</h4>
+              <p class="help">${escapeHtml(d.focus)}${minsVal !== null ? ` · ${minsVal} min` : ""}</p>
+              ${
+                !d.isRest
+                  ? `<button type="button" class="tiny-btn" data-load-day="${weekNum}:${dayIdxNum}">${isDone ? "Repeat" : "Load in Today"} ${icon("chevronRight", 12)}</button>`
+                  : ""
+              }
+            </div>`;
+          })
+          .join("")}
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <span class="micro">Athlete Profile & Calibration</span>
+          <h2 style="margin-top:4px;">Benchmarks, Grade & Constraints</h2>
+        </div>
+      </div>
+      <form id="program-profile-form">
+        ${profileFormFields(state.profile, "prog")}
+        <div class="dialog-actions">
+          <button type="submit" class="primary">${icon("check", 14)} Save profile & update wave</button>
+        </div>
+      </form>
+    </section>` +
+    footer
+  );
+}
+
+// ============================================================================
+// View 3: Progress Studio (Grip-Balance Radar + Interactive SVG Charts)
+// ============================================================================
+
+function renderStrengthChart(trend) {
+  if (!trend.length) {
+    return `<p class="empty">Complete a session with logged sets to plot your strength index trend.</p>`;
+  }
+  const w = 460;
+  const h = 168;
+  const pad = { l: 34, r: 16, t: 16, b: 26 };
+  const vals = trend.map((d) => d.index);
+  const min = Math.max(0, Math.min(...vals) - 6);
+  const max = Math.max(...vals) + 6;
+  const span = Math.max(1, max - min);
+  const xAt = (i) =>
+    pad.l + (trend.length === 1 ? (w - pad.l - pad.r) / 2 : (i / (trend.length - 1)) * (w - pad.l - pad.r));
+  const yAt = (v) => h - pad.b - ((v - min) / span) * (h - pad.t - pad.b);
+
+  const pts = trend.map((d, i) => `${xAt(i).toFixed(1)},${yAt(d.index).toFixed(1)}`).join(" ");
+  const gridTicks = [min, Math.round((min + max) / 2), max];
+
+  return `<svg class="svg-chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Strength index trend">
+    ${gridTicks
+      .map((t) => {
+        const y = yAt(t).toFixed(1);
+        return `<line class="grid-line" x1="${pad.l}" y1="${y}" x2="${w - pad.r}" y2="${y}"/><text class="axis-label" x="4" y="${Number(y) + 3}">${t}</text>`;
+      })
+      .join("")}
+    ${trend.length > 1 ? `<polyline class="trend-line" points="${pts}"/>` : ""}
+    ${trend
+      .map((d, i) => {
+        const x = xAt(i).toFixed(1);
+        const y = yAt(d.index).toFixed(1);
+        const showLabel = trend.length <= 8 || i % Math.ceil(trend.length / 6) === 0 || i === trend.length - 1;
+        return `<circle class="data-dot" cx="${x}" cy="${y}" r="4.5"><title>${d.label}: Index ${d.index}${d.e1rmAvg ? ` · Avg e1RM ${d.e1rmAvg} kg` : ""}</title></circle>${
+          showLabel ? `<text class="axis-label" x="${x}" y="${h - 6}" text-anchor="middle">${d.label}</text>` : ""
+        }`;
+      })
+      .join("")}
+  </svg>`;
+}
+
+function renderVolumeChart(weeklyVolume) {
+  const w = 460;
+  const h = 168;
+  const pad = { l: 34, r: 12, t: 16, b: 26 };
+  const maxMin = Math.max(30, ...weeklyVolume.map((x) => x.minutes));
+  const barW = (w - pad.l - pad.r) / weeklyVolume.length;
+
+  return `<svg class="svg-chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Weekly training minutes">
+    ${[0, Math.round(maxMin / 2), maxMin]
+      .map((t) => {
+        const y = (h - pad.b - (t / maxMin) * (h - pad.t - pad.b)).toFixed(1);
+        return `<line class="grid-line" x1="${pad.l}" y1="${y}" x2="${w - pad.r}" y2="${y}"/><text class="axis-label" x="4" y="${Number(y) + 3}">${t}m</text>`;
+      })
+      .join("")}
+    ${weeklyVolume
+      .map((wk, i) => {
+        const bh = Math.max(2, (wk.minutes / maxMin) * (h - pad.t - pad.b));
+        const x = pad.l + i * barW + barW * 0.18;
+        const y = h - pad.b - bh;
+        const bw = barW * 0.64;
+        return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="5" fill="var(--mint)" opacity="${wk.minutes ? "0.85" : "0.18"}"><title>Week of ${wk.weekLabel}: ${wk.minutes} min · ${wk.sessions} sessions</title></rect>
+          <text class="axis-label" x="${(x + bw / 2).toFixed(1)}" y="${h - 6}" text-anchor="middle">${wk.weekLabel}</text>`;
+      })
+      .join("")}
+  </svg>`;
+}
+
+function renderConsistencyHeatmap() {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const cells = [];
+  for (let i = 27; i >= 0; i--) {
+    const d = new Date(today);
+    d.setDate(d.getDate() - i);
+    const key = d.toDateString();
+    const count = state.sessions.filter((s) => new Date(s.date).toDateString() === key).length;
+    const mins = Math.round(
+      state.sessions
+        .filter((s) => new Date(s.date).toDateString() === key)
+        .reduce((sum, s) => sum + (s.seconds || 0), 0) / 60,
+    );
+    const level = count === 0 ? 0 : mins >= 45 || count >= 2 ? 3 : mins >= 25 ? 2 : 1;
+    cells.push(
+      `<div class="heat-cell" data-level="${level}" title="${fmtDate(d, { month: "short", day: "numeric" })}: ${count} session${count === 1 ? "" : "s"} (${mins} min)"></div>`,
+    );
+  }
+  return `<div class="heatmap-grid" aria-label="28-day consistency heatmap">${cells.join("")}</div>`;
+}
+
+function renderProgressView() {
+  const session = getAdaptiveSession();
+  updateHeaderTelemetry(session);
+  const analytics = computeAnalytics(state);
+  const s = analytics.summary;
+  const rec = analytics.recoveryStatus;
+  const sweat = analytics.sweatSummary || {};
+  const gripAxes = analytics.gripProfile?.axes || [];
+
+  return (
+    intro(
+      "Performance & Telemetry Studio",
+      "Training progress",
+      "5-axis Grip-Balance Radar, strength trends, weekly volume, PRs, and local JSON backup.",
+    ) +
+    `<div class="metrics">
+      <div class="metric">
+        <span class="micro">Completed sessions</span>
+        <strong>${s.totalSessions}</strong>
+        <span class="metric-sub">${s.sessionsThisWeek}/${s.weeklyGoal} this week (${s.adherencePct}%)</span>
+      </div>
+      <div class="metric">
+        <span class="micro">Timed minutes</span>
+        <strong>${s.totalMinutes}</strong>
+        <span class="metric-sub">${s.avgSessionRpe ? `Avg RPE ${s.avgSessionRpe}` : "Log RPE in Action Mode"}</span>
+      </div>
+      <div class="metric">
+        <span class="micro">Active streak</span>
+        <strong>${s.currentStreakWeeks}w</strong>
+        <span class="metric-sub">${s.avgReadiness ? `Avg readiness ${s.avgReadiness}` : "Drag Readiness Pad"}</span>
+      </div>
+      <div class="metric">
+        <span class="micro">Recovery & Tendons</span>
+        <strong style="text-transform:capitalize;">${rec.overall}</strong>
+        <span class="metric-sub">Fingers ${rec.fingerSessionsLast7d}/${rec.fingerCap} (7d cap)</span>
+      </div>
+    </div>
+
+    <section class="panel sweat-panel">
+      <div class="panel-head">
+        <h3>${icon("flame", 16)} Sweat &amp; Conditioning Demand</h3>
+        <span class="micro">${sweat.benchmarkPRs?.length || 0} benchmark PRs</span>
+      </div>
+      <div class="sweat-grid">
+        <div class="sweat-stat">
+          <span class="micro">Avg Sweat Score</span>
+          <strong>${sweat.avgSweatScore != null ? `${sweat.avgSweatScore}/100` : "—"}</strong>
+          <span class="help">Peak ${sweat.peakSweatScore != null ? `${sweat.peakSweatScore}/100` : "—"}</span>
+        </div>
+        <div class="sweat-stat">
+          <span class="micro">Work Density</span>
+          <strong>${sweat.avgWorkDensity != null ? `${sweat.avgWorkDensity}` : "—"}</strong>
+          <span class="help">Weighted pts / min</span>
+        </div>
+        <div class="sweat-stat">
+          <span class="micro">Conditioning (7d)</span>
+          <strong>${sweat.conditioningSessions7d ?? 0}</strong>
+          <span class="help">${sweat.conditioningMinutes7d ?? 0} min this week</span>
+        </div>
+        <div class="sweat-stat">
+          <span class="micro">Benchmark PRs</span>
+          <strong>${sweat.benchmarkPRs?.length ?? 0}</strong>
+          <span class="help">${sweat.benchmarkPRs?.[0] ? escapeHtml(`${sweat.benchmarkPRs[0].exerciseName}: ${sweat.benchmarkPRs[0].label}`) : "Complete circuits/EMOMs"}</span>
+        </div>
+      </div>
+    </section>
+
+    ${
+      analytics.nextAdaptationPreview.length
+        ? `<section class="panel">
+            <div class="adaptation-diff">
+              <div class="adaptation-head">${icon("spark", 16)}<span>Active autoregulation for your next sessions</span></div>
+              ${analytics.nextAdaptationPreview
+                .map(
+                  (item) => `<div class="diff-row">
+                    <div><b>${escapeHtml(item.exerciseName)}</b><div class="help">${escapeHtml(item.reason)}</div></div>
+                    <span class="diff-arrow">${escapeHtml(item.summary)}</span>
+                  </div>`,
+                )
+                .join("")}
+            </div>
+          </section>`
+        : ""
+    }
+
+    <div class="charts-grid">
+      <article class="chart-card">
+        <div class="chart-head">
+          <h3>${icon("radar", 16)} 5-Axis Grip-Balance Radar</h3>
+          <span class="micro">Grade ${escapeHtml(state.profile.climbingGrade || "7a")}</span>
+        </div>
+        <div class="radar-wrap">${gripRadarSVG(gripAxes)}</div>
+        <div class="finger-specs" style="justify-content:center;margin-top:8px;">
+          ${gripAxes.map((ax) => `<span class="spec-badge">${escapeHtml(ax.label)}: ${ax.score}</span>`).join("")}
+        </div>
+      </article>
+
+      <article class="chart-card">
+        <div class="chart-head">
+          <h3>Strength index trend</h3>
+          <span class="micro">Last ${analytics.strengthTrend.length || 0} sessions</span>
+        </div>
+        ${renderStrengthChart(analytics.strengthTrend)}
+      </article>
+
+      <article class="chart-card">
+        <div class="chart-head">
+          <h3>Weekly volume</h3>
+          <span class="micro">Minutes / week</span>
+        </div>
+        ${renderVolumeChart(analytics.weeklyVolume)}
+      </article>
+
+      <article class="chart-card">
+        <div class="chart-head">
+          <h3>28-day consistency & pattern mix</h3>
+          <span class="micro">${analytics.patternBalance.length} active patterns</span>
+        </div>
+        ${renderConsistencyHeatmap()}
+        ${
+          analytics.patternBalance.length
+            ? `<div style="margin-top:14px;">${analytics.patternBalance
+                .slice(0, 4)
+                .map(
+                  (pb) => `<div class="focus-line"><span>${escapeHtml(pb.label)}</span><b>${pb.sets} sets (${pb.pct}%)</b></div><div class="focus-bar"><i style="width:${pb.pct}%"></i></div>`,
+                )
+                .join("")}</div>`
+            : `<p class="help" style="margin-top:12px;">Complete sets in Action Mode to see movement pattern balance.</p>`
+        }
+      </article>
+    </div>
+
+    ${
+      analytics.prWall.length
+        ? `<section style="margin-bottom:20px;">
+            <div class="section-title"><h2>Personal Records Wall</h2><span>${icon("trophy", 14)} ${analytics.prWall.length} tracked</span></div>
+            <div class="pr-wall">
+              ${analytics.prWall
+                .slice(0, 8)
+                .map(
+                  (pr) => `<div class="pr-card">
+                    <span class="micro">${icon("trophy", 12)} ${escapeHtml(pr.exerciseName)}</span>
+                    <strong>${escapeHtml(pr.label)}</strong>
+                    <span class="help">${fmtDate(pr.date, { month: "short", day: "numeric", year: "numeric" })}</span>
+                  </div>`,
+                )
+                .join("")}
+            </div>
+          </section>`
+        : ""
+    }
+
+    <div class="dash-grid">
+      <section class="panel">
+        <div class="panel-head"><h2>Session history</h2><span class="micro">${state.sessions.length} logged</span></div>
+        ${
+          state.sessions.length
+            ? state.sessions
+                .toReversed()
+                .slice(0, 15)
+                .map((x) => {
+                  const setsCount = (Array.isArray(x.exercises) ? x.exercises : []).reduce(
+                    (n, ex) => n + (Array.isArray(ex?.sets) ? ex.sets.length : 0),
+                    0,
+                  );
+                  const meta = [
+                    fmtDate(x.date, { year: "numeric", month: "short", day: "numeric" }),
+                    x.benchmarkName ? x.benchmarkName : null,
+                    x.roundsCompleted != null ? `${x.roundsCompleted} rds` : null,
+                    x.finishSeconds != null ? fmtClock(x.finishSeconds) : null,
+                    x.sweatScore != null ? `Sweat ${x.sweatScore}` : null,
+                    x.readiness?.score != null ? `Readiness ${x.readiness.score}` : null,
+                    x.sessionRpe != null ? `RPE ${x.sessionRpe}` : null,
+                    setsCount ? `${setsCount} sets` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return `<div class="recent">
+                    <div>
+                      <b>${escapeHtml(planById(x.plan).name)}</b>
+                      <small>${escapeHtml(meta)}</small>
+                      ${x.notes ? `<small style="color:var(--ink-soft);">“${escapeHtml(x.notes)}”</small>` : ""}
+                    </div>
+                    <span class="time-tag">${fmtDuration(Math.floor(x.seconds))}</span>
+                  </div>`;
+                })
+                .join("")
+            : `<p class="empty">No completed sessions yet. Launch Action Mode to log your first session.</p><a class="neutral" href="#today">Open Today Cockpit ${icon("arrow", 15)}</a>`
+        }
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>Sessions by discipline</h2></div>
+        ${plans
+          .map((p) => {
+            const n = state.sessions.filter((l) => l.plan === p.id).length;
+            return `<div class="focus-line"><span>${p.name}</span><b>${n}</b></div><div class="focus-bar"><i style="width:${(n * 100) / (state.sessions.length || 1)}%"></i></div>`;
+          })
+          .join("")}
+      </section>
+    </div>
+
+    <section class="panel" style="margin-top:18px;">
+      <div class="data-tools">
+        <div>
+          <h3>Local Backup & Restore</h3>
+          <p class="help">All training history, PRs, and benchmarks stay on this device. Export a JSON backup anytime.</p>
+        </div>
+        <div class="data-tools-actions">
+          <button type="button" class="neutral" data-action="export-backup">${icon("download", 14)} Export JSON</button>
+          <label class="neutral" style="cursor:pointer;">
+            ${icon("upload", 14)} Import JSON
+            <input type="file" id="import-backup-input" accept="application/json,.json" class="sr" />
+          </label>
+        </div>
+      </div>
+    </section>` +
+    footer
+  );
+}
+
+// ============================================================================
+// View 4: Exercise Library (Strictly Deduplicated by ID)
+// ============================================================================
+
+const libraryCache = new Map();
+function libraryItems() {
+  const key = `${libraryPlan}/${libraryBlock}`;
+  if (libraryCache.has(key)) return libraryCache.get(key);
+  const items = new Map();
+  for (const p of plans.filter((p) => libraryPlan === "all" || p.id === libraryPlan)) {
+    for (const g of [[], ...equipment.map((e) => [e.id]), equipment.map((e) => e.id)]) {
+      for (const { id: variant } of sessionVariants) {
+        for (const level of [
+          "standard",
+          ...effortLevels.filter((l) => l.id !== "standard").map((l) => l.id),
+        ]) {
+          for (const workout of p.id === "fingers" ? fingerWorkouts.map(({ id }) => id) : [undefined]) {
+            const sampleGrades = p.id === "fingers" ? ["6b", "7b", "8b"] : [undefined];
+            for (const grade of sampleGrades) {
+              for (const [i, b] of buildSession(p.id, 90, g, "steps", variant, level, workout, grade).entries()) {
+                if (libraryBlock !== "all" && blockLabels[i] !== libraryBlock) continue;
+                for (const e of b.exercises) {
+                  const k = e.id;
+                  const existing = items.get(k);
+                  if (!existing) {
+                    items.set(k, {
+                      ...e,
+                      plan: p.id,
+                      plans: new Set([p.id]),
+                      gears: new Set(e.gear ? [e.gear] : []),
+                      blocks: new Set([blockLabels[i]]),
+                      exampleEffort: level,
+                      workout,
+                      block: blockLabels[i],
+                    });
+                  } else {
+                    existing.plans.add(p.id);
+                    if (e.gear) existing.gears.add(e.gear);
+                    existing.blocks.add(blockLabels[i]);
+                    if (!existing.boardHoldKey && e.boardHoldKey) existing.boardHoldKey = e.boardHoldKey;
+                    if (!existing.holdName && e.holdName) existing.holdName = e.holdName;
+                    if (!existing.gripType && e.gripType) existing.gripType = e.gripType;
+                    if (!existing.edgeMm && e.edgeMm) existing.edgeMm = e.edgeMm;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  const result = [...items.values()]
+    .map((item) => {
+      const gearArr = [...item.gears];
+      const has1000 = gearArr.includes("Beastmaker 1000");
+      const has2000 = gearArr.includes("Beastmaker 2000");
+      const mergedGear =
+        has1000 && has2000
+          ? "Beastmaker 1000 / 2000"
+          : gearArr.join(" / ") || item.gear;
+      return {
+        ...item,
+        gear: mergedGear,
+        block: [...item.blocks].join(" · "),
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+  libraryCache.set(key, result);
+  return result;
+}
+
+function libraryCards() {
+  const q = query.trim().toLowerCase();
+  shownExercises = libraryItems().filter((e) =>
+    `${e.name} ${e.gear} ${e.holdName || ""} ${e.gripType || ""} ${e.cue || ""}`
+      .toLowerCase()
+      .includes(q),
+  );
+  const count = $("#library-count");
+  if (count) {
+    count.textContent = `${shownExercises.length} ${shownExercises.length === 1 ? "exercise" : "exercises"}`;
+  }
+  return shownExercises.length
+    ? shownExercises
+        .map((e, i) => {
+          const holdSummary = [e.holdName, e.gripType, e.edgeMm ? `${e.edgeMm} mm` : ""]
+            .filter(Boolean)
+            .join(" · ");
+          return `<button type="button" class="exercise-card" data-demo="${i}" data-exercise-id="${escapeHtml(e.id)}"><div class="card-top"><span class="ex-icon tone${plans.findIndex((p) => p.id === e.plan) % 3}">${icon(e.plan, 18)}</span><span class="local-label">${e.block}</span></div><h3>${escapeHtml(e.name)}</h3><small>${escapeHtml(e.gear)}${holdSummary ? ` · ${escapeHtml(holdSummary)}` : ""}</small><span class="textlink">${icon("play", 11)} View 3D movement</span></button>`;
+        })
+        .join("")
+    : '<p class="empty">No matching exercises. Try another search or filter.</p>';
+}
+
+function renderLibraryView() {
+  const session = getAdaptiveSession();
+  updateHeaderTelemetry(session);
+  const cards = libraryCards();
+  return (
+    intro(
+      "Movement index",
+      "Exercise library",
+      "Inspect every movement in interactive 3D with coaching cues and Beastmaker hold guides.",
+    ) +
+    `<div class="toolbar">
+      <label>${icon("search", 16)}<input type="search" id="search" placeholder="Search name, equipment, hold, or cue" aria-label="Search exercises by name, equipment, hold, or cue"></label>
+      <select id="library-plan" aria-label="Filter by discipline">
+        <option value="all">All disciplines</option>
+        ${plans.map((p) => `<option value="${p.id}" ${libraryPlan === p.id ? "selected" : ""}>${titleFor[p.id]}</option>`).join("")}
+      </select>
+      <select id="library-block" aria-label="Filter by session block">
+        <option value="all">All blocks</option>
+        ${blockLabels.map((label) => `<option ${libraryBlock === label ? "selected" : ""}>${label}</option>`).join("")}
+      </select>
+      <span class="local-label" id="library-count" role="status">${shownExercises.length} ${shownExercises.length === 1 ? "exercise" : "exercises"}</span>
+    </div>
+    <div class="library-grid">${cards}</div>` +
+    footer
+  );
+}
+
+// ============================================================================
+// Secondary Dialog (#viewer): 3D Demo, Exercise Swap, & Athlete Profile Modal
+// ============================================================================
+
+function dialogHead(label, closeAction = "close-viewer") {
+  return `<div class="dialog-head"><span class="micro">${label}</span><button type="button" class="square" data-action="${closeAction}" aria-label="Close">${icon("close", 16)}</button></div>`;
+}
+
+function boardGuide(e) {
+  const model = resolveBoardModel(e?.gear);
+  if (!model || !e?.gear?.startsWith("Beastmaker")) return "";
+  const boardLabel = `Beastmaker ${model}`;
+  const holdKey = e.boardHoldKey || e.id;
+  const spec = getBoardHoldSpec(model, holdKey);
+  const svg = boardGuideSVG(model, holdKey);
+  const legend = `<div class="board-legend">
+    <span><i class="dot-primary"></i>Working hold${spec.primary.length > 1 ? "s" : ""}</span>
+    ${spec.assist.length ? `<span><i class="dot-assist"></i>Assist hand (offset)</span>` : ""}
+  </div>`;
+  return `<figure class="board-guide">
+    <figcaption>
+      <b>${escapeHtml(boardLabel)} · ${escapeHtml(e.holdName || spec.label)}</b>
+      <span>Front view · ${escapeHtml(spec.label)}</span>
+    </figcaption>
+    <div class="board-guide-svg">${svg}</div>
+    ${legend}
+    <p>${escapeHtml(spec.instruction)} Match the layout to your board before loading it.</p>
+    <small><a href="https://www.beastmaker.co.uk/products/beastmaker-${model}-beech" target="_blank" rel="noopener noreferrer">Compare the manufacturer’s board ↗</a></small>
+  </figure>`;
+}
+
+function movementMarkup(e, preview = false) {
+  return `<h1 id="dialog-title" tabindex="-1">${escapeHtml(e.name)}</h1>${fingerSpecsMarkup(e)}${boardGuide(e)}${
+    e.gear?.startsWith("Beastmaker") ? '<p class="micro" style="margin-bottom:6px;">3D demo · board hold &amp; grip posture</p>' : ""
+  }<div class="demo-stage">${demoSVG(e.id)}</div><div class="movement-meta"><span class="local-label">${escapeHtml(e.gear)}</span>${
+    matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? ""
+      : '<button type="button" class="textlink" data-action="motion">Pause animation</button>'
+  }</div><p class="cue">${escapeHtml(e.cue)}</p><div class="dose">${
+    preview && e.exampleEffort ? `<b>Example (${effortById(e.exampleEffort).name}):</b> ` : ""
+  }${escapeHtml(e.dose)}${
+    e.bothSides ? "<br><b>Left + right:</b> Complete the target on both sides before moving on." : ""
+  }</div>`;
+}
+
+function showDemoModal(e) {
+  if (!e) return;
+  let item = e;
+  if (e.gear?.startsWith("Beastmaker") && e.targetLoadKg == null) {
+    const model = resolveBoardModel(e.gear) === "2000" ? "Beastmaker 2000" : "Beastmaker 1000";
+    const meta = getFingerHoldMeta(
+      e.id,
+      model,
+      state.profile.climbingGrade || "7a",
+      state.profile.benchmarks.bodyweightKg || 70,
+    );
+    if (meta) item = { ...e, ...meta };
+  }
+  clearViewer3D();
+  viewerDialog.innerHTML =
+    dialogHead("Movement guide") +
+    movementMarkup(item, Boolean(item.plan)) +
+    `<div class="dialog-actions"><button type="button" class="neutral" data-action="close-viewer">Done</button></div>`;
+  if (!viewerDialog.open) viewerDialog.showModal();
+  const stage = viewerDialog.querySelector(".demo-stage");
+  mount3DInto(stage, item.id, "viewer");
+  if (disposeViewer3D) viewerDialog.querySelector('[data-action="motion"]')?.remove();
+  viewerDialog.querySelector("#dialog-title")?.focus({ preventScroll: true });
+}
+
+function showSwapModal(exercise, inPlayer = false) {
+  if (!exercise) return;
+  clearViewer3D();
+  const { regressions = [], progressions = [], swaps = [] } = exercise.alternatives || {};
+  const originalId = exercise.originalId || exercise.id;
+  const origMeta = getExerciseById(originalId);
+
+  const listGroup = (title, items, badgeKind) =>
+    items.length
+      ? `<div style="margin-top:12px;"><span class="micro" style="color:var(--muted);">${title}</span><div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">${items
+          .map(
+            (it) =>
+              `<button type="button" class="diff-row" data-apply-swap="${originalId}:${it.id}" data-in-player="${inPlayer ? "1" : "0"}" style="text-align:left;width:100%;">
+                <div><b>${escapeHtml(it.name)}</b>${it.reason ? `<div class="help">${escapeHtml(it.reason)}</div>` : ""}</div>
+                <span class="rationale-badge" data-kind="${badgeKind}">Select</span>
+              </button>`,
+          )
+          .join("")}</div></div>`
+      : "";
+
+  viewerDialog.innerHTML =
+    dialogHead("Exercise swap & progression") +
+    `<h1 id="dialog-title" tabindex="-1">${escapeHtml(exercise.name)}</h1>
+    <p class="help">Choose an easier regression, harder progression, or joint-friendly alternative.</p>
+    ${listGroup("Easier regressions", regressions, "caution")}
+    ${listGroup("Harder progressions", progressions, "progress")}
+    ${listGroup("Joint-friendly swaps", swaps, "swap")}
+    ${
+      exercise.swapped && origMeta
+        ? `<div style="margin-top:14px;"><button type="button" class="neutral" data-apply-swap="${originalId}:__reset__" data-in-player="${inPlayer ? "1" : "0"}">${icon("refresh", 13)} Restore original (${escapeHtml(origMeta.name)})</button></div>`
+        : ""
+    }
+    <div class="dialog-actions"><button type="button" class="ghost-btn" data-action="close-viewer">Cancel</button></div>`;
+
+  if (!viewerDialog.open) viewerDialog.showModal();
+  viewerDialog.querySelector("#dialog-title")?.focus({ preventScroll: true });
+}
+
+function showProfileModal() {
+  clearViewer3D();
+  viewerDialog.innerHTML =
+    dialogHead("Athlete profile & calibration") +
+    `<h1 id="dialog-title" tabindex="-1">Calibrate Fieldwork</h1>
+    <p class="help" style="margin-bottom:14px;">Set your climbing grade, goal, weekly cadence, constraints, and key benchmarks.</p>
+    <form id="modal-profile-form">
+      ${profileFormFields(state.profile, "modal")}
+      <div class="dialog-actions">
+        <button type="button" class="ghost-btn" data-action="close-viewer">Cancel</button>
+        <button type="submit" class="primary">${icon("check", 14)} Save & build wave</button>
+      </div>
+    </form>`;
+  if (!viewerDialog.open) viewerDialog.showModal();
+  viewerDialog.querySelector("#dialog-title")?.focus({ preventScroll: true });
+}
+
+viewerDialog.addEventListener("close", () => {
+  if (!viewerDialog.open) clearViewer3D();
+});
+
+viewerDialog.addEventListener("click", (ev) => {
+  const btn = ev.target.closest("button");
+  if (!btn) return;
+  const action = btn.dataset.action;
+  if (action === "close-viewer") {
+    viewerDialog.close();
+  } else if (action === "motion") {
+    const svg = viewerDialog.querySelector(".demo-stage svg");
+    if (svg) {
+      const paused = svg.animationsPaused();
+      paused ? svg.unpauseAnimations() : svg.pauseAnimations();
+      btn.textContent = paused ? "Pause animation" : "Play animation";
+    }
+  } else if (btn.dataset.applySwap) {
+    const [origId, targetId] = btn.dataset.applySwap.split(":");
+    const inPlayer = btn.dataset.inPlayer === "1";
+    if (targetId === "__reset__") delete manualSwaps[origId];
+    else manualSwaps[origId] = targetId;
+
+    if (inPlayer && activePlayer) {
+      const cur = activePlayer.exercises[activePlayer.i];
+      const baseOrigId = cur?.originalId || cur?.id || origId;
+      const adapted = getAdaptiveSession();
+      const blockExercises = adapted.blocks?.[cur.idx]?.exercises || [];
+      const resolvedTargetId = targetId === "__reset__" ? baseOrigId : targetId;
+
+      const findReplacement = (station) => {
+        const exact = blockExercises.find(
+          (item) =>
+            (item.originalId || item.id) === baseOrigId &&
+            (station.round == null || item.round === station.round) &&
+            (station.superset == null || item.superset === station.superset),
+        );
+        if (exact) return { ...exact, block: station.block, idx: station.idx };
+        const byOrig =
+          blockExercises.find((item) => (item.originalId || item.id) === baseOrigId) ||
+          blockExercises.find((item) => item.id === resolvedTargetId);
+        if (byOrig) return { ...byOrig, block: station.block, idx: station.idx };
+        const meta = getExerciseById(resolvedTargetId);
+        const boardName =
+          (resolveBoardModel(station?.gear) || preferredBoardModel()) === "2000"
+            ? "Beastmaker 2000"
+            : "Beastmaker 1000";
+        const rx = getExercisePrescription(
+          resolvedTargetId,
+          station?.seconds || 180,
+          boardName,
+          state.profile.climbingGrade || "7a",
+          state.profile.benchmarks.bodyweightKg || 70,
+        );
+        const holdMeta =
+          meta?.gear?.startsWith("Beastmaker")
+            ? getFingerHoldMeta(
+                resolvedTargetId,
+                boardName,
+                state.profile.climbingGrade || "7a",
+                state.profile.benchmarks.bodyweightKg || 70,
+              )
+            : null;
+        return {
+          ...station,
+          ...(meta ? { id: meta.id, name: meta.name, cue: meta.cue, gear: meta.gear } : {}),
+          ...(rx || {}),
+          ...(holdMeta || {}),
+          originalId: baseOrigId,
+          swapped: targetId !== "__reset__",
+        };
+      };
+
+      const remainingIndices = [];
+      for (let idx = activePlayer.i; idx < activePlayer.exercises.length; idx++) {
+        const st = activePlayer.exercises[idx];
+        if (st.idx !== cur.idx) continue;
+        if ((st.originalId || st.id) !== baseOrigId) continue;
+        const hasLogged = (activePlayer.setsByIdx[idx] || []).some((s) => s?.logged);
+        if (idx === activePlayer.i || !hasLogged) remainingIndices.push(idx);
+      }
+
+      const matchingAdapted = blockExercises.filter(
+        (item) => (item.originalId || item.id) === baseOrigId,
+      );
+      const wasDeduplicated =
+        remainingIndices.length > 1 &&
+        matchingAdapted.length === 1 &&
+        matchingAdapted[0].round == null &&
+        matchingAdapted[0].superset == null;
+      const wasUnDeduplicated =
+        remainingIndices.length === 1 &&
+        cur.round == null &&
+        cur.superset == null &&
+        matchingAdapted.length > 1 &&
+        matchingAdapted.some((item) => item.round != null || item.superset != null);
+
+      activePlayer.session = adapted;
+
+      if (wasDeduplicated) {
+        const nextCur = findReplacement(cur);
+        activePlayer.exercises[activePlayer.i] = nextCur;
+        const existingSets = activePlayer.setsByIdx[activePlayer.i] || [];
+        const loggedSets = existingSets.filter((s) => s.logged);
+        const freshSets = createInitialSetsForExercise(nextCur);
+        activePlayer.setsByIdx[activePlayer.i] = loggedSets.length
+          ? [...loggedSets, ...freshSets.slice(loggedSets.length)]
+          : freshSets;
+        activePlayer.autoreg[activePlayer.i] = loggedSets.length
+          ? evaluateSetAutoregulation(nextCur, loggedSets)
+          : null;
+
+        const dropIndices = new Set(remainingIndices.slice(1));
+        activePlayer.exercises = activePlayer.exercises.filter((_, idx) => !dropIndices.has(idx));
+        activePlayer.setsByIdx = activePlayer.setsByIdx.filter((_, idx) => !dropIndices.has(idx));
+        activePlayer.autoreg = activePlayer.autoreg.filter((_, idx) => !dropIndices.has(idx));
+      } else if (wasUnDeduplicated) {
+        const restoredItems = matchingAdapted.map((item) => ({
+          ...item,
+          block: cur.block,
+          idx: cur.idx,
+        }));
+        const existingSets = activePlayer.setsByIdx[activePlayer.i] || [];
+        const loggedSets = existingSets.filter((s) => s.logged);
+        const restoredSets = restoredItems.map((item, k) => {
+          if (k === 0 && loggedSets.length) {
+            const freshFirst = createInitialSetsForExercise(item);
+            return [...loggedSets, ...freshFirst.slice(loggedSets.length)];
+          }
+          return createInitialSetsForExercise(item);
+        });
+        const restoredAutoreg = restoredItems.map((item, k) =>
+          k === 0 && loggedSets.length ? evaluateSetAutoregulation(item, loggedSets) : null,
+        );
+        activePlayer.exercises.splice(activePlayer.i, 1, ...restoredItems);
+        activePlayer.setsByIdx.splice(activePlayer.i, 1, ...restoredSets);
+        activePlayer.autoreg.splice(activePlayer.i, 1, ...restoredAutoreg);
+      } else {
+        for (const idx of remainingIndices) {
+          const st = activePlayer.exercises[idx];
+          const updatedEx = findReplacement(st);
+          activePlayer.exercises[idx] = updatedEx;
+          const existingSets = activePlayer.setsByIdx[idx] || [];
+          const loggedSets = existingSets.filter((s) => s.logged);
+          const freshSets = createInitialSetsForExercise(updatedEx);
+          activePlayer.setsByIdx[idx] = loggedSets.length
+            ? [...loggedSets, ...freshSets.slice(loggedSets.length)]
+            : freshSets;
+          activePlayer.autoreg[idx] = loggedSets.length
+            ? evaluateSetAutoregulation(updatedEx, loggedSets)
+            : null;
+        }
+      }
+
+      const nextEx = activePlayer.exercises[activePlayer.i];
+      initWorkPhase();
+      renderPlayerScreen();
+      if (targetId !== "__reset__" && nextEx.id !== targetId) {
+        notice("Swap adjusted by tendon safety guardrail.");
+        viewerDialog.close();
+        return;
+      }
+    } else {
+      render();
+    }
+    viewerDialog.close();
+    notice("Exercise updated.");
+  }
+});
+
+viewerDialog.addEventListener("submit", (ev) => {
+  if (ev.target.id === "modal-profile-form") {
+    ev.preventDefault();
+    saveProfileFromForm(ev.target);
+    viewerDialog.close();
+    render();
+  }
+});
+
+// ============================================================================
+// Command Palette (#cmdk — ⌘K / Ctrl+K)
+// ============================================================================
+
+let cmdkQuery = "";
+let cmdkSelected = 0;
+
+function getCommandEntries() {
+  const list = [
+    { group: "Navigate", label: "Today Cockpit", meta: "#today", run: () => { location.hash = "today"; } },
+    { group: "Navigate", label: "Program & Mountain Wave", meta: "#program", run: () => { location.hash = "program"; } },
+    { group: "Navigate", label: "Progress & Grip Radar", meta: "#progress", run: () => { location.hash = "progress"; } },
+    { group: "Navigate", label: "Exercise Library", meta: "#library", run: () => { location.hash = "library"; } },
+    { group: "Action", label: "Launch Action Mode Player", meta: "Start workout", run: () => startLiveSession() },
+    { group: "Action", label: "Calibrate Athlete Profile", meta: "Benchmarks & grade", run: () => showProfileModal() },
+    { group: "Action", label: `Switch to ${theme === "dark" ? "Light" : "Dark"} Theme`, meta: "Appearance", run: () => applyTheme(theme === "dark" ? "light" : "dark") },
+    ...plans.map((p) => ({
+      group: "Discipline",
+      label: p.name,
+      meta: titleFor[p.id],
+      run: () => {
+        sessionPlanId = p.id;
+        activeStationIdx = -1;
+        inspectedHoldKey = null;
+        manualSwaps = {};
+        persistState();
+        location.hash = "today";
+        render();
+      },
+    })),
+    ...fingerWorkouts.map((fw) => ({
+      group: "Finger Protocol",
+      label: fw.name,
+      meta: "Beastmaker",
+      run: () => {
+        sessionPlanId = "fingers";
+        sessionFingerWorkout = fw.id;
+        state.profile.fingerWorkout = fw.id;
+        activeStationIdx = -1;
+        inspectedHoldKey = null;
+        persistState();
+        location.hash = "today";
+        render();
+      },
+    })),
+    ...climbingGrades.map((g) => ({
+      group: "Grade",
+      label: `Set Climbing Grade ${g.label}`,
+      meta: `${g.tier} · ${g.defaultEdgeMm}mm`,
+      run: () => {
+        state = { ...state, profile: { ...state.profile, climbingGrade: g.id, updatedAt: Date.now() } };
+        persistState();
+        render();
+        notice(`Climbing grade set to ${g.label}.`);
+      },
+    })),
+    ...libraryItems().map((ex) => ({
+      group: "3D Exercise",
+      label: ex.name,
+      meta: [ex.gear, ex.holdName, ex.gripType].filter(Boolean).join(" · "),
+      run: () => showDemoModal(ex),
+    })),
+  ];
+
+  const q = cmdkQuery.trim().toLowerCase();
+  if (!q) return list.slice(0, 14);
+  return list
+    .filter((it) => `${it.group} ${it.label} ${it.meta}`.toLowerCase().includes(q))
+    .slice(0, 18);
+}
+
+function renderCmdkList() {
+  const entries = getCommandEntries();
+  if (cmdkSelected >= entries.length) cmdkSelected = 0;
+  const listEl = $("#cmdk-list", cmdkDialog);
+  const inputEl = $("#cmdk-input", cmdkDialog);
+  if (!listEl) return;
+  listEl.innerHTML = entries.length
+    ? entries
+        .map(
+          (it, idx) =>
+            `<button type="button" id="cmdk-opt-${idx}" role="option" aria-selected="${idx === cmdkSelected}" class="cmdk-item ${idx === cmdkSelected ? "active" : ""}" data-cmdk-idx="${idx}">
+              <span><b>${escapeHtml(it.label)}</b></span>
+              <span class="cmdk-item-meta">${escapeHtml(it.group)} · ${escapeHtml(it.meta)}</span>
+            </button>`,
+        )
+        .join("")
+    : `<p class="empty" style="padding:14px;">No matching commands or exercises.</p>`;
+  if (inputEl) {
+    if (entries.length) inputEl.setAttribute("aria-activedescendant", `cmdk-opt-${cmdkSelected}`);
+    else inputEl.removeAttribute("aria-activedescendant");
+  }
+  listEl.querySelector(".cmdk-item.active")?.scrollIntoView?.({ block: "nearest" });
+}
+
+function openCmdk() {
+  cmdkQuery = "";
+  cmdkSelected = 0;
+  cmdkDialog.innerHTML = `
+    <div class="cmdk-input-bar">
+      ${icon("search", 16)}
+      <input type="search" id="cmdk-input" role="combobox" aria-expanded="true" aria-controls="cmdk-list" aria-autocomplete="list" placeholder="Jump to discipline, protocol, grade (e.g. 8b), or any 3D exercise…" aria-label="Command palette search" />
+      <kbd>ESC</kbd>
+    </div>
+    <h1 id="cmdk-title" class="sr">Command Palette</h1>
+    <div class="cmdk-list" id="cmdk-list" role="listbox"></div>`;
+  if (!cmdkDialog.open) cmdkDialog.showModal();
+  renderCmdkList();
+  $("#cmdk-input", cmdkDialog)?.focus();
+}
+
+cmdkDialog?.addEventListener("input", (ev) => {
+  if (ev.target.id === "cmdk-input") {
+    cmdkQuery = ev.target.value;
+    cmdkSelected = 0;
+    renderCmdkList();
+  }
+});
+
+cmdkDialog?.addEventListener("keydown", (ev) => {
+  const entries = getCommandEntries();
+  if (ev.key === "ArrowDown") {
+    ev.preventDefault();
+    cmdkSelected = (cmdkSelected + 1) % Math.max(1, entries.length);
+    renderCmdkList();
+  } else if (ev.key === "ArrowUp") {
+    ev.preventDefault();
+    cmdkSelected = (cmdkSelected - 1 + Math.max(1, entries.length)) % Math.max(1, entries.length);
+    renderCmdkList();
+  } else if (ev.key === "Enter" && entries[cmdkSelected]) {
+    ev.preventDefault();
+    if (ev.isComposing || ev.keyCode === 229) return;
+    const fn = entries[cmdkSelected].run;
+    cmdkDialog.close();
+    fn();
+  }
+});
+
+cmdkDialog?.addEventListener("click", (ev) => {
+  const item = ev.target.closest("[data-cmdk-idx]");
+  if (!item) return;
+  const entries = getCommandEntries();
+  const chosen = entries[Number(item.dataset.cmdkIdx)];
+  if (chosen) {
+    cmdkDialog.close();
+    chosen.run();
+  }
+});
+
+if (typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElement.prototype)) {
+  const outsideDialog = (e, dialog) => {
+    const r = dialog.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  for (const dlg of document.querySelectorAll('dialog[closedby="any"]')) {
+    let pressedOutside = false;
+    dlg.addEventListener("pointerdown", (e) => {
+      pressedOutside = outsideDialog(e, dlg);
+    });
+    dlg.addEventListener("pointerup", (e) => {
+      if (pressedOutside && outsideDialog(e, dlg)) dlg.close();
+    });
+  }
+}
+
+// ============================================================================
+// Full-Screen "Action Mode" Live Player (#player) + Post-Session Debrief
+// ============================================================================
+
+let activePlayer = null;
+let playerTimerId = null;
+
+function createInitialSetsForExercise(ex) {
+  const count = Math.max(1, ex.targetSets || 1);
+  const isHold = ex.targetHoldSec != null && ex.targetReps == null;
+  const usesLoad = ex.targetLoadKg != null || ex.gear?.startsWith("Beastmaker");
+  return Array.from({ length: count }, () => ({
+    reps: isHold ? null : (ex.targetReps ?? 8),
+    holdSec: isHold ? (ex.targetHoldSec ?? 20) : null,
+    loadKg: usesLoad ? (ex.targetLoadKg ?? 0) : null,
+    rpe: ex.targetRpe ? Math.round(ex.targetRpe * 2) / 2 : 8,
+    quality: "clean",
+    logged: false,
+  }));
+}
+
+function buildIntervalQueue(ex) {
+  const iv = ex?.intervals;
+  if (!iv || iv.mode === "standard") return null;
+  const mode = iv.mode;
+  const workSec = Math.max(1, Number(iv.workSec) || 10);
+  const restSec = Math.max(0, Number(iv.restSec) || 0);
+  const reps = Math.max(1, Number(iv.reps) || 1);
+  const sets = Math.max(1, Number(iv.sets) || 1);
+  const setRestSec = Math.max(0, Number(iv.setRestSec ?? restSec) || 0);
+  const perSide = Boolean(iv.perSide);
+  const queue = [];
+
+  const queueDuration = () => queue.reduce((sum, item) => sum + item.duration, 0);
+  const slotBudget = Number(ex?.seconds) || 0;
+
+  if (mode === "repeater") {
+    for (let s = 1; s <= sets; s++) {
+      for (let r = 1; r <= reps; r++) {
+        queue.push({
+          kind: "work",
+          mode,
+          phaseLabel: "HANG",
+          ringMode: "work",
+          duration: workSec,
+          setNum: s,
+          totalSets: sets,
+          repNum: r,
+          totalReps: reps,
+        });
+        if (r < reps && restSec > 0) {
+          queue.push({
+            kind: "rest",
+            mode,
+            phaseLabel: "OFF",
+            ringMode: "rest",
+            duration: restSec,
+            setNum: s,
+            totalSets: sets,
+            repNum: r,
+            totalReps: reps,
+          });
+        }
+      }
+      const finalRest = s < sets ? setRestSec : Math.min(setRestSec, Math.max(0, slotBudget - queueDuration()));
+      if (finalRest > 0) {
+        queue.push({
+          kind: "rest",
+          mode,
+          phaseLabel: "REST",
+          ringMode: "rest",
+          duration: finalRest,
+          setNum: s,
+          totalSets: sets,
+          repNum: reps,
+          totalReps: reps,
+        });
+      }
+    }
+  } else if (mode === "hang") {
+    for (let s = 1; s <= sets; s++) {
+      if (perSide) {
+        queue.push({
+          kind: "work",
+          mode,
+          phaseLabel: "HANG",
+          ringMode: "work",
+          duration: workSec,
+          setNum: s,
+          totalSets: sets,
+          repNum: 1,
+          totalReps: 2,
+          sideLabel: "LEFT",
+        });
+        queue.push({
+          kind: "switch",
+          mode,
+          phaseLabel: "SWITCH",
+          ringMode: "rest",
+          duration: 5,
+          setNum: s,
+          totalSets: sets,
+          repNum: 1,
+          totalReps: 2,
+        });
+        queue.push({
+          kind: "work",
+          mode,
+          phaseLabel: "HANG",
+          ringMode: "work",
+          duration: workSec,
+          setNum: s,
+          totalSets: sets,
+          repNum: 2,
+          totalReps: 2,
+          sideLabel: "RIGHT",
+        });
+      } else {
+        queue.push({
+          kind: "work",
+          mode,
+          phaseLabel: "HANG",
+          ringMode: "work",
+          duration: workSec,
+          setNum: s,
+          totalSets: sets,
+          repNum: 1,
+          totalReps: 1,
+        });
+      }
+      const finalRest = s < sets ? setRestSec : Math.min(setRestSec, Math.max(0, slotBudget - queueDuration()));
+      if (finalRest > 0) {
+        queue.push({
+          kind: "rest",
+          mode,
+          phaseLabel: "REST",
+          ringMode: "rest",
+          duration: finalRest,
+          setNum: s,
+          totalSets: sets,
+          repNum: 1,
+          totalReps: 1,
+        });
+      }
+    }
+  } else if (mode === "tabata") {
+    for (let s = 1; s <= sets; s++) {
+      for (let r = 1; r <= reps; r++) {
+        queue.push({
+          kind: "work",
+          mode,
+          phaseLabel: "WORK",
+          ringMode: "work",
+          duration: workSec,
+          setNum: s,
+          totalSets: sets,
+          repNum: r,
+          totalReps: reps,
+          perSideMidpoint: perSide && workSec >= 10,
+        });
+        const restDur = r < reps ? restSec : s < sets ? setRestSec : restSec;
+        if (restDur > 0) {
+          queue.push({
+            kind: "rest",
+            mode,
+            phaseLabel: "REST",
+            ringMode: "rest",
+            duration: restDur,
+            setNum: s,
+            totalSets: sets,
+            repNum: r,
+            totalReps: reps,
+          });
+        }
+      }
+    }
+  } else {
+    for (let s = 1; s <= sets; s++) {
+      queue.push({
+        kind: "work",
+        mode,
+        phaseLabel: "WORK",
+        ringMode: "work",
+        duration: workSec,
+        setNum: s,
+        totalSets: sets,
+        repNum: 1,
+        totalReps: 1,
+        perSideMidpoint: perSide && workSec >= 6,
+      });
+      const restDur = s < sets ? setRestSec || restSec : restSec || setRestSec;
+      if (restDur > 0) {
+        queue.push({
+          kind: "rest",
+          mode,
+          phaseLabel: "REST",
+          ringMode: "rest",
+          duration: restDur,
+          setNum: s,
+          totalSets: sets,
+          repNum: 1,
+          totalReps: 1,
+        });
+      }
+    }
+  }
+  return queue.length ? queue : null;
+}
+
+function currentIntervalStep(a = activePlayer) {
+  if (!a?.intervalQueue?.length) return null;
+  return a.intervalQueue[Math.max(0, Math.min(a.intervalQueue.length - 1, a.intervalIdx || 0))] || null;
+}
+
+function getIntervalHudState(a = activePlayer) {
+  if (!a) return { subphase: "work", hudText: "", statusText: "" };
+  if (a.mode === "prep") {
+    return {
+      subphase: "prep",
+      hudText: a.intervalQueue ? "Get ready · structured interval queued" : "",
+      statusText: "Get ready.",
+    };
+  }
+  if (a.mode === "rest") {
+    return {
+      subphase: "rest",
+      hudText: "REST · Recover before next set",
+      statusText: "Rest interval active.",
+    };
+  }
+  if (a.mode === "done") {
+    return {
+      subphase: "done",
+      hudText: "Interval block complete",
+      statusText: "Exercise timer complete.",
+    };
+  }
+  const step = currentIntervalStep(a);
+  if (!step) {
+    return {
+      subphase: "work",
+      hudText: "",
+      statusText: "Work timer active.",
+    };
+  }
+  if (step.kind === "work") {
+    let text;
+    const sideTag = step.perSideMidpoint
+      ? a.sideCueFired
+        ? " · RIGHT SIDE"
+        : " · LEFT SIDE"
+      : "";
+    if (step.mode === "repeater") {
+      text = `Set ${step.setNum}/${step.totalSets} · Rep ${step.repNum}/${step.totalReps} · HANG`;
+    } else if (step.mode === "hang") {
+      text = `Set ${step.setNum}/${step.totalSets} · HANG${step.sideLabel ? ` · ${step.sideLabel}` : ""}`;
+    } else if (step.mode === "tabata") {
+      text = `Set ${step.setNum}/${step.totalSets} · Round ${step.repNum}/${step.totalReps} · WORK${sideTag}`;
+    } else {
+      text = `${step.mode.toUpperCase()} · WORK${sideTag}`;
+    }
+    return { subphase: "work", hudText: text, statusText: text };
+  }
+  if (step.kind === "switch") {
+    const text = `Set ${step.setNum}/${step.totalSets} · SWITCH HANDS`;
+    return { subphase: "switch", hudText: text, statusText: text };
+  }
+  const restText =
+    step.phaseLabel === "OFF"
+      ? `Set ${step.setNum}/${step.totalSets} · Rep ${step.repNum}/${step.totalReps} · OFF`
+      : step.mode === "repeater" || step.mode === "hang"
+        ? `Set ${step.setNum}/${step.totalSets} · REST · Recover`
+        : `${step.mode.toUpperCase()} · REST · Recover`;
+  return { subphase: "rest", hudText: restText, statusText: restText };
+}
+
+function startLiveSession() {
+  if (playerTimerId) {
+    clearInterval(playerTimerId);
+    playerTimerId = null;
+  }
+  clearPlayer3D();
+  clearStage3D();
+  if (viewerDialog?.open) viewerDialog.close();
+  if (cmdkDialog?.open) cmdkDialog.close();
+  const session = getAdaptiveSession();
+  const exercises = session.blocks.flatMap((b, i) =>
+    b.exercises.map((e) => ({ ...e, block: blockLabels[i], idx: i })),
+  );
+  const mainBlock = session.blocks?.[1];
+  const mainFormat = mainBlock?.format || "standard";
+  const benchmarkName = mainBlock?.benchmarkName || null;
+  const targetRounds = mainBlock?.targetRounds ?? null;
+  const isCondFmt =
+    ["circuit", "emom", "amrap", "tabata"].includes(mainFormat) || Boolean(benchmarkName);
+  activePlayer = {
+    session,
+    exercises,
+    i: 0,
+    accumulated: 0,
+    mode: "prep", // 'prep' | 'work' | 'rest' | 'done' | 'debrief' | 'summary'
+    intervalQueue: buildIntervalQueue(exercises[0]),
+    intervalIdx: 0,
+    sideCueFired: false,
+    timerTotal: 3,
+    timerElapsed: 0,
+    timerSince: performance.now(),
+    lastBeepSec: 4,
+    paused: false,
+    skippedBoard: false,
+    setsByIdx: exercises.map(createInitialSetsForExercise),
+    autoreg: exercises.map(() => null),
+    debrief: {
+      sessionRpe: 7,
+      fatigue: 3,
+      pump: 3,
+      sorenessTags: Object.entries(checkIn.soreness)
+        .filter(([, v]) => v >= 2)
+        .map(([k]) => k),
+      notes: "",
+      format: mainFormat,
+      benchmarkName,
+      targetRounds,
+      roundsCompleted: isCondFmt ? targetRounds ?? 1 : null,
+      extraReps: 0,
+      finishSeconds: null,
+    },
+    savedResult: null,
+  };
+  playerDialog.dataset.phase = "prep";
+  if (!playerDialog.open) playerDialog.showModal();
+  renderPlayerScreen();
+  playerTimerId = setInterval(tickPlayer, 200);
+}
+
+function currentTimerElapsed() {
+  if (!activePlayer) return 0;
+  return (
+    activePlayer.timerElapsed +
+    (activePlayer.paused
+      ? 0
+      : Math.max(0, performance.now() - activePlayer.timerSince) / 1000)
+  );
+}
+
+function pausePlayer() {
+  if (!activePlayer || activePlayer.paused) return;
+  activePlayer.timerElapsed = currentTimerElapsed();
+  activePlayer.paused = true;
+}
+
+function resumePlayer() {
+  if (!activePlayer || activePlayer.mode === "done" || activePlayer.mode === "debrief" || activePlayer.mode === "summary") return;
+  activePlayer.timerSince = performance.now();
+  activePlayer.paused = false;
+}
+
+function initWorkPhase() {
+  if (!activePlayer) return;
+  const ex = activePlayer.exercises[activePlayer.i];
+  const queue = buildIntervalQueue(ex);
+  delete activePlayer.restReturnMode;
+  activePlayer.mode = "work";
+  activePlayer.intervalQueue = queue;
+  activePlayer.intervalIdx = 0;
+  activePlayer.sideCueFired = false;
+  activePlayer.timerTotal = queue ? queue[0].duration : ex?.seconds || 60;
+  activePlayer.timerElapsed = 0;
+  activePlayer.timerSince = performance.now();
+  activePlayer.lastBeepSec = Math.min(4, Math.ceil(activePlayer.timerTotal));
+  activePlayer.paused = false;
+  playerDialog.dataset.phase = "work";
+}
+
+function renderTimerControlsHTML(a, e) {
+  const pauseBtn = `<button type="button" class="neutral" data-action="player-pause">${icon(a.paused ? "play" : "pause", 13)} ${a.paused ? "Resume" : "Pause"}</button>`;
+  if (a.mode === "prep") {
+    return `${pauseBtn}<button type="button" class="tiny-btn" data-action="skip-prep">Start now</button>`;
+  }
+  if (a.mode === "rest") {
+    return `${pauseBtn}<button type="button" class="tiny-btn" data-action="rest-plus">+15s</button><button type="button" class="tiny-btn" data-action="rest-skip">${icon("skip", 12)} Skip rest</button>`;
+  }
+  if (a.mode === "done") {
+    return `<button type="button" class="tiny-btn" data-action="start-rest">Rest ${e?.restSec || 60}s</button><button type="button" class="tiny-btn" data-action="interval-reset">${icon("refresh", 12)} Restart</button>`;
+  }
+  const restBtn = `<button type="button" class="tiny-btn" data-action="start-rest">Rest ${e?.restSec || 60}s</button>`;
+  const intervalBtns = a.intervalQueue
+    ? `<button type="button" class="tiny-btn" data-action="interval-skip">${icon("skip", 12)} Next interval</button><button type="button" class="tiny-btn" data-action="interval-reset">${icon("refresh", 12)} Reset</button>`
+    : "";
+  return `${pauseBtn}${restBtn}${intervalBtns}`;
+}
+
+function updateTimerControlsUI() {
+  if (!activePlayer) return;
+  const controls = $(".timer-controls", playerDialog);
+  if (!controls) return;
+  const ex = activePlayer.exercises[activePlayer.i];
+  controls.innerHTML = renderTimerControlsHTML(activePlayer, ex);
+}
+
+function updateIntervalHudUI() {
+  if (!activePlayer) return;
+  const hud = $("#player-interval-hud", playerDialog);
+  const statusEl = $("#player-timer-status", playerDialog);
+  const info = getIntervalHudState(activePlayer);
+  if (hud) {
+    hud.dataset.subphase = info.subphase;
+    hud.textContent = info.hudText;
+    hud.hidden = !info.hudText;
+  }
+  if (statusEl && info.statusText && statusEl.textContent !== info.statusText) {
+    statusEl.textContent = info.statusText;
+  }
+}
+
+function startWorkPhase() {
+  if (!activePlayer) return;
+  initWorkPhase();
+  updateTimerUI();
+  updateTimerControlsUI();
+  updatePauseBtnUI();
+}
+
+function startRestTimer(seconds) {
+  if (!activePlayer) return;
+  const dur = Math.max(15, Math.round(seconds || 60));
+  if (activePlayer.mode !== "rest") {
+    activePlayer.restReturnMode = activePlayer.mode;
+  }
+  activePlayer.mode = "rest";
+  activePlayer.timerTotal = dur;
+  activePlayer.timerElapsed = 0;
+  activePlayer.timerSince = performance.now();
+  activePlayer.lastBeepSec = Math.min(4, Math.ceil(dur));
+  activePlayer.paused = false;
+  playerDialog.dataset.phase = "rest";
+  updateTimerUI();
+  updateTimerControlsUI();
+  updatePauseBtnUI();
+}
+
+function resumeWorkFromRest(paused = false) {
+  const a = activePlayer;
+  if (!a) return;
+  const returnMode = a.restReturnMode;
+  delete a.restReturnMode;
+  if (!a.intervalQueue?.length || returnMode === "done" || returnMode === "prep") {
+    initWorkPhase();
+    a.paused = paused;
+    return;
+  }
+  let idx = Math.max(0, Math.min(a.intervalQueue.length - 1, a.intervalIdx || 0));
+  if (a.intervalQueue[idx]?.kind !== "work") {
+    if (idx + 1 < a.intervalQueue.length) idx += 1;
+    else {
+      initWorkPhase();
+      a.paused = paused;
+      return;
+    }
+  }
+  const step = a.intervalQueue[idx];
+  a.mode = "work";
+  a.intervalIdx = idx;
+  a.sideCueFired = false;
+  a.timerTotal = step.duration;
+  a.timerElapsed = 0;
+  a.timerSince = performance.now();
+  a.lastBeepSec = Math.min(4, Math.ceil(step.duration));
+  a.paused = paused;
+  playerDialog.dataset.phase = "work";
+}
+
+function advanceIntervalStep() {
+  const a = activePlayer;
+  if (!a?.intervalQueue?.length || a.mode === "done") return false;
+  const curStep = currentIntervalStep(a);
+  if (curStep) {
+    a.accumulated += Math.min(currentTimerElapsed(), curStep.duration);
+  }
+  if (a.intervalIdx + 1 < a.intervalQueue.length) {
+    a.intervalIdx += 1;
+    const nextStep = currentIntervalStep(a);
+    a.timerTotal = nextStep.duration;
+    a.timerElapsed = 0;
+    a.timerSince = performance.now();
+    a.sideCueFired = false;
+    a.lastBeepSec = Math.min(4, Math.ceil(nextStep.duration));
+    a.paused = false;
+    if (nextStep.kind === "work") playChime("go");
+    else if (nextStep.kind === "switch") playChime("switch");
+    else playChime("rest");
+    updateTimerUI();
+    updateTimerControlsUI();
+    return true;
+  }
+  playChime("complete");
+  a.timerElapsed = a.timerTotal;
+  a.paused = true;
+  a.mode = "done";
+  playerDialog.dataset.phase = "done";
+  updateTimerUI();
+  updateTimerControlsUI();
+  updatePauseBtnUI();
+  return false;
+}
+
+function stopPlayer() {
+  clearInterval(playerTimerId);
+  playerTimerId = null;
+  clearPlayer3D();
+  activePlayer = null;
+}
+
+function updateTimerUI() {
+  if (!activePlayer) return;
+  playerDialog.dataset.phase = activePlayer.mode;
+  const digits = $(".timer-digits", playerDialog);
+  const phaseEl = $(".timer-phase", playerDialog);
+  const ringWrap = $(".radial-timer", playerDialog);
+  if (!digits || !ringWrap) return;
+
+  const total = Math.max(1, activePlayer.timerTotal);
+  const rem = Math.max(0, Math.ceil(total - currentTimerElapsed()));
+  const progress = Math.max(0, Math.min(1, rem / total));
+  const text = activePlayer.mode === "prep" ? String(rem) : fmtClock(rem);
+  const step = activePlayer.mode === "work" ? currentIntervalStep(activePlayer) : null;
+
+  if (digits.textContent !== text) digits.textContent = text;
+  if (phaseEl) {
+    phaseEl.textContent =
+      activePlayer.mode === "prep"
+        ? "GET READY"
+        : activePlayer.mode === "rest"
+          ? "REST"
+          : activePlayer.mode === "done"
+            ? "COMPLETE"
+            : step
+              ? step.phaseLabel
+              : "WORK";
+  }
+  const svg = $(".timer-ring-svg", ringWrap);
+  if (svg) {
+    svg.dataset.mode =
+      activePlayer.mode === "prep"
+        ? "work"
+        : activePlayer.mode === "work" && step
+          ? step.ringMode
+          : activePlayer.mode;
+    const arc = $(".timer-arc", svg);
+    if (arc) {
+      const c = 2 * Math.PI * TIMER_RING_RADIUS;
+      arc.setAttribute("stroke-dashoffset", (c * (1 - progress)).toFixed(2));
+    }
+  }
+  updateIntervalHudUI();
+}
+
+function tickPlayer() {
+  if (
+    !activePlayer ||
+    activePlayer.mode === "done" ||
+    activePlayer.mode === "debrief" ||
+    activePlayer.mode === "summary"
+  ) {
+    return;
+  }
+  const elapsed = currentTimerElapsed();
+  const rem = Math.max(0, Math.ceil(activePlayer.timerTotal - elapsed));
+  const step = activePlayer.mode === "work" ? currentIntervalStep(activePlayer) : null;
+
+  if (
+    step?.perSideMidpoint &&
+    !activePlayer.sideCueFired &&
+    !activePlayer.paused &&
+    elapsed >= step.duration / 2
+  ) {
+    activePlayer.sideCueFired = true;
+    playChime("switch");
+  }
+
+  updateTimerUI();
+
+  if (
+    !activePlayer.paused &&
+    rem > 0 &&
+    rem < activePlayer.lastBeepSec &&
+    (activePlayer.mode === "prep" || (step && activePlayer.timerTotal >= 5 && rem <= 3))
+  ) {
+    activePlayer.lastBeepSec = rem;
+    playChime("tick");
+  }
+
+  if (rem === 0 && !activePlayer.paused) {
+    activePlayer.timerElapsed = activePlayer.timerTotal;
+    const prevMode = activePlayer.mode;
+    if (prevMode === "prep") {
+      playChime("go");
+      startWorkPhase();
+    } else if (prevMode === "rest") {
+      playChime("rest");
+      resumeWorkFromRest(true);
+      updateTimerUI();
+      updateTimerControlsUI();
+      updatePauseBtnUI();
+      notice("Rest complete — ready for next set!");
+    } else if (step) {
+      advanceIntervalStep();
+    } else {
+      playChime("complete");
+      activePlayer.accumulated += activePlayer.timerTotal;
+      activePlayer.paused = true;
+      activePlayer.mode = "done";
+      playerDialog.dataset.phase = "done";
+      updateTimerUI();
+      updateTimerControlsUI();
+      updatePauseBtnUI();
+    }
+  }
+}
+
+function updatePauseBtnUI() {
+  const btn = $('[data-action="player-pause"]', playerDialog);
+  if (!btn || !activePlayer) return;
+  btn.innerHTML = `${icon(activePlayer.paused ? "play" : "pause", 13)} ${activePlayer.paused ? "Resume" : "Pause"}`;
+}
+
+function renderPlayerScreen() {
+  const a = activePlayer;
+  if (!a) return;
+  const e = a.exercises[a.i];
+  const last = a.i === a.exercises.length - 1;
+  const sets = a.setsByIdx[a.i];
+  const isHold = e.targetHoldSec != null && e.targetReps == null;
+  const usesLoad = e.targetLoadKg != null || e.gear?.startsWith("Beastmaker");
+  const prevStr = formatPreviousBest(e.previousBest);
+  const auto = a.autoreg[a.i];
+  const pct = Math.round(((a.i + 1) / a.exercises.length) * 100);
+  const boardModel = resolveBoardModel(e.gear);
+  const nextUnloggedIdx = sets.findIndex((s) => !s.logged);
+  const activeSetIdx = nextUnloggedIdx >= 0 ? nextUnloggedIdx : sets.length - 1;
+  const activeSet = sets[activeSetIdx];
+
+  const boardSpec = boardModel ? getBoardHoldSpec(boardModel, e.boardHoldKey || e.id) : null;
+  const hud = getIntervalHudState(a);
+
+  playerDialog.dataset.phase = a.mode;
+  playerDialog.innerHTML = `
+    <div class="player-top">
+      <div>
+        <span class="micro">Action Mode · Block 0${e.idx + 1} / ${e.block}${e.superset ? ` · Superset ${e.superset} · Round ${e.round}/${e.rounds}` : ""}</span>
+        <h1 id="player-title" tabindex="-1" style="margin:4px 0 2px;">${escapeHtml(e.name)}</h1>
+        <span class="help">Station ${a.i + 1} of ${a.exercises.length} · ${escapeHtml(e.gear)}${prevStr ? ` · Last best: ${escapeHtml(prevStr)}` : ""}</span>
+        ${fingerSpecsMarkup(e)}
+      </div>
+      <div class="player-top-actions">
+        ${hasAlternatives(e) ? `<button type="button" class="tiny-btn" data-action="player-swap">${icon("swap", 12)} Swap</button>` : ""}
+        <button type="button" class="icon-btn" data-action="toggle-sound" aria-label="${soundEnabled ? "Mute timer chime" : "Enable timer chime"}" title="${soundEnabled ? "Sound on" : "Sound off"}">${icon(soundEnabled ? "volume" : "volumeOff", 16)}</button>
+        <button type="button" class="square" data-action="player-close" aria-label="Close session">${icon("close", 16)}</button>
+      </div>
+    </div>
+
+    <div class="session-progress"><i style="width:${pct}%"></i></div>
+
+    ${
+      a.skippedBoard
+        ? '<p class="dose" role="status" style="margin-bottom:12px;">Board hangs skipped: complete at least 10 minutes of timed warm-up first.</p>'
+        : ""
+    }
+
+    <div class="action-layout">
+      <div class="action-stage-col">
+        <div id="player-3d" class="stage-viewport">${demoSVG(e.id)}</div>
+        ${
+          boardModel
+            ? `<div id="player-board" class="stage-board-wrap">${boardGuideSVG(boardModel, e.boardHoldKey || e.id)}</div>
+               ${boardSpec ? `<p class="help board-hold-cue"><b>${escapeHtml(boardSpec.label)}:</b> ${escapeHtml(boardSpec.instruction)}</p>` : ""}`
+            : ""
+        }
+        <div class="dose" style="width:100%;">
+          <b>Cue:</b> ${escapeHtml(e.cue)}<br>
+          <b>Target:</b> ${escapeHtml(e.dose)}${
+            e.bothSides ? "<br><b>Left + right:</b> Complete the target on both sides before moving on." : ""
+          }
+        </div>
+      </div>
+
+      <div class="action-control-col">
+        <div class="timer-card">
+          <div class="interval-hud" id="player-interval-hud" data-subphase="${escapeHtml(hud.subphase)}"${hud.hudText ? "" : " hidden"}>${escapeHtml(hud.hudText)}</div>
+          <div class="radial-timer">
+            ${timerRingSVG(1, a.mode === "prep" ? "work" : a.mode)}
+            <div class="timer-readout">
+              <span class="timer-phase">${a.mode === "prep" ? "GET READY" : a.mode === "rest" ? "REST" : a.mode === "done" ? "COMPLETE" : "WORK"}</span>
+              <span class="timer-digits" role="timer" aria-label="Timer countdown">${a.mode === "prep" ? "3" : fmtClock(a.timerTotal)}</span>
+            </div>
+          </div>
+          <div class="timer-controls">
+            ${renderTimerControlsHTML(a, e)}
+          </div>
+        </div>
+
+        <div class="rpe-slider-wrap">
+          <div class="panel-head" style="margin-bottom:6px;">
+            <span class="micro">Set ${activeSetIdx + 1} RPE Tension</span>
+            <strong class="tabular" style="font-family:var(--mono);color:var(--accent-ink);">RPE ${activeSet?.rpe ?? 8}</strong>
+          </div>
+          <input type="range" class="rpe-slider" min="5" max="10" step="0.5" value="${activeSet?.rpe ?? 8}" style="--attr-min:5;--attr-max:10;--control-value:${activeSet?.rpe ?? 8}" data-rpe-slider="${activeSetIdx}" aria-label="Set ${activeSetIdx + 1} RPE slider" aria-valuetext="RPE ${activeSet?.rpe ?? 8} out of 10" />
+        </div>
+
+        <div class="panel-head" style="margin:12px 0 8px;">
+          <h3>Set-by-set log</h3>
+          <button type="button" class="tiny-btn" data-action="add-set">${icon("plus", 12)} Add set</button>
+        </div>
+
+        <div class="set-logger">
+          ${sets
+            .map(
+              (st, si) => `
+            <div class="set-row" data-set-idx="${si}" data-logged="${st.logged ? "true" : "false"}">
+              <span class="set-num">SET ${si + 1}</span>
+              <div class="mini-stepper" aria-label="${isHold ? "Hold seconds" : "Reps"}">
+                <button type="button" data-step="${si}:${isHold ? "holdSec" : "reps"}:-1" aria-label="Decrease">${icon("minus", 12)}</button>
+                <input type="number" min="0" max="300" data-input="${si}:${isHold ? "holdSec" : "reps"}" value="${isHold ? (st.holdSec ?? 0) : (st.reps ?? 0)}" aria-label="${isHold ? "Seconds" : "Reps"}" />
+                <button type="button" data-step="${si}:${isHold ? "holdSec" : "reps"}:1" aria-label="Increase">${icon("plus", 12)}</button>
+              </div>
+              ${
+                usesLoad
+                  ? `<div class="mini-stepper" aria-label="Added load kg">
+                      <button type="button" data-step="${si}:loadKg:-1" aria-label="Decrease load">${icon("minus", 12)}</button>
+                      <input type="number" step="0.5" data-input="${si}:loadKg" value="${st.loadKg ?? 0}" aria-label="Load kg" />
+                      <button type="button" data-step="${si}:loadKg:1" aria-label="Increase load">${icon("plus", 12)}</button>
+                    </div>`
+                  : `<span class="help" style="text-align:center;">${isHold ? "sec" : "reps"}</span>`
+              }
+              <div class="rpe-pills" role="group" aria-label="RPE for set ${si + 1}">
+                ${[6, 7, 8, 9, 10]
+                  .map(
+                    (rpe) =>
+                      `<button type="button" class="rpe-pill ${Math.round(st.rpe) === rpe && st.quality !== "pain" ? "on" : ""}" data-set-rpe="${si}:${rpe}" data-rpe="${rpe}">${rpe}</button>`,
+                  )
+                  .join("")}
+                <button type="button" class="rpe-pill ${st.quality === "pain" ? "on" : ""}" data-set-pain="${si}" data-rpe="10" title="Flag joint pain">!</button>
+              </div>
+              <button type="button" class="set-check" data-log-set="${si}" aria-pressed="${st.logged}" aria-label="Mark set ${si + 1} complete">${icon("check", 16)}</button>
+            </div>`,
+            )
+            .join("")}
+        </div>
+
+        ${
+          auto
+            ? `<div class="autoreg-alert" data-status="${auto.status}" role="status">
+                <div>
+                  <b>${escapeHtml(auto.headline)}</b>
+                  <div class="help" style="color:var(--ink-soft);margin-top:2px;">${escapeHtml(auto.adjustment)}</div>
+                </div>
+                ${
+                  auto.status === "stop_pain" && hasAlternatives(e)
+                    ? `<button type="button" class="tiny-btn" data-action="player-swap">${icon("swap", 12)} Swap now</button>`
+                    : ""
+                }
+              </div>`
+            : ""
+        }
+      </div>
+    </div>
+
+    <div class="shortcut-bar" aria-label="Keyboard shortcuts">
+      <span><kbd>Space</kbd> Pause / Resume</span>
+      <span><kbd>R</kbd> Start Rest</span>
+      <span><kbd>←</kbd><kbd>→</kbd> Prev / Next</span>
+      <span><kbd>Esc</kbd> Pause Menu</span>
+    </div>
+
+    <div class="dialog-actions">
+      ${a.i > 0 ? `<button type="button" class="ghost-btn" data-action="player-prev">${icon("chevronLeft", 14)} Previous</button>` : ""}
+      <button type="button" class="primary" data-action="player-next">${last ? "Finish & debrief" : "Next station"} ${icon("arrow", 14)}</button>
+    </div>
+    <span class="sr" role="status" id="player-timer-status"></span>`;
+
+  mount3DInto($("#player-3d", playerDialog), e.id, "player");
+  updateTimerUI();
+  updatePauseBtnUI();
+}
+
+function renderDebriefScreen() {
+  const a = activePlayer;
+  if (!a) return;
+  clearPlayer3D();
+  a.mode = "debrief";
+  playerDialog.dataset.phase = "done";
+  pausePlayer();
+  const d = a.debrief;
+  const loggedSetsTotal = a.setsByIdx.reduce(
+    (sum, arr) => sum + arr.filter((s) => s.logged).length,
+    0,
+  );
+  const isCondFmt =
+    ["circuit", "emom", "amrap", "tabata"].includes(d.format) || Boolean(d.benchmarkName);
+  const defaultFinishSec = Math.max(60, Math.round(a.accumulated));
+  if (isCondFmt && d.format !== "amrap" && d.finishSeconds == null) {
+    d.finishSeconds = defaultFinishSec;
+  }
+
+  playerDialog.innerHTML = `
+    <div class="debrief-view">
+      ${dialogHead("Post-session debrief", "player-close")}
+      <div>
+        <h1 id="player-title" tabindex="-1">How did that session feel?</h1>
+        <p class="help">${escapeHtml(planById(a.session.planId).name)} · ${fmtDuration(Math.round(a.accumulated))} timed · ${loggedSetsTotal} sets logged.</p>
+      </div>
+
+      ${
+        isCondFmt
+          ? `<div class="checkin-metrics">
+              <div class="panel-head" style="margin-bottom:4px;">
+                <span class="micro">${icon("trophy", 12)} Conditioning Benchmark · ${escapeHtml(d.benchmarkName || d.format.toUpperCase())}</span>
+                ${d.targetRounds ? `<span class="spec-badge">Target ${d.targetRounds} rds</span>` : ""}
+              </div>
+              <div class="form-grid">
+                <div class="form-field">
+                  <label for="debrief-rounds">Rounds completed</label>
+                  <input class="field-input" id="debrief-rounds" type="number" min="0" max="50" value="${d.roundsCompleted ?? 1}" />
+                </div>
+                ${
+                  d.format === "amrap"
+                    ? `<div class="form-field">
+                        <label for="debrief-extra-reps">Extra reps beyond last round</label>
+                        <input class="field-input" id="debrief-extra-reps" type="number" min="0" max="500" value="${d.extraReps ?? 0}" />
+                      </div>`
+                    : `<div class="form-field">
+                        <label for="debrief-finish-sec">Finish time (seconds)</label>
+                        <input class="field-input" id="debrief-finish-sec" type="number" min="1" max="7200" value="${d.finishSeconds ?? defaultFinishSec}" />
+                      </div>`
+                }
+              </div>
+            </div>`
+          : ""
+      }
+
+      <div class="checkin-metrics">
+        <div class="checkin-row">
+          <span class="checkin-label">${icon("flame", 15)} Overall Session RPE (1–10)</span>
+          <div class="scale-pills" role="group" aria-label="Session RPE">
+            ${[4, 5, 6, 7, 8, 9, 10]
+              .map(
+                (v) =>
+                  `<button type="button" class="scale-pill ${d.sessionRpe === v ? "on" : ""}" aria-pressed="${d.sessionRpe === v}" data-debrief="sessionRpe" data-value="${v}">${v}</button>`,
+              )
+              .join("")}
+          </div>
+        </div>
+        <div class="checkin-row">
+          <span class="checkin-label">${icon("battery", 15)} Fatigue after session (1–5)</span>
+          <div class="scale-pills" role="group" aria-label="Post-session fatigue">
+            ${[1, 2, 3, 4, 5]
+              .map(
+                (v) =>
+                  `<button type="button" class="scale-pill ${d.fatigue === v ? "on" : ""}" aria-pressed="${d.fatigue === v}" data-debrief="fatigue" data-value="${v}">${v}</button>`,
+              )
+              .join("")}
+          </div>
+        </div>
+        <div class="checkin-row">
+          <span class="checkin-label">${icon("heart", 15)} Pump & effort quality (1–5)</span>
+          <div class="scale-pills" role="group" aria-label="Pump and effort">
+            ${[1, 2, 3, 4, 5]
+              .map(
+                (v) =>
+                  `<button type="button" class="scale-pill ${d.pump === v ? "on" : ""}" aria-pressed="${d.pump === v}" data-debrief="pump" data-value="${v}">${v}</button>`,
+              )
+              .join("")}
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <span class="rail-label">Any sore or fatigued zones?</span>
+        <div class="chips">
+          ${BODY_ZONES.map((z) => {
+            const on = d.sorenessTags.includes(z.id);
+            return `<button type="button" class="chip ${on ? "on" : ""}" aria-pressed="${on}" data-debrief-zone="${z.id}">${icon(on ? "check" : "plus", 12)}${escapeHtml(z.name)}</button>`;
+          }).join("")}
+        </div>
+      </div>
+
+      <div class="form-field">
+        <label for="debrief-notes">Session notes (optional)</label>
+        <textarea class="field-textarea" id="debrief-notes" placeholder="e.g. Right ring finger felt snappy on 20 mm edge...">${escapeHtml(d.notes)}</textarea>
+      </div>
+
+      <div class="dialog-actions">
+        <button type="button" class="primary" data-action="save-debrief">${icon("checkCircle", 15)} Save & compute next adaptations</button>
+      </div>
+    </div>`;
+
+  playerDialog.querySelector("#player-title")?.focus({ preventScroll: true });
+}
+
+function renderSummaryScreen(result) {
+  const { session, newPRs, nextSessionChanges, autoDeloadTriggered } = result;
+  playerDialog.innerHTML = `
+    <div class="debrief-view">
+      ${dialogHead("Session recorded", "player-finish-close")}
+      <div style="display:flex;align-items:center;gap:12px;">
+        <span class="block-mark tone1">${icon("check", 22)}</span>
+        <div>
+          <h1 id="player-title" tabindex="-1" style="margin:0;">Session complete</h1>
+          <p class="help">${escapeHtml(planById(session.plan).name)} · ${fmtDuration(session.seconds)} · RPE ${session.sessionRpe ?? "--"}</p>
+        </div>
+      </div>
+
+      ${
+        newPRs.length
+          ? `<div class="pr-banner">
+              ${newPRs
+                .map(
+                  (pr) =>
+                    `<span class="pr-badge">${icon("trophy", 14)} NEW PR · ${escapeHtml(pr.exerciseName)}: ${escapeHtml(pr.label)}</span>`,
+                )
+                .join("")}
+            </div>`
+          : ""
+      }
+
+      ${
+        autoDeloadTriggered
+          ? `<div class="autoreg-alert" data-status="ease_off"><div><b>Auto-deload triggered</b><div class="help" style="color:var(--ink-soft);">Two consecutive high-fatigue sessions detected. Next session volume will trim ~35%.</div></div></div>`
+          : ""
+      }
+
+      <div class="adaptation-diff">
+        <div class="adaptation-head">${icon("spark", 16)}<span>What changed for your next session</span></div>
+        ${
+          nextSessionChanges.length
+            ? nextSessionChanges
+                .slice(0, 6)
+                .map(
+                  (ch) => `<div class="diff-row">
+                    <div><b>${escapeHtml(ch.exerciseName)}</b><div class="help">${escapeHtml(ch.reason)}</div></div>
+                    <span class="diff-arrow">${escapeHtml(ch.summary)}</span>
+                  </div>`,
+                )
+                .join("")
+            : `<p class="help">Targets held steady based on today's balanced effort.</p>`
+        }
+      </div>
+
+      <div class="dialog-actions">
+        <button type="button" class="neutral" data-action="player-finish-today">Back to Cockpit</button>
+        <button type="button" class="primary" data-action="player-finish-progress">Open Progress Studio ${icon("arrow", 14)}</button>
+      </div>
+    </div>`;
+
+  playerDialog.querySelector("#player-title")?.focus({ preventScroll: true });
+}
+
+function requestPlayerClose() {
+  if (!activePlayer || activePlayer.mode === "summary") {
+    stopPlayer();
+    playerDialog.close();
+    render();
+    return;
+  }
+  if (activePlayer.confirmExit) return;
+  clearPlayer3D();
+  activePlayer.confirmExit = true;
+  activePlayer.wasPaused = activePlayer.paused;
+  pausePlayer();
+  playerDialog.innerHTML = `<div class="debrief-view">
+    <span class="kicker">Session paused</span>
+    <h1 id="player-title">Leave this session?</h1>
+    <p class="cue">Unfinished sessions aren't recorded to your training log.</p>
+    <div class="dialog-actions">
+      <button type="button" class="neutral" data-action="player-leave">Leave session</button>
+      <button type="button" class="primary" data-action="player-continue">Keep training</button>
+    </div>
+  </div>`;
+  playerDialog.querySelector('[data-action="player-continue"]')?.focus();
+}
+
+function advancePlayerStation(delta) {
+  const a = activePlayer;
+  if (!a) return;
+  if (delta < 0 && a.i > 0) {
+    let nextIdx = a.i - 1;
+    let skippedBack = false;
+    while (
+      nextIdx >= 0 &&
+      a.exercises[nextIdx]?.idx === 1 &&
+      a.exercises[nextIdx]?.gear?.startsWith("Beastmaker") &&
+      a.accumulated < 600
+    ) {
+      nextIdx -= 1;
+      skippedBack = true;
+    }
+    if (nextIdx >= 0) {
+      a.i = nextIdx;
+      a.skippedBoard = a.exercises[nextIdx]?.idx === 0 ? false : skippedBack;
+      initWorkPhase();
+      renderPlayerScreen();
+      playerDialog.scrollTop = 0;
+    }
+    return;
+  }
+  if (delta > 0) {
+    if (a.mode !== "prep" && a.mode !== "done") {
+      a.accumulated += Math.min(currentTimerElapsed(), a.timerTotal);
+    }
+    a.i += 1;
+    a.skippedBoard = false;
+    while (
+      a.i < a.exercises.length &&
+      a.exercises[a.i]?.idx === 1 &&
+      a.exercises[a.i]?.gear?.startsWith("Beastmaker") &&
+      a.accumulated < 600
+    ) {
+      a.i += 1;
+      a.skippedBoard = true;
+    }
+    if (a.i < a.exercises.length) {
+      initWorkPhase();
+      renderPlayerScreen();
+      playerDialog.scrollTop = 0;
+    } else {
+      renderDebriefScreen();
+    }
+  }
+}
+
+playerDialog.addEventListener("cancel", (e) => {
+  if (activePlayer && activePlayer.mode !== "summary") {
+    e.preventDefault();
+    requestPlayerClose();
+  }
+});
+
+playerDialog.addEventListener("close", () => {
+  if (activePlayer && activePlayer.mode === "summary") {
+    stopPlayer();
+    render();
+  }
+});
+
+playerDialog.addEventListener("input", (ev) => {
+  if (!activePlayer) return;
+  const input = ev.target;
+  if (input.id === "debrief-notes") {
+    activePlayer.debrief.notes = input.value;
+    return;
+  }
+  if (input.id === "debrief-rounds") {
+    const raw = String(input.value ?? "").trim();
+    const n = raw === "" ? NaN : Number(raw);
+    activePlayer.debrief.roundsCompleted = Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
+    return;
+  }
+  if (input.id === "debrief-extra-reps") {
+    const raw = String(input.value ?? "").trim();
+    const n = raw === "" ? NaN : Number(raw);
+    activePlayer.debrief.extraReps = Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
+    return;
+  }
+  if (input.id === "debrief-finish-sec") {
+    const raw = String(input.value ?? "").trim();
+    const n = raw === "" ? NaN : Number(raw);
+    activePlayer.debrief.finishSeconds = Number.isFinite(n) ? Math.max(1, Math.round(n)) : 60;
+    return;
+  }
+  if (input.dataset.rpeSlider !== undefined) {
+    const si = Number(input.dataset.rpeSlider);
+    const st = activePlayer.setsByIdx[activePlayer.i]?.[si];
+    if (st) {
+      const n = Number(input.value);
+      if (Number.isFinite(n)) {
+        st.rpe = Math.max(5, Math.min(10, n));
+        st.quality = st.rpe >= 9 ? "grind" : "clean";
+        input.style?.setProperty?.("--attr-min", input.min || "5");
+        input.style?.setProperty?.("--attr-max", input.max || "10");
+        input.style?.setProperty?.("--control-value", String(st.rpe));
+        input.setAttribute("aria-valuetext", `RPE ${st.rpe} out of 10`);
+        const readout = $(".rpe-slider-wrap strong", playerDialog);
+        if (readout) readout.textContent = `RPE ${st.rpe}`;
+      }
+    }
+    return;
+  }
+  if (input.dataset.input) {
+    const [si, field] = input.dataset.input.split(":");
+    const st = activePlayer.setsByIdx[activePlayer.i]?.[Number(si)];
+    if (st && (field === "reps" || field === "holdSec" || field === "loadKg")) {
+      const raw = String(input.value ?? "").trim();
+      const n = raw === "" ? NaN : Number(raw);
+      if (!Number.isFinite(n)) {
+        if (field === "loadKg") st[field] = null;
+        return;
+      }
+      st[field] = field === "loadKg" ? Math.round(n * 2) / 2 : Math.max(0, Math.round(n));
+    }
+  }
+});
+
+playerDialog.addEventListener("click", async (ev) => {
+  const btn = ev.target.closest("button");
+  if (!btn || !activePlayer) return;
+  const a = activePlayer;
+  const action = btn.dataset.action;
+
+  if (action === "player-close") {
+    requestPlayerClose();
+  } else if (action === "player-leave") {
+    stopPlayer();
+    playerDialog.close();
+    render();
+  } else if (action === "player-continue") {
+    delete a.confirmExit;
+    if (!a.wasPaused) resumePlayer();
+    if (a.mode === "debrief") renderDebriefScreen();
+    else renderPlayerScreen();
+  } else if (action === "player-pause") {
+    if (a.mode === "done" || a.mode === "debrief" || a.mode === "summary") return;
+    a.paused ? resumePlayer() : pausePlayer();
+    updatePauseBtnUI();
+    updateTimerUI();
+  } else if (action === "skip-prep") {
+    playChime("go");
+    startWorkPhase();
+  } else if (action === "start-rest") {
+    startRestTimer(a.exercises[a.i]?.restSec || 60);
+  } else if (action === "rest-plus") {
+    a.timerTotal += 15;
+    updateTimerUI();
+  } else if (action === "rest-skip") {
+    resumeWorkFromRest(false);
+    updateTimerUI();
+    updateTimerControlsUI();
+    updatePauseBtnUI();
+  } else if (action === "interval-skip") {
+    advanceIntervalStep();
+  } else if (action === "interval-reset") {
+    startWorkPhase();
+  } else if (action === "toggle-sound") {
+    soundEnabled = !soundEnabled;
+    writeStorage("sound", soundEnabled);
+    renderPlayerScreen();
+  } else if (action === "player-swap") {
+    showSwapModal(a.exercises[a.i], true);
+  } else if (action === "add-set") {
+    const sets = a.setsByIdx[a.i];
+    const last = sets[sets.length - 1] || createInitialSetsForExercise(a.exercises[a.i])[0];
+    sets.push({ ...last, logged: false });
+    renderPlayerScreen();
+  } else if (btn.dataset.step) {
+    const [si, field, delta] = btn.dataset.step.split(":");
+    const st = a.setsByIdx[a.i]?.[Number(si)];
+    if (st) {
+      const step = field === "loadKg" ? 0.5 : 1;
+      const cur = Number(st[field]) || 0;
+      const next =
+        field === "loadKg"
+          ? cur + Number(delta) * step
+          : Math.max(0, cur + Number(delta) * step);
+      st[field] = next;
+      renderPlayerScreen();
+    }
+  } else if (btn.dataset.setRpe) {
+    const [si, rpe] = btn.dataset.setRpe.split(":");
+    const st = a.setsByIdx[a.i]?.[Number(si)];
+    if (st) {
+      st.rpe = Number(rpe);
+      st.quality = Number(rpe) >= 9 ? "grind" : "clean";
+      renderPlayerScreen();
+    }
+  } else if (btn.dataset.setPain !== undefined) {
+    const st = a.setsByIdx[a.i]?.[Number(btn.dataset.setPain)];
+    if (st) {
+      st.quality = st.quality === "pain" ? "clean" : "pain";
+      renderPlayerScreen();
+    }
+  } else if (btn.dataset.logSet !== undefined) {
+    const si = Number(btn.dataset.logSet);
+    const st = a.setsByIdx[a.i]?.[si];
+    if (st) {
+      st.logged = !st.logged;
+      const ex = a.exercises[a.i];
+      const loggedSets = a.setsByIdx[a.i].filter((s) => s.logged);
+      a.autoreg[a.i] = loggedSets.length ? evaluateSetAutoregulation(ex, loggedSets) : null;
+      if (st.logged && a.autoreg[a.i]?.status !== "stop_pain") {
+        const restDur = a.autoreg[a.i]?.nextSetTarget?.restSec || ex.restSec || 60;
+        startRestTimer(restDur);
+      }
+      renderPlayerScreen();
+    }
+  } else if (action === "player-prev") {
+    advancePlayerStation(-1);
+  } else if (action === "player-next") {
+    advancePlayerStation(1);
+  } else if (btn.dataset.debrief) {
+    a.debrief[btn.dataset.debrief] = Number(btn.dataset.value);
+    renderDebriefScreen();
+  } else if (btn.dataset.debriefZone) {
+    const z = btn.dataset.debriefZone;
+    const tags = a.debrief.sorenessTags;
+    a.debrief.sorenessTags = tags.includes(z) ? tags.filter((x) => x !== z) : [...tags, z];
+    renderDebriefScreen();
+  } else if (action === "save-debrief") {
+    const exercisesPayload = [];
+    a.exercises.forEach((ex, idx) => {
+      const logged = a.setsByIdx[idx].filter((s) => s.logged);
+      if (logged.length) {
+        exercisesPayload.push({
+          id: ex.id,
+          name: ex.name,
+          pattern: ex.pattern,
+          sets: logged.map(({ reps, holdSec, loadKg, rpe, quality }) => ({
+            reps,
+            holdSec,
+            loadKg,
+            rpe,
+            quality,
+          })),
+        });
+      }
+    });
+
+    const payload = {
+      plan: a.session.planId,
+      variantId: a.session.variantId,
+      effortId: a.session.effortId,
+      fingerWorkoutId: a.session.fingerWorkoutId,
+      phase: a.session.phase.id,
+      weekNumber: a.session.weekNumber,
+      format: a.debrief.format,
+      benchmarkName: a.debrief.benchmarkName,
+      targetRounds: a.debrief.targetRounds,
+      roundsCompleted: a.debrief.roundsCompleted,
+      extraReps: a.debrief.extraReps,
+      finishSeconds: a.debrief.finishSeconds,
+      readiness: {
+        score: a.session.readiness.score,
+        band: a.session.readiness.band,
+      },
+      sessionRpe: a.debrief.sessionRpe,
+      fatigue: a.debrief.fatigue,
+      pump: a.debrief.pump,
+      sorenessTags: a.debrief.sorenessTags,
+      notes: a.debrief.notes,
+      date: Date.now(),
+      seconds: Math.max(60, Math.round(a.accumulated)),
+      exercises: exercisesPayload,
+    };
+
+    const commit = () => {
+      const result = recordCompletedSession(state, payload);
+      state = result.state;
+      persistState();
+      return result;
+    };
+
+    const result = navigator.locks
+      ? await navigator.locks.request("fieldwork.sessions", commit)
+      : commit();
+
+    a.mode = "summary";
+    a.savedResult = result;
+    clearInterval(playerTimerId);
+    playerTimerId = null;
+    renderSummaryScreen(result);
+    render();
+  } else if (action === "player-finish-close" || action === "player-finish-today") {
+    stopPlayer();
+    playerDialog.close();
+    location.hash = "today";
+    render();
+  } else if (action === "player-finish-progress") {
+    stopPlayer();
+    playerDialog.close();
+    location.hash = "progress";
+    render();
+  }
+});
+
+// ============================================================================
+// Tactile Scrubber Dials & 2D Readiness Pad Pointer/Keyboard Interactions
+// ============================================================================
+
+function applyScrubberRatio(kind, ratio) {
+  const clamped = Math.max(0, Math.min(1, ratio));
+  if (kind === "minutes") {
+    const nextMin = Math.round((15 + clamped * 75) / 5) * 5;
+    if (nextMin !== sessionMinutes) {
+      sessionMinutes = nextMin;
+      persistState();
+      render();
+    }
+  } else if (kind === "grade") {
+    const idx = Math.round(clamped * (climbingGrades.length - 1));
+    const nextGrade = climbingGrades[idx]?.id;
+    if (nextGrade && nextGrade !== state.profile.climbingGrade) {
+      state = {
+        ...state,
+        profile: { ...state.profile, climbingGrade: nextGrade, updatedAt: Date.now() },
+      };
+      manualSwaps = {};
+      inspectedHoldKey = null;
+      persistState();
+      render();
+    }
+  }
+}
+
+function applyReadinessPadPointer(padEl, clientX, clientY) {
+  const rect = padEl.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const rx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  const ry = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+  const nextSleep = Math.max(1, Math.min(5, Math.round(1 + rx * 4)));
+  const nextEnergy = Math.max(1, Math.min(5, Math.round(1 + (1 - ry) * 4)));
+  if (nextSleep !== checkIn.sleep || nextEnergy !== checkIn.energy) {
+    checkIn.sleep = nextSleep;
+    checkIn.energy = nextEnergy;
+    writeStorage("checkin", checkIn);
+    render();
+  }
+}
+
+let activeDrag = null;
+
+main.addEventListener("pointerdown", (ev) => {
+  const padEl = ev.target.closest("#readiness-pad");
+  if (
+    padEl &&
+    (ev.key === "ArrowLeft" || ev.key === "ArrowRight" || ev.key === "ArrowUp" || ev.key === "ArrowDown")
+  ) {
+    ev.preventDefault();
+    const dx = ev.key === "ArrowRight" ? 1 : ev.key === "ArrowLeft" ? -1 : 0;
+    const dy = ev.key === "ArrowUp" ? 1 : ev.key === "ArrowDown" ? -1 : 0;
+    const nextSleep = Math.max(1, Math.min(5, checkIn.sleep + dx));
+    const nextEnergy = Math.max(1, Math.min(5, checkIn.energy + dy));
+    if (nextSleep !== checkIn.sleep || nextEnergy !== checkIn.energy) {
+      checkIn.sleep = nextSleep;
+      checkIn.energy = nextEnergy;
+      writeStorage("checkin", checkIn);
+      render();
+      $("#readiness-pad", main)?.focus({ preventScroll: true });
+    }
+    return;
+  }
+  const metroNode = ev.target.closest(".metro-node[data-station]");
+  if (metroNode && currentStations.length) {
+    let nextIdx = null;
+    if (ev.key === "ArrowRight") nextIdx = Math.min(currentStations.length - 1, activeStationIdx + 1);
+    else if (ev.key === "ArrowLeft") nextIdx = Math.max(0, activeStationIdx - 1);
+    else if (ev.key === "Home") nextIdx = 0;
+    else if (ev.key === "End") nextIdx = currentStations.length - 1;
+    if (nextIdx !== null) {
+      ev.preventDefault();
+      if (nextIdx !== activeStationIdx) {
+        activeStationIdx = nextIdx;
+        inspectedHoldKey = null;
+        render();
+      }
+      const targetNode = main.querySelector(`.metro-node[data-station="${activeStationIdx}"]`);
+      targetNode?.focus({ preventScroll: true });
+      targetNode?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
+      return;
+    }
+  }
+  const track = ev.target.closest(".scrubber-track[data-track]");
+  if (track) {
+    ev.preventDefault();
+    activeDrag = { type: "scrubber", kind: track.dataset.track, el: track };
+    const rect = track.getBoundingClientRect();
+    applyScrubberRatio(track.dataset.track, (ev.clientX - rect.left) / rect.width);
+    return;
+  }
+  const pad = ev.target.closest("#readiness-pad");
+  if (pad) {
+    ev.preventDefault();
+    activeDrag = { type: "pad", el: pad };
+    applyReadinessPadPointer(pad, ev.clientX, ev.clientY);
+  }
+});
+
+window.addEventListener("pointermove", (ev) => {
+  if (!activeDrag) return;
+  if (activeDrag.type === "scrubber") {
+    const track = main.querySelector(`.scrubber-track[data-track="${activeDrag.kind}"]`) || activeDrag.el;
+    const rect = track.getBoundingClientRect();
+    applyScrubberRatio(activeDrag.kind, (ev.clientX - rect.left) / rect.width);
+  } else if (activeDrag.type === "pad") {
+    const pad = $("#readiness-pad", main) || activeDrag.el;
+    applyReadinessPadPointer(pad, ev.clientX, ev.clientY);
+  }
+});
+
+window.addEventListener("pointerup", () => {
+  activeDrag = null;
+});
+window.addEventListener("pointercancel", () => {
+  activeDrag = null;
+});
+
+// ============================================================================
+// Main Render & Global Shortcuts
+// ============================================================================
+
+let metroScrollObserver = null;
+
+function attachMetroScrollHints() {
+  metroScrollObserver?.disconnect();
+  metroScrollObserver = null;
+  if (
+    typeof CSS === "undefined" ||
+    CSS.supports?.("animation-timeline", "scroll()") ||
+    typeof IntersectionObserver === "undefined"
+  ) {
+    return;
+  }
+  const track = $(".metro-track", main);
+  const first = track?.firstElementChild;
+  const last = track?.lastElementChild;
+  if (!track || !first || !last || first === last) return;
+  metroScrollObserver = new IntersectionObserver(
+    (entries) => {
+      for (const { target, intersectionRatio } of entries) {
+        track.classList?.toggle?.(
+          target === first ? "more-start" : "more-end",
+          intersectionRatio < 1,
+        );
+      }
+    },
+    { root: track, threshold: 1, rootMargin: "1px" },
+  );
+  metroScrollObserver.observe(first);
+  metroScrollObserver.observe(last);
+}
+
+function render() {
+  const r = currentRoute();
+  clearStage3D();
+
+  document.querySelectorAll("nav.command-dock a[data-nav]").forEach((a) => {
+    if (a.dataset.nav === r) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  });
+  const titles = {
+    today: "Today Cockpit",
+    program: "Program Wave",
+    progress: "Progress Studio",
+    library: "Exercise Library",
+  };
+  document.title = `Fieldwork — ${titles[r]}`;
+  main.innerHTML =
+    r === "today"
+      ? renderTodayView()
+      : r === "program"
+        ? renderProgramView()
+        : r === "progress"
+          ? renderProgressView()
+          : renderLibraryView();
+
+  if (r === "today" && !playerDialog.open) {
+    const activeEx = currentStations[activeStationIdx];
+    const stage3d = $("#stage-3d", main);
+    if (activeEx && stage3d) {
+      mount3DInto(stage3d, activeEx.id, "stage");
+    }
+    attachMetroScrollHints();
+  } else if (r === "library") {
+    const searchEl = $("#search");
+    if (searchEl) searchEl.value = query;
+  }
+}
+
+function navigateRender() {
+  const focusHeading = () => {
+    ($("#view-heading", main) || main)?.focus({ preventScroll: true });
+  };
+  if (
+    typeof document.startViewTransition === "function" &&
+    !matchMedia("(prefers-reduced-motion: reduce)").matches
+  ) {
+    const transition = document.startViewTransition(() => render());
+    transition.finished?.finally(focusHeading);
+  } else {
+    render();
+    focusHeading();
+  }
+}
+
+function cycleSorenessZone(zoneId) {
+  const cur = Number(checkIn.soreness[zoneId] || 0);
+  const next = (cur + 1) % 4;
+  if (next === 0) delete checkIn.soreness[zoneId];
+  else checkIn.soreness[zoneId] = next;
+  writeStorage("checkin", checkIn);
+  render();
+}
+
+// Global keyboard shortcuts (⌘K / Ctrl+K + Action Mode player keys)
+window.addEventListener("keydown", (ev) => {
+  if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
+    ev.preventDefault();
+    if (cmdkDialog.open) cmdkDialog.close();
+    else openCmdk();
+    return;
+  }
+
+  if (
+    playerDialog.open &&
+    !viewerDialog.open &&
+    !cmdkDialog?.open &&
+    activePlayer &&
+    !activePlayer.confirmExit &&
+    activePlayer.mode !== "debrief" &&
+    activePlayer.mode !== "summary"
+  ) {
+    const tag = ev.target?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (ev.code === "Space") {
+      ev.preventDefault();
+      if (activePlayer.mode === "prep") {
+        playChime("go");
+        startWorkPhase();
+      } else if (activePlayer.mode !== "done") {
+        activePlayer.paused ? resumePlayer() : pausePlayer();
+        updatePauseBtnUI();
+        updateTimerUI();
+      }
+    } else if (ev.key.toLowerCase() === "r") {
+      ev.preventDefault();
+      startRestTimer(activePlayer.exercises[activePlayer.i]?.restSec || 60);
+    } else if (ev.key === "ArrowRight") {
+      ev.preventDefault();
+      advancePlayerStation(1);
+    } else if (ev.key === "ArrowLeft") {
+      ev.preventDefault();
+      advancePlayerStation(-1);
+    }
+  }
+});
+
+// Header controls
+document.querySelector(".header")?.addEventListener("click", (ev) => {
+  const btn = ev.target.closest("button");
+  if (!btn) return;
+  const action = btn.dataset.action;
+  if (action === "toggle-theme") {
+    applyTheme(theme === "dark" ? "light" : "dark");
+  } else if (action === "open-profile") {
+    showProfileModal();
+  } else if (action === "open-cmdk") {
+    openCmdk();
+  } else if (action === "focus-readiness") {
+    readinessDrawerOpen = true;
+    if (currentRoute() !== "today") location.hash = "today";
+    else render();
+    setTimeout(() => {
+      $("#readiness-studio")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 40);
+  }
+});
+
+// Readiness drawer toggle persistence
+main.addEventListener(
+  "toggle",
+  (e) => {
+    if (e.target.id === "readiness-studio") {
+      readinessDrawerOpen = e.target.open;
+    }
+  },
+  true,
+);
+
+// Keyboard accessibility for SVG body zones, interactive board holds, scrubbers, and mountain wave
+main.addEventListener("keydown", (ev) => {
+  const zoneEl = ev.target.closest(".body-zone[data-zone]");
+  if (zoneEl && (ev.key === "Enter" || ev.key === " ")) {
+    ev.preventDefault();
+    cycleSorenessZone(zoneEl.dataset.zone);
+    return;
+  }
+  const holdHit = ev.target.closest(".bm-hold-hit[data-hold-key]");
+  if (holdHit && (ev.key === "Enter" || ev.key === " ")) {
+    ev.preventDefault();
+    inspectedHoldKey = holdHit.dataset.holdKey;
+    render();
+    return;
+  }
+  const waveNode = ev.target.closest("[data-wave-week]");
+  if (waveNode && (ev.key === "Enter" || ev.key === " ")) {
+    ev.preventDefault();
+    selectedWeek = Number(waveNode.dataset.waveWeek);
+    render();
+    return;
+  }
+  const padEl = ev.target.closest("#readiness-pad");
+  if (
+    padEl &&
+    (ev.key === "ArrowLeft" || ev.key === "ArrowRight" || ev.key === "ArrowUp" || ev.key === "ArrowDown")
+  ) {
+    ev.preventDefault();
+    const dx = ev.key === "ArrowRight" ? 1 : ev.key === "ArrowLeft" ? -1 : 0;
+    const dy = ev.key === "ArrowUp" ? 1 : ev.key === "ArrowDown" ? -1 : 0;
+    const nextSleep = Math.max(1, Math.min(5, checkIn.sleep + dx));
+    const nextEnergy = Math.max(1, Math.min(5, checkIn.energy + dy));
+    if (nextSleep !== checkIn.sleep || nextEnergy !== checkIn.energy) {
+      checkIn.sleep = nextSleep;
+      checkIn.energy = nextEnergy;
+      writeStorage("checkin", checkIn);
+      render();
+      $("#readiness-pad", main)?.focus({ preventScroll: true });
+    }
+    return;
+  }
+  const metroNode = ev.target.closest(".metro-node[data-station]");
+  if (metroNode && currentStations.length) {
+    let nextIdx = null;
+    if (ev.key === "ArrowRight") nextIdx = Math.min(currentStations.length - 1, activeStationIdx + 1);
+    else if (ev.key === "ArrowLeft") nextIdx = Math.max(0, activeStationIdx - 1);
+    else if (ev.key === "Home") nextIdx = 0;
+    else if (ev.key === "End") nextIdx = currentStations.length - 1;
+    if (nextIdx !== null) {
+      ev.preventDefault();
+      if (nextIdx !== activeStationIdx) {
+        activeStationIdx = nextIdx;
+        inspectedHoldKey = null;
+        render();
+      }
+      const targetNode = main.querySelector(`.metro-node[data-station="${activeStationIdx}"]`);
+      targetNode?.focus({ preventScroll: true });
+      targetNode?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
+      return;
+    }
+  }
+  const track = ev.target.closest(".scrubber-track[data-track]");
+  if (track && (ev.key === "ArrowLeft" || ev.key === "ArrowRight")) {
+    ev.preventDefault();
+    const dir = ev.key === "ArrowRight" ? 1 : -1;
+    if (track.dataset.track === "minutes") {
+      sessionMinutes = Math.max(15, Math.min(90, sessionMinutes + dir * 5));
+      persistState();
+      render();
+    } else if (track.dataset.track === "grade") {
+      const idx = Math.max(0, climbingGrades.findIndex((g) => g.id === gradeById(state.profile.climbingGrade).id));
+      const next = climbingGrades[Math.max(0, Math.min(climbingGrades.length - 1, idx + dir))];
+      if (next) {
+        state = { ...state, profile: { ...state.profile, climbingGrade: next.id, updatedAt: Date.now() } };
+        manualSwaps = {};
+        inspectedHoldKey = null;
+        persistState();
+        render();
+      }
+    }
+  }
+});
+
+main.addEventListener("click", (ev) => {
+  // Interactive Beastmaker hold clicks on #stage-board
+  const holdHit = ev.target.closest(".bm-hold-hit[data-hold-key]");
+  if (holdHit) {
+    inspectedHoldKey = holdHit.dataset.holdKey;
+    render();
+    return;
+  }
+
+  // Clickable Mountain-Profile Mesocycle Wave nodes
+  const waveNode = ev.target.closest("[data-wave-week]");
+  if (waveNode) {
+    selectedWeek = Number(waveNode.dataset.waveWeek);
+    render();
+    return;
+  }
+
+  // Body & Hand/Pulley soreness zone toggles
+  const zoneEl = ev.target.closest("[data-zone]");
+  if (zoneEl) {
+    cycleSorenessZone(zoneEl.dataset.zone);
+    return;
+  }
+
+  const btn = ev.target.closest("button");
+  if (!btn) return;
+  const d = btn.dataset;
+
+  if (d.station !== undefined) {
+    activeStationIdx = Number(d.station);
+    inspectedHoldKey = null;
+    render();
+  } else if (d.action === "clear-hold-inspect") {
+    inspectedHoldKey = null;
+    render();
+  } else if (d.quickSwap) {
+    const [origId, targetId] = d.quickSwap.split(":");
+    manualSwaps[origId] = targetId;
+    inspectedHoldKey = null;
+    render();
+    notice("Station swapped to inspected hold.");
+  } else if (d.action === "open-profile") {
+    showProfileModal();
+  } else if (d.action === "open-active-demo") {
+    showDemoModal(currentStations[activeStationIdx]);
+  } else if (d.action === "swap-active") {
+    showSwapModal(currentStations[activeStationIdx], false);
+  } else if (d.checkin) {
+    checkIn[d.checkin] = Number(d.value);
+    writeStorage("checkin", checkIn);
+    render();
+  } else if (d.action === "clear-soreness") {
+    checkIn.soreness = {};
+    writeStorage("checkin", checkIn);
+    render();
+  } else if (d.plan) {
+    sessionPlanId = d.plan;
+    activeStationIdx = -1;
+    inspectedHoldKey = null;
+    manualSwaps = {};
+    persistState();
+    render();
+  } else if (d.fingerWorkout) {
+    sessionFingerWorkout = d.fingerWorkout;
+    state.profile.fingerWorkout = d.fingerWorkout;
+    activeStationIdx = -1;
+    inspectedHoldKey = null;
+    persistState();
+    render();
+  } else if (d.variant) {
+    sessionVariant = d.variant;
+    activeStationIdx = -1;
+    persistState();
+    render();
+  } else if (d.effort) {
+    sessionEffort = d.effort;
+    persistState();
+    render();
+  } else if (d.hsStage) {
+    state.profile.handstandStage = d.hsStage;
+    persistState();
+    render();
+  } else if (d.delta) {
+    sessionMinutes = Math.max(15, Math.min(90, sessionMinutes + Number(d.delta)));
+    persistState();
+    render();
+  } else if (d.gradeDelta) {
+    const idx = Math.max(0, climbingGrades.findIndex((g) => g.id === gradeById(state.profile.climbingGrade).id));
+    const next = climbingGrades[Math.max(0, Math.min(climbingGrades.length - 1, idx + Number(d.gradeDelta)))];
+    if (next) {
+      state = { ...state, profile: { ...state.profile, climbingGrade: next.id, updatedAt: Date.now() } };
+      manualSwaps = {};
+      inspectedHoldKey = null;
+      persistState();
+      render();
+    }
+  } else if (d.gear) {
+    const cur = state.profile.equipment;
+    let nextGear = cur;
+    if (d.gear === "none") {
+      if (!cur.length) {
+        includeBodyweight = true;
+        notice("Bodyweight stays active when no other equipment is selected.");
+      } else {
+        includeBodyweight = !includeBodyweight;
+      }
+    } else if (cur.includes(d.gear)) {
+      nextGear = cur.filter((x) => x !== d.gear);
+      if (!nextGear.length) includeBodyweight = true;
+      if (d.gear === "bm1000" && activeBoardView === "1000") {
+        activeBoardView = nextGear.includes("bm2000") ? "2000" : null;
+      } else if (d.gear === "bm2000" && activeBoardView === "2000") {
+        activeBoardView = nextGear.includes("bm1000") ? "1000" : null;
+      }
+    } else {
+      if (d.gear === "bm1000" || d.gear === "bm2000") {
+        activeBoardView = d.gear === "bm2000" ? "2000" : "1000";
+        const otherBoards = cur.filter((x) => x === "bm1000" || x === "bm2000");
+        const nonBoards = cur.filter((x) => x !== "bm1000" && x !== "bm2000");
+        nextGear = [d.gear, ...otherBoards, ...nonBoards];
+      } else {
+        nextGear = [...cur, d.gear];
+      }
+    }
+    state = {
+      ...state,
+      profile: { ...state.profile, equipment: nextGear, updatedAt: Date.now() },
+    };
+    inspectedHoldKey = null;
+    persistState();
+    render();
+  } else if (d.boardView === "1000" || d.boardView === "2000") {
+    const targetId = d.boardView === "2000" ? "bm2000" : "bm1000";
+    const cur = state.profile.equipment;
+    const otherBoards = cur.filter((x) => (x === "bm1000" || x === "bm2000") && x !== targetId);
+    const nonBoards = cur.filter((x) => x !== "bm1000" && x !== "bm2000");
+    activeBoardView = d.boardView;
+    state = {
+      ...state,
+      profile: {
+        ...state.profile,
+        equipment: [targetId, ...otherBoards, ...nonBoards],
+        updatedAt: Date.now(),
+      },
+    };
+    inspectedHoldKey = null;
+    persistState();
+    render();
+  } else if (d.demo !== undefined) {
+    showDemoModal(shownExercises[Number(d.demo)]);
+  } else if (d.action === "start") {
+    startLiveSession();
+  } else if (d.action === "set-active-week") {
+    const wkNum = Number(d.week);
+    if (Number.isFinite(wkNum)) {
+      const clampedWk = Math.max(1, Math.min(state.mesocycle.weeks.length, Math.round(wkNum)));
+      state = {
+        ...state,
+        mesocycle: { ...state.mesocycle, currentWeek: clampedWk },
+      };
+      selectedWeek = clampedWk;
+      persistState();
+      render();
+      notice(`Active mesocycle moved to Week ${clampedWk}.`);
+    }
+  } else if (d.action === "regen-wave") {
+    state = {
+      ...state,
+      mesocycle: generateMesocycle(state.profile, state.sessions, Date.now()),
+    };
+    selectedWeek = 1;
+    persistState();
+    render();
+    notice("Generated a fresh 5-week mesocycle wave.");
+  } else if (d.loadDay) {
+    const [wNum, dayIdx] = d.loadDay.split(":").map(Number);
+    const wk = state.mesocycle.weeks.find((w) => w.week === wNum);
+    const day = wk?.days?.find((x, idx) => (Number.isInteger(Number(x?.dayIndex)) ? Number(x.dayIndex) : idx) === dayIdx) ?? wk?.days?.[dayIdx];
+    if (day && !day.isRest) {
+      if (plans.some((p) => p.id === day.planId)) sessionPlanId = day.planId;
+      sessionVariant = sessionVariants.some((v) => v.id === day.variantId) ? day.variantId : "classic";
+      if (day.fingerWorkoutId) sessionFingerWorkout = day.fingerWorkoutId;
+      const rawMins = day.minutes != null && day.minutes !== "" ? Number(day.minutes) : NaN;
+      if (Number.isFinite(rawMins) && rawMins > 0) {
+        sessionMinutes = Math.max(15, Math.min(90, Math.round(rawMins)));
+      }
+      activeStationIdx = -1;
+      inspectedHoldKey = null;
+      manualSwaps = {};
+      persistState();
+      location.hash = "today";
+      render();
+      notice(`Loaded ${day.title} into Cockpit.`);
+    }
+  } else if (d.action === "export-backup") {
+    const json = exportBackup(state);
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `fieldwork-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    notice("Backup downloaded.");
+  }
+});
+
+main.addEventListener("input", (e) => {
+  if (e.target.id === "search") {
+    query = e.target.value;
+    const grid = $(".library-grid");
+    if (grid) grid.innerHTML = libraryCards();
+  }
+});
+
+main.addEventListener("change", async (e) => {
+  const id = e.target.id;
+  if (id === "library-plan" || id === "library-block") {
+    if (id === "library-plan") libraryPlan = e.target.value;
+    else libraryBlock = e.target.value;
+    const grid = $(".library-grid");
+    if (grid) grid.innerHTML = libraryCards();
+  } else if (id === "import-backup-input") {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const res = importBackup(text);
+      if (!res.ok) {
+        notice(res.error || "Invalid backup file.");
+        return;
+      }
+      const prevState = state;
+      const prevPlanId = sessionPlanId;
+      const prevMinutes = sessionMinutes;
+      const prevWeek = selectedWeek;
+      const prevStationIdx = activeStationIdx;
+      state = res.state;
+      sessionPlanId = state.profile.primaryPlan;
+      sessionMinutes = state.profile.sessionMinutes;
+      selectedWeek = state.mesocycle.currentWeek;
+      activeStationIdx = -1;
+      try {
+        render();
+        persistState();
+      } catch (renderErr) {
+        state = prevState;
+        sessionPlanId = prevPlanId;
+        sessionMinutes = prevMinutes;
+        selectedWeek = prevWeek;
+        activeStationIdx = prevStationIdx;
+        throw renderErr;
+      }
+      notice(`Restored ${state.sessions.length} sessions from backup.`);
+    } catch {
+      notice("Could not read backup file.");
+    }
+  }
+});
+
+main.addEventListener("submit", (ev) => {
+  if (ev.target.id === "program-profile-form") {
+    ev.preventDefault();
+    saveProfileFromForm(ev.target);
+    render();
+  }
+});
+
+window.addEventListener("beforeunload", (e) => {
+  if (activePlayer && activePlayer.mode !== "summary") {
+    e.preventDefault();
+    e.returnValue = "";
+  }
+});
+
+window.addEventListener("hashchange", () => {
+  if (activePlayer && activePlayer.mode !== "summary") {
+    requestPlayerClose();
+    return;
+  }
+  if (viewerDialog.open) viewerDialog.close();
+  if (cmdkDialog?.open) cmdkDialog.close();
+  navigateRender();
+  scrollTo(0, 0);
+});
+
+render();
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("./sw.js").catch(() => {});
+}
+
+export { buildIntervalQueue, getIntervalHudState };

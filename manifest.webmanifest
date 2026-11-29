@@ -1,0 +1,25 @@
+{
+  "id": "./",
+  "name": "Fieldwork — Adaptive Training Studio",
+  "short_name": "Fieldwork",
+  "description": "Adaptive offline-first strength training studio with readiness-driven programming, live set tracking, 3D demos, and Beastmaker fingerboard coaching.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#070a09",
+  "theme_color": "#070a09",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    { "name": "Today Cockpit", "short_name": "Today", "url": "./#today" },
+    { "name": "Exercise Library", "short_name": "Library", "url": "./#library" },
+    { "name": "Progress Studio", "short_name": "Progress", "url": "./#progress" }
+  ]
+}
