@@ -2842,3 +2842,116 @@ export function computeAnalytics(stateInput, now = Date.now()) {
     sweatSummary,
   };
 }
+
+export function computeDashboardStats(stateInput, { timeframe = '30d', now = Date.now() } = {}) {
+  const tf = timeframe === '7d' || timeframe === '30d' || timeframe === 'all' ? timeframe : '30d';
+  const state = migrateState({ adaptiveState: stateInput });
+  const fullAnalytics = computeAnalytics(state, now);
+  const sessions = state.sessions || [];
+
+  const rangeMs = tf === '7d' ? 7 * DAY_MS : tf === '30d' ? 30 * DAY_MS : null;
+  const cutoff = rangeMs ? now - rangeMs : 0;
+  const prevCutoff = rangeMs ? now - 2 * rangeMs : null;
+
+  const inRange = rangeMs
+    ? sessions.filter(s => (s.date || 0) >= cutoff && (s.date || 0) <= now)
+    : sessions;
+  const inPrevRange = rangeMs
+    ? sessions.filter(s => (s.date || 0) >= prevCutoff && (s.date || 0) < cutoff)
+    : [];
+
+  const workoutsCount = inRange.length;
+  const prevWorkoutsCount = inPrevRange.length;
+  const workoutsDelta = rangeMs ? workoutsCount - prevWorkoutsCount : null;
+
+  const minutesTotal = Math.round(inRange.reduce((sum, s) => sum + (s.seconds || 0), 0) / 60);
+  const prevMinutesTotal = Math.round(inPrevRange.reduce((sum, s) => sum + (s.seconds || 0), 0) / 60);
+  const minutesDelta = rangeMs ? minutesTotal - prevMinutesTotal : null;
+
+  // Strength delta across timeframe
+  const trendInRange = rangeMs
+    ? fullAnalytics.strengthTrend.filter(pt => (pt.date || 0) >= cutoff)
+    : fullAnalytics.strengthTrend;
+  let strengthDeltaPct = null;
+  let strengthStatus = 'Building baseline';
+  if (trendInRange.length >= 2) {
+    const first = trendInRange[0].index;
+    const last = trendInRange[trendInRange.length - 1].index;
+    if (first > 0) {
+      strengthDeltaPct = Math.round(((last - first) / first) * 100);
+      strengthStatus = strengthDeltaPct > 2 ? 'Improving' : strengthDeltaPct < -2 ? 'Easing / Deload' : 'Steady';
+    }
+  } else if (workoutsCount > 0) {
+    strengthStatus = 'Baseline logged';
+  }
+
+  // Discipline mix in selected timeframe
+  const planCounts = Object.create(null);
+  for (const s of inRange) {
+    const p = typeof s.plan === 'string' && s.plan !== '__proto__' ? s.plan : 'cali';
+    if (!planCounts[p]) planCounts[p] = { plan: p, sessions: 0, minutes: 0 };
+    planCounts[p].sessions += 1;
+    planCounts[p].minutes += Math.round((s.seconds || 0) / 60);
+  }
+  const disciplineMix = Object.values(planCounts)
+    .map(d => ({
+      ...d,
+      pct: workoutsCount > 0 ? Math.round((d.sessions / workoutsCount) * 100) : 0,
+    }))
+    .sort((a, b) => b.sessions - a.sessions);
+
+  // Simplified daily activity for last 14 days
+  const dailyActivity = [];
+  const todayMidnight = new Date(now);
+  todayMidnight.setHours(0, 0, 0, 0);
+  const dayStartMs = todayMidnight.getTime();
+  for (let d = 13; d >= 0; d--) {
+    const start = dayStartMs - d * DAY_MS;
+    const end = start + DAY_MS;
+    const daySessions = sessions.filter(s => s.date >= start && s.date < end);
+    const dt = new Date(start);
+    dailyActivity.push({
+      label: dt.toLocaleDateString(undefined, { weekday: 'short' }).slice(0, 1),
+      dateLabel: `${dt.getMonth() + 1}/${dt.getDate()}`,
+      sessions: daySessions.length,
+      minutes: Math.round(daySessions.reduce((sum, s) => sum + (s.seconds || 0), 0) / 60),
+    });
+  }
+
+  // Plain-language summary
+  const s = fullAnalytics.summary;
+  const rec = fullAnalytics.recoveryStatus;
+  let headline = 'Ready to start your first workout';
+  if (workoutsCount > 0) {
+    headline = rec.overall === 'fatigued'
+      ? 'Great consistency — prioritize recovery next'
+      : s.adherencePct >= 100
+        ? 'On track — weekly goal achieved'
+        : `${workoutsCount} workout${workoutsCount === 1 ? '' : 's'} logged`;
+  }
+
+  return {
+    timeframe: tf,
+    kpis: {
+      workoutsCount,
+      workoutsDelta,
+      minutesTotal,
+      minutesDelta,
+      sessionsThisWeek: s.sessionsThisWeek,
+      weeklyGoal: s.weeklyGoal,
+      adherencePct: s.adherencePct,
+      currentStreakWeeks: s.currentStreakWeeks,
+      strengthDeltaPct,
+      strengthStatus,
+      avgSessionRpe: s.avgSessionRpe,
+      overallRecovery: rec.overall,
+    },
+    disciplineMix,
+    dailyActivity,
+    recentSessions: inRange.slice(-15).reverse(),
+    plainLanguageSummary: {
+      headline,
+    },
+    fullAnalytics,
+  };
+}

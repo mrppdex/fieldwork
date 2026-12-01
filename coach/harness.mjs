@@ -1,0 +1,573 @@
+/**
+ * AI Coach Harness Orchestrator.
+ * - Routes active coaching skills based on user intent & surface
+ * - Runs a bounded multi-step DeepSeek tool-calling loop when API key is configured
+ * - Falls back cleanly to a deterministic local coach using the exact same tools & validator
+ *   when no key is set, offline, or when a network error occurs
+ * - Generates plain-English Progress Digests & Post-Session Debriefs
+ */
+
+import { callDeepSeekChat, normalizeCoachSettings, resolveActiveModel } from "./deepseek.mjs";
+import { routeSkills, composeSkillSystemPrompt } from "./skills.mjs";
+import { COACH_TOOL_DEFINITIONS, executeCoachTool, rebuildWorkingSession } from "./tools.mjs";
+import { BODY_ZONES, computeAnalytics } from "../adaptive.mjs";
+
+const ZONE_KEYWORDS = {
+  fingers: ["finger", "fingers", "pulley", "crimp", "knuckle"],
+  wrists: ["wrist", "wrists"],
+  elbows: ["elbow", "elbows", "forearm", "tendonitis"],
+  shoulders: ["shoulder", "shoulders", "rotator"],
+  upper_back: ["upper back", "scapula", "neck", "trap"],
+  lower_back: ["lower back", "lumbar"],
+  hips: ["hip", "hips", "groin"],
+  knees: ["knee", "knees"],
+  ankles_calves: ["ankle", "ankles", "calf", "calves", "achilles"],
+};
+
+function parseLocalIntent(userMessage = "", surface = "home", ctx) {
+  const msg = String(userMessage || "").toLowerCase();
+  const calls = [];
+
+  // 1. Detect soreness / fatigue mentions
+  const sorenessPatch = {};
+  for (const [zone, words] of Object.entries(ZONE_KEYWORDS)) {
+    if (words.some((w) => msg.includes(w))) {
+      sorenessPatch[zone] = /\b(pain|hurt|sharp|bad|injured)\b/.test(msg) ? 3 : 2;
+    }
+  }
+  const tired = /\b(tired|exhausted|poor sleep|low energy|fatigued|drained|sore)\b/.test(msg);
+  if (Object.keys(sorenessPatch).length > 0 || tired) {
+    calls.push({
+      name: "assess_readiness",
+      args: {
+        ...(tired ? { sleep: 2, energy: 2 } : {}),
+        ...(Object.keys(sorenessPatch).length > 0 ? { soreness: sorenessPatch } : {}),
+      },
+    });
+  }
+
+  // 2. Player in-session intents
+  if (surface === "player") {
+    const idx = ctx.activeStationIndex ?? 0;
+    if (/\b(pain|hurt|swap|replace|ache|uncomfortable|joint)\b/.test(msg)) {
+      calls.push({
+        name: "swap_station_exercise",
+        args: {
+          stationIndex: idx,
+          reason: "Joint-friendly swap requested during Action Mode",
+        },
+      });
+    } else if (/\b(hard|easier|lighter|scale down|drop|reduce)\b/.test(msg)) {
+      calls.push({
+        name: "adjust_station_dose",
+        args: {
+          stationIndex: idx,
+          sets: Math.max(1, (ctx.session?.blocks?.[1]?.exercises?.[0]?.targetSets || 3) - 1),
+          targetRpe: 6.5,
+          reason: "Scaled down for smoother completion",
+        },
+      });
+    } else if (/\b(easy|harder|heavier|push|increase)\b/.test(msg)) {
+      calls.push({
+        name: "adjust_station_dose",
+        args: {
+          stationIndex: idx,
+          targetRpe: 8.5,
+          reason: "Increased intensity as requested",
+        },
+      });
+    }
+    return calls;
+  }
+
+  // 3. Progress / Summary intents
+  if (surface === "progress" || /\b(progress|stats|trend|pr|streak|how am i doing|summary)\b/.test(msg)) {
+    calls.push({ name: "get_progress_insights", args: { timeframe: "30d" } });
+    if (calls.length === 1) return calls;
+  }
+
+  // 4. Home session tailoring intents
+  const sessionPatch = {};
+  const minMatch = msg.match(/\b(\d{2})\s*(?:min|mins|minutes|m)\b/);
+  if (minMatch) {
+    sessionPatch.minutes = Math.max(15, Math.min(90, Number(minMatch[1])));
+  } else if (/\b(short|quick|fast|express)\b/.test(msg)) {
+    sessionPatch.minutes = 20;
+  } else if (/\b(long|full)\b/.test(msg)) {
+    sessionPatch.minutes = 45;
+  }
+
+  if (/\b(climb|climbing|boulder)\b/.test(msg)) sessionPatch.planId = "climb";
+  else if (/\b(finger|beastmaker|hangboard|crimp)\b/.test(msg)) sessionPatch.planId = "fingers";
+  else if (/\b(run|running|legs|cardio)\b/.test(msg)) sessionPatch.planId = "run";
+  else if (/\b(handstand|inversion|balance)\b/.test(msg)) sessionPatch.planId = "hands";
+  else if (/\b(calisthenics|strength|upper|push|pull|core|bodyweight)\b/.test(msg)) sessionPatch.planId = "cali";
+
+  if (/\b(bodyweight|no gear|no equipment|travel|hotel)\b/.test(msg)) {
+    sessionPatch.gearMode = "bodyweight";
+    sessionPatch.equipmentIds = [];
+  } else if (/\b(kettlebell|kettlebells|kb)\b/.test(msg)) {
+    sessionPatch.gearMode = "equipment";
+    sessionPatch.equipmentIds = [...new Set([...(ctx.equipmentIds || []), "kettlebells"])];
+  } else if (/\b(dumbbell|dumbbells|db)\b/.test(msg)) {
+    sessionPatch.gearMode = "equipment";
+    sessionPatch.equipmentIds = [...new Set([...(ctx.equipmentIds || []), "dumbbells"])];
+  } else if (/\b(pull-?up bar|bar)\b/.test(msg)) {
+    sessionPatch.gearMode = "equipment";
+    sessionPatch.equipmentIds = [...new Set([...(ctx.equipmentIds || []), "bar"])];
+  }
+
+  if (/\b(easy|gentle|light|recovery|chill)\b/.test(msg)) {
+    sessionPatch.effortId = "easy";
+    sessionPatch.variantId = "classic";
+  } else if (/\b(hard|intense|push|heavy|beast)\b/.test(msg)) {
+    sessionPatch.effortId = "hard";
+  } else if (/\b(sweat|conditioning|circuit|hiit)\b/.test(msg)) {
+    sessionPatch.variantId = "conditioning";
+  }
+
+  if (Object.keys(sessionPatch).length > 0) {
+    sessionPatch.reason = "Tailored to your request";
+    calls.push({ name: "build_tailored_session", args: sessionPatch });
+  } else if (calls.length === 0) {
+    calls.push({ name: "get_athlete_context", args: {} });
+  }
+
+  return calls;
+}
+
+export function runLocalCoachFallback({
+  userMessage = "",
+  surface = "home",
+  activeSkills = [],
+  ctx,
+  fallbackReason = null,
+} = {}) {
+  const planned = parseLocalIntent(userMessage, surface, ctx);
+  const toolCalls = [];
+
+  for (const call of planned) {
+    const result = executeCoachTool(call.name, call.args, ctx);
+    toolCalls.push({ name: call.name, args: call.args, result });
+  }
+
+  if (!ctx.session) rebuildWorkingSession(ctx);
+
+  // Compose friendly plain-English reply
+  let reply = "";
+  if (surface === "player") {
+    const swapCall = toolCalls.find((t) => t.name === "swap_station_exercise" && t.result?.ok);
+    const doseCall = toolCalls.find((t) => t.name === "adjust_station_dose" && t.result?.ok);
+    if (swapCall) {
+      reply = `Swapped to ${swapCall.result.newName} so you can keep moving safely without irritating that joint.`;
+    } else if (doseCall) {
+      reply = `Adjusted ${doseCall.result.name || "this station"} (target RPE ${doseCall.result.targetRpe ?? "steady"}). Focus on clean reps.`;
+    } else {
+      reply = "Keep your shoulders packed, breathe steadily through each rep, and stop 1–2 reps before form breaks.";
+    }
+  } else if (ctx.changes.length > 0) {
+    const summaryBits = ctx.changes.map((c) => `${c.title} (${c.detail})`).slice(0, 3);
+    reply = `Updated your plan: ${summaryBits.join(" · ")}.`;
+    if (ctx.guardrailsApplied.length > 0) {
+      reply += ` Safety check: ${ctx.guardrailsApplied[0]}`;
+    }
+  } else {
+    const prog = toolCalls.find((t) => t.name === "get_progress_insights");
+    if (prog?.result?.summary) {
+      const s = prog.result.summary;
+      reply = `You've logged ${s.totalSessions} total workouts (${s.sessionsThisWeek}/${s.weeklyGoal} this week) with a ${s.currentStreakWeeks}-week streak. Recovery looks ${prog.result.recoveryStatus?.overall || "good"}.`;
+    } else {
+      reply = `Your ${ctx.sessionConfig.minutes}-minute ${ctx.session?.planName || "training"} session is ready. Tell me how you feel, how much time you have, or what gear you want to use.`;
+    }
+  }
+
+  return {
+    reply,
+    mode: "local",
+    model: "local-coach",
+    fallbackReason,
+    skillsUsed: activeSkills.map((s) => ({ id: s.id, name: s.shortName })),
+    trace: {
+      mode: "local",
+      model: "local-coach",
+      skills: activeSkills.map((s) => s.id),
+      toolCalls,
+      guardrailsApplied: ctx.guardrailsApplied,
+    },
+  };
+}
+
+export async function runCoachTurn({
+  userMessage = "",
+  surface = "home",
+  history = [],
+  settings: rawSettings = {},
+  runtimeCtx,
+  fetchImpl = globalThis.fetch,
+  signal,
+} = {}) {
+  const settings = normalizeCoachSettings(rawSettings);
+  const now = runtimeCtx.now || Date.now();
+  const ctx = {
+    state: runtimeCtx.state,
+    checkIn: {
+      ...(runtimeCtx.checkIn || { sleep: 3, energy: 3, motivation: 3, soreness: {} }),
+      soreness: { ...(runtimeCtx.checkIn?.soreness || {}) },
+    },
+    sessionConfig: { ...(runtimeCtx.sessionConfig || {}) },
+    gearMode: runtimeCtx.gearMode || "bodyweight",
+    equipmentIds: [...(runtimeCtx.equipmentIds || [])],
+    stationOverrides: { ...(runtimeCtx.stationOverrides || {}) },
+    activeStationIndex: runtimeCtx.activeStationIndex ?? null,
+    session: runtimeCtx.currentSession || null,
+    now,
+    changes: [],
+    guardrailsApplied: [],
+    sessionConfigChanged: false,
+    checkinChanged: false,
+    profileChanged: false,
+  };
+
+  const activeSkills = routeSkills({
+    userMessage,
+    surface,
+    context: {
+      totalSessions: ctx.state?.sessions?.length || 0,
+      readinessScore: runtimeCtx.readinessScore ?? 80,
+      planId: ctx.sessionConfig.planId,
+      equipment: ctx.gearMode === "bodyweight" ? [] : ctx.equipmentIds,
+    },
+  });
+
+  if (!settings.apiKey) {
+    const local = runLocalCoachFallback({ userMessage, surface, activeSkills, ctx });
+    return {
+      ...local,
+      session: ctx.session,
+      sessionConfig: ctx.sessionConfig,
+      gearMode: ctx.gearMode,
+      equipmentIds: ctx.equipmentIds,
+      stationOverrides: ctx.stationOverrides,
+      checkIn: ctx.checkIn,
+      profile: ctx.state.profile,
+      changes: ctx.changes,
+      sessionConfigChanged: ctx.sessionConfigChanged,
+      checkinChanged: ctx.checkinChanged,
+      profileChanged: ctx.profileChanged,
+    };
+  }
+
+  const snapshot = {
+    goal: ctx.state?.profile?.goal,
+    experience: ctx.state?.profile?.experience,
+    planId: ctx.sessionConfig.planId,
+    minutes: ctx.sessionConfig.minutes,
+    gearMode: ctx.gearMode,
+    equipmentIds: ctx.equipmentIds,
+    totalSessions: ctx.state?.sessions?.length || 0,
+    surface,
+    activeStationIndex: ctx.activeStationIndex,
+  };
+
+  const messages = [
+    { role: "system", content: composeSkillSystemPrompt(activeSkills, snapshot) },
+    ...(Array.isArray(history) ? history.slice(-6) : [])
+      .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+      .map((m) => ({ role: m.role, content: m.content })),
+    { role: "user", content: userMessage },
+  ];
+
+  const toolCallsTrace = [];
+  const activeModel = resolveActiveModel(settings);
+
+  try {
+    let finalText = "";
+    for (let round = 0; round < 5; round++) {
+      const res = await callDeepSeekChat({
+        settings,
+        messages,
+        tools: COACH_TOOL_DEFINITIONS,
+        temperature: 0.35,
+        maxTokens: 700,
+        signal,
+        fetchImpl,
+      });
+
+      const msg = res.message;
+      const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+
+      if (calls.length === 0) {
+        finalText = String(msg.content || "").trim();
+        break;
+      }
+
+      messages.push({
+        role: "assistant",
+        content: msg.content || "",
+        tool_calls: calls,
+      });
+
+      for (const tc of calls) {
+        const fnName = tc?.function?.name;
+        let parsedArgs = {};
+        try {
+          parsedArgs = tc?.function?.arguments ? JSON.parse(tc.function.arguments) : {};
+        } catch {
+          parsedArgs = {};
+        }
+        const toolResult = executeCoachTool(fnName, parsedArgs, ctx);
+        toolCallsTrace.push({ name: fnName, args: parsedArgs, result: toolResult });
+        messages.push({
+          role: "tool",
+          tool_call_id: tc.id || `call_${round}_${fnName}`,
+          content: JSON.stringify(toolResult),
+        });
+      }
+    }
+
+    if (!ctx.session) rebuildWorkingSession(ctx);
+
+    if (!finalText) {
+      finalText =
+        ctx.changes.length > 0
+          ? `Done — ${ctx.changes.map((c) => c.title).join(", ")}.`
+          : "Your session is updated and ready when you are.";
+    }
+
+    return {
+      reply: finalText,
+      mode: "deepseek",
+      model: activeModel,
+      skillsUsed: activeSkills.map((s) => ({ id: s.id, name: s.shortName })),
+      session: ctx.session,
+      sessionConfig: ctx.sessionConfig,
+      gearMode: ctx.gearMode,
+      equipmentIds: ctx.equipmentIds,
+      stationOverrides: ctx.stationOverrides,
+      checkIn: ctx.checkIn,
+      profile: ctx.state.profile,
+      changes: ctx.changes,
+      sessionConfigChanged: ctx.sessionConfigChanged,
+      checkinChanged: ctx.checkinChanged,
+      profileChanged: ctx.profileChanged,
+      trace: {
+        mode: "deepseek",
+        model: activeModel,
+        skills: activeSkills.map((s) => s.id),
+        toolCalls: toolCallsTrace,
+        guardrailsApplied: ctx.guardrailsApplied,
+      },
+    };
+  } catch (err) {
+    if (err?.name === "AbortError") throw err;
+    // Graceful fallback to local coach so training is never blocked
+    const local = runLocalCoachFallback({
+      userMessage,
+      surface,
+      activeSkills,
+      ctx,
+      fallbackReason: err?.message || "DeepSeek unavailable",
+    });
+    return {
+      ...local,
+      session: ctx.session,
+      sessionConfig: ctx.sessionConfig,
+      gearMode: ctx.gearMode,
+      equipmentIds: ctx.equipmentIds,
+      stationOverrides: ctx.stationOverrides,
+      checkIn: ctx.checkIn,
+      profile: ctx.state.profile,
+      changes: ctx.changes,
+      sessionConfigChanged: ctx.sessionConfigChanged,
+      checkinChanged: ctx.checkinChanged,
+      profileChanged: ctx.profileChanged,
+    };
+  }
+}
+
+export function buildLocalProgressDigest(stateInput, timeframe = "30d", now = Date.now()) {
+  const analytics = computeAnalytics(stateInput, now);
+  const s = analytics.summary;
+  const rec = analytics.recoveryStatus;
+
+  if (s.totalSessions === 0) {
+    return {
+      headline: "Ready for your first session",
+      wins: ["Everything is set up — start with a 15–25 min bodyweight session to establish your baseline."],
+      nextFocus: "Hit Start Workout on the Coach tab to log your first session and unlock trends.",
+      mode: "local",
+      model: "local-coach",
+      skillsUsed: [{ id: "progress_analyst", name: "Progress Analyst" }],
+    };
+  }
+
+  const wins = [];
+  if (s.sessionsThisWeek >= s.weeklyGoal) {
+    wins.push(`You hit your weekly goal (${s.sessionsThisWeek}/${s.weeklyGoal} workouts).`);
+  } else if (s.sessionsThisWeek > 0) {
+    wins.push(`${s.sessionsThisWeek} of ${s.weeklyGoal} weekly workouts completed so far.`);
+  }
+  if (s.currentStreakWeeks >= 2) {
+    wins.push(`${s.currentStreakWeeks}-week active training streak.`);
+  }
+  if (analytics.prWall.length > 0) {
+    const latest = analytics.prWall[0];
+    wins.push(`Latest PR: ${latest.exerciseName} (${latest.label}).`);
+  }
+  if (wins.length === 0) {
+    wins.push(`${s.totalSessions} workouts and ${s.totalMinutes} total minutes logged.`);
+  }
+
+  let nextFocus = "Keep consistency steady with 2–3 balanced sessions this week.";
+  if (rec.overall === "fatigued") {
+    nextFocus = "Fatigue is elevated — prioritize a lighter recovery or mobility session next.";
+  } else if (rec.fingerSessionsLast7d >= rec.fingerCap) {
+    nextFocus = "Finger tendon cap reached (2/2 this week) — focus on pulling, core, or legs next.";
+  } else if (s.sessionsThisWeek < s.weeklyGoal) {
+    const rem = s.weeklyGoal - s.sessionsThisWeek;
+    nextFocus = `${rem} more workout${rem > 1 ? "s" : ""} this week will keep your streak rolling.`;
+  }
+
+  return {
+    headline:
+      rec.overall === "fatigued"
+        ? "Focus on recovery before pushing intensity"
+        : s.adherencePct >= 100
+          ? "Strong week — you're ahead of your target"
+          : "Steady momentum building",
+    wins,
+    nextFocus,
+    mode: "local",
+    model: "local-coach",
+    skillsUsed: [{ id: "progress_analyst", name: "Progress Analyst" }],
+  };
+}
+
+export async function generateCoachProgressDigest({
+  state,
+  timeframe = "30d",
+  settings: rawSettings = {},
+  fetchImpl = globalThis.fetch,
+  now = Date.now(),
+} = {}) {
+  const local = buildLocalProgressDigest(state, timeframe, now);
+  const settings = normalizeCoachSettings(rawSettings);
+  if (!settings.apiKey) return local;
+
+  const analytics = computeAnalytics(state, now);
+  const prompt = [
+    "Summarize this athlete's training progress in plain, encouraging English.",
+    "Return valid JSON only with keys: headline (string, <= 10 words), wins (array of 1-3 short strings), nextFocus (string, 1 concise sentence).",
+    `Timeframe: ${timeframe}.`,
+    JSON.stringify({
+      summary: analytics.summary,
+      recoveryStatus: analytics.recoveryStatus,
+      recentPRs: analytics.prWall.slice(0, 4),
+      patternBalance: analytics.patternBalance.slice(0, 4),
+    }),
+  ].join("\n");
+
+  try {
+    const res = await callDeepSeekChat({
+      settings,
+      messages: [
+        { role: "system", content: "You are Fieldwork AI Coach (Progress Analyst skill). Output concise JSON only." },
+        { role: "user", content: prompt },
+      ],
+      tools: [],
+      temperature: 0.3,
+      maxTokens: 300,
+      fetchImpl,
+    });
+    const raw = String(res.message?.content || "").trim();
+    const jsonMatch = raw.match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      const parsed = JSON.parse(jsonMatch[0]);
+      return {
+        headline: String(parsed.headline || local.headline),
+        wins: Array.isArray(parsed.wins) && parsed.wins.length ? parsed.wins.map(String) : local.wins,
+        nextFocus: String(parsed.nextFocus || local.nextFocus),
+        mode: "deepseek",
+        model: res.model || resolveActiveModel(settings),
+        skillsUsed: [{ id: "progress_analyst", name: "Progress Analyst" }],
+      };
+    }
+  } catch {
+    // Fall back silently to local digest
+  }
+  return local;
+}
+
+export function buildLocalPostSessionDebrief(result = {}) {
+  const { session = {}, newPRs = [], autoDeloadTriggered = false, nextSessionChanges = [] } = result;
+  const mins = Math.max(1, Math.round((session.seconds || 0) / 60));
+  const rpe = session.sessionRpe;
+
+  let headline = `Solid ${mins}-minute session logged.`;
+  if (newPRs.length > 0) {
+    headline = `New personal record! ${newPRs[0].exerciseName}: ${newPRs[0].label}.`;
+  } else if (autoDeloadTriggered) {
+    headline = "Smart effort — automatic recovery deload queued next.";
+  }
+
+  let advice = "Hydrate and log how you feel before your next workout.";
+  if (autoDeloadTriggered) {
+    advice = "Two high-fatigue sessions in a row triggered a ~35% volume trim next time so you bounce back stronger.";
+  } else if (rpe >= 9) {
+    advice = "That was a hard push (RPE 9+). Give those muscles 48 hours before another heavy session.";
+  } else if (nextSessionChanges.length > 0) {
+    advice = `Next time: ${nextSessionChanges[0].exerciseName} will adjust (${nextSessionChanges[0].summary}).`;
+  }
+
+  return { headline, advice, mode: "local" };
+}
+
+export async function generatePostSessionDebrief({
+  result = {},
+  settings: rawSettings = {},
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const local = buildLocalPostSessionDebrief(result);
+  const settings = normalizeCoachSettings(rawSettings);
+  if (!settings.apiKey) return local;
+
+  try {
+    const res = await callDeepSeekChat({
+      settings,
+      messages: [
+        {
+          role: "system",
+          content:
+            "You are Fieldwork AI Coach. Give a 2-sentence plain-English post-workout takeaway and recovery tip. No markdown headings.",
+        },
+        {
+          role: "user",
+          content: JSON.stringify({
+            plan: result.session?.plan,
+            minutes: Math.round((result.session?.seconds || 0) / 60),
+            rpe: result.session?.sessionRpe,
+            newPRs: (result.newPRs || []).map((p) => `${p.exerciseName}: ${p.label}`),
+            autoDeloadTriggered: Boolean(result.autoDeloadTriggered),
+            sorenessTags: result.session?.sorenessTags || [],
+          }),
+        },
+      ],
+      tools: [],
+      temperature: 0.4,
+      maxTokens: 160,
+      fetchImpl,
+    });
+    const text = String(res.message?.content || "").trim();
+    if (text) {
+      return {
+        headline: local.headline,
+        advice: text,
+        mode: "deepseek",
+        model: res.model || resolveActiveModel(settings),
+      };
+    }
+  } catch {
+    // Keep local debrief on error
+  }
+  return local;
+}

@@ -1,15 +1,15 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="dark light" />
-    <meta name="theme-color" content="#070a09" />
+    <meta name="theme-color" content="#f6f6f2" />
     <meta
       name="description"
-      content="Fieldwork — Kinetic Precision Lab for adaptive strength training, live 3D movement telemetry, and interactive Beastmaker 1000/2000 fingerboard coaching."
+      content="Fieldwork — AI Coach for adaptive strength training, live 3D movement guidance, and progress tracking."
     />
-    <title>Fieldwork — Kinetic Precision Lab</title>
+    <title>Fieldwork — AI Strength Coach</title>
     <link rel="manifest" href="manifest.webmanifest" />
     <link rel="icon" href="icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="styles.css" />
@@ -21,9 +21,8 @@
       <div class="header-surface">
         <div class="bar">
         <a class="brand" href="#today" aria-label="Fieldwork home">
-          <img src="icon.svg" width="32" height="32" alt="" />
+          <img src="icon.svg" width="30" height="30" alt="" />
           <span class="brand-word">Fieldwork<span class="brand-dot">.</span></span>
-          <span class="brand-tag">LAB</span>
         </a>
 
         <div class="header-telemetry">
@@ -38,27 +37,16 @@
             <kbd>⌘K</kbd>
           </button>
 
-          <a
-            href="#program"
-            class="telemetry-pill phase-pill"
-            id="header-phase"
-            data-phase="accumulation"
-            title="Current mesocycle phase"
-          >
-            <span class="pill-dot" aria-hidden="true"></span>
-            <span class="pill-label">W1 · Accumulation</span>
-          </a>
-
           <button
             type="button"
-            class="telemetry-pill readiness-pill"
-            id="header-readiness"
-            data-action="focus-readiness"
-            data-band="ready"
-            aria-label="Readiness score"
+            class="telemetry-pill coach-status-pill"
+            id="header-coach-status"
+            data-action="open-coach-settings"
+            aria-label="AI Coach settings and DeepSeek model"
+            title="AI Coach settings &amp; DeepSeek API key"
           >
-            <span class="pill-ring" aria-hidden="true"></span>
-            <span class="pill-score">--</span>
+            <span class="pill-dot" aria-hidden="true"></span>
+            <span class="pill-label">Local Coach</span>
           </button>
 
           <button
@@ -84,8 +72,7 @@
     <main id="main" tabindex="-1"></main>
 
     <nav class="command-dock" aria-label="Main navigation">
-      <a href="#today" data-nav="today"><span>Today</span></a>
-      <a href="#program" data-nav="program"><span>Program</span></a>
+      <a href="#today" data-nav="today"><span>Coach</span></a>
       <a href="#progress" data-nav="progress"><span>Progress</span></a>
       <a href="#library" data-nav="library"><span>Library</span></a>
     </nav>
@@ -94,6 +81,7 @@
     <dialog id="equip-prompt" class="viewer-dialog equip-prompt-dialog" closedby="any" aria-labelledby="equip-prompt-title"></dialog>
     <dialog id="viewer" class="viewer-dialog" closedby="any" aria-labelledby="dialog-title"></dialog>
     <dialog id="cmdk" class="cmdk-dialog" closedby="any" aria-labelledby="cmdk-title"></dialog>
+    <dialog id="coach-settings" class="viewer-dialog coach-settings-dialog" closedby="any" aria-labelledby="coach-settings-title"></dialog>
     <div id="notice" role="status" aria-live="polite" aria-atomic="true"></div>
 
     <script type="module" src="app.mjs"></script>

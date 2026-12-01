@@ -451,6 +451,7 @@ function createMiniDom() {
     <header class="header">
       <a id="header-phase"><span class="pill-label"></span></a>
       <button id="header-readiness"><span class="pill-score"></span></button>
+      <button id="header-coach-status" data-action="open-coach-settings"><span class="pill-label"></span></button>
       <button data-action="open-profile"></button>
       <button data-action="toggle-theme"></button>
       <button data-action="open-cmdk"></button>
@@ -458,21 +459,22 @@ function createMiniDom() {
     <main id="main"></main>
     <nav class="command-dock">
       <a href="#today" data-nav="today"></a>
-      <a href="#program" data-nav="program"></a>
       <a href="#progress" data-nav="progress"></a>
       <a href="#library" data-nav="library"></a>
     </nav>
     <dialog id="player"></dialog>
     <dialog id="viewer"></dialog>
     <dialog id="cmdk"></dialog>
+    <dialog id="coach-settings"></dialog>
     <div id="notice"></div>
   `;
   return doc;
 }
 
 let harnessSeq = 0;
-async function bootAppHarness({ hash = '#today', setup = null, adaptiveState = null, checkinState = null, withEquipPrompt = false } = {}) {
+async function bootAppHarness({ hash = '#today', setup = null, adaptiveState = null, checkinState = null, withEquipPrompt = false, wakeLock = undefined } = {}) {
   const doc = createMiniDom();
+  doc.visibilityState = 'visible';
   if (withEquipPrompt) {
     const ep = doc.createElement('dialog');
     ep.setAttribute('id', 'equip-prompt');
@@ -555,6 +557,7 @@ async function bootAppHarness({ hash = '#today', setup = null, adaptiveState = n
   setGlobal('navigator', {
     serviceWorker: { register: async () => ({}) },
     locks: { request: async (_n, fn) => fn() },
+    ...(wakeLock ? { wakeLock } : {}),
   });
   setGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   setGlobal('performance', { now: () => fakeNow });
@@ -620,6 +623,10 @@ async function bootAppHarness({ hash = '#today', setup = null, adaptiveState = n
     setHash(nextHash) {
       fakeLocation.hash = nextHash;
       for (const fn of winListeners.get('hashchange') || []) fn({ type: 'hashchange' });
+    },
+    setVisibility(state) {
+      doc.visibilityState = state;
+      doc.dispatchEvent({ type: 'visibilitychange', target: doc });
     },
     cleanup() {
       intervals.clear();
@@ -1813,6 +1820,168 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       }
       const loadPills = app.playerDialog.querySelectorAll('[data-set-load]');
       assert.ok(loadPills.length >= 3, 'expected discrete KB weight quick-select pills [6, 12, 20]');
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('defaults to light theme, configures DeepSeek Flash/V4 Pro in #coach-settings, tailors #today, asks Coach in #player, and switches #progress timeframes', async () => {
+    const html = readText('index.html');
+    assert.match(html, /<html[^>]*data-theme="light"/);
+    assert.match(html, /<dialog[^>]*id="coach-settings"[^>]*closedby="any"/);
+
+    const app = await bootAppHarness({ hash: '#today' });
+    try {
+      assert.equal(app.doc.documentElement.dataset.theme, 'light');
+
+      // 1. Open AI Coach Settings, enter API key, choose deepseek-v4-pro, save & persist
+      app.doc.querySelector('[data-action="open-coach-settings"]').click();
+      const csDialog = app.doc.querySelector('#coach-settings');
+      assert.equal(csDialog.open, true);
+      const keyInput = csDialog.querySelector('#coach-api-key');
+      keyInput.value = 'sk-deepseek-demo-123';
+      csDialog.querySelector('[data-select-model="deepseek-v4-pro"]').click();
+      csDialog.querySelector('[data-action="save-coach-settings"]').click();
+      assert.equal(csDialog.open, false);
+
+      const savedSettings = JSON.parse(app.store.get('fieldwork.coach.settings'));
+      assert.equal(savedSettings.apiKey, 'sk-deepseek-demo-123');
+      assert.equal(savedSettings.model, 'deepseek-v4-pro');
+      assert.match(app.doc.querySelector('#header-coach-status')?.textContent || '', /V4 Pro/);
+
+      // 2. Clear API key to test Local Coach quick-chip tailoring on #today
+      app.doc.querySelector('[data-action="open-coach-settings"]').click();
+      csDialog.querySelector('[data-action="clear-coach-key"]').click();
+      csDialog.querySelector('[data-action="save-coach-settings"]').click();
+      app.main.querySelector('[data-coach-prompt]')?.click();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      assert.match(app.main.textContent, /20 min/);
+      assert.ok(app.main.querySelector('.coach-skill-pill'), 'expected active skill pill after Coach turn');
+
+      // 3. Action Mode "Ask Coach" sheet toggles and swaps without timer leaks
+      app.main.querySelector('[data-action="start"]').click();
+      assert.equal(app.playerDialog.open, true);
+      app.playerDialog.querySelector('[data-action="skip-prep"]').click();
+      const timersBefore = app.activeTimers.size;
+      app.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      assert.ok(app.playerDialog.querySelector('.player-coach-sheet'));
+      app.playerDialog.querySelector('[data-player-coach-prompt]')?.click();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      assert.equal(app.activeTimers.size, timersBefore, 'Ask Coach must not leak timers');
+      app.playerDialog.querySelector('[data-action="player-close"]').click();
+      app.playerDialog.querySelector('[data-action="player-leave"]').click();
+
+      // 4. Progress Studio timeframe tabs and collapsible Advanced Lab
+      app.setHash('#progress');
+      assert.match(app.main.textContent, /Your Training Progress/);
+      assert.ok(app.main.querySelector('.advanced-lab-drawer'));
+      app.main.querySelector('[data-progress-timeframe="7d"]').click();
+      assert.match(app.main.textContent, /Workouts \(7D\)/);
+      app.main.querySelector('[data-progress-timeframe="all"]').click();
+      assert.match(app.main.textContent, /Workouts \(ALL\)/);
+
+      // 5. #program route still works directly
+      app.setHash('#program');
+      assert.match(app.main.textContent, /Weekly training schedule/);
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('acquires, re-acquires on visibilitychange, toggles, and cleanly releases Screen Wake Lock during training', async () => {
+    const sentinels = [];
+    let deferredResolve = null;
+    const wakeLockMock = {
+      requestCount: 0,
+      async request(type) {
+        assert.equal(type, 'screen');
+        this.requestCount += 1;
+        if (deferredResolve) {
+          const p = new Promise((resolve) => {
+            deferredResolve = resolve;
+          });
+          return p;
+        }
+        const listeners = new Map();
+        const sentinel = {
+          released: false,
+          addEventListener(ev, fn) {
+            if (!listeners.has(ev)) listeners.set(ev, []);
+            listeners.get(ev).push(fn);
+          },
+          async release() {
+            if (this.released) return;
+            this.released = true;
+            for (const fn of listeners.get('release') || []) fn();
+          },
+          simulateOsRelease() {
+            this.released = true;
+            for (const fn of listeners.get('release') || []) fn();
+          },
+        };
+        sentinels.push(sentinel);
+        return sentinel;
+      },
+    };
+
+    const app = await bootAppHarness({ hash: '#today', wakeLock: wakeLockMock });
+    try {
+      // 1. Starting Action Mode requests screen wake lock and updates button state
+      app.main.querySelector('[data-action="start"]').click();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      assert.equal(wakeLockMock.requestCount, 1);
+      assert.equal(sentinels.length, 1);
+      assert.equal(sentinels[0].released, false);
+      const wlBtn = app.playerDialog.querySelector('[data-action="toggle-wakelock"]');
+      assert.equal(wlBtn?.dataset.state, 'active');
+
+      // 2. OS release + visibilitychange returning to visible re-acquires lock automatically
+      sentinels[0].simulateOsRelease();
+      assert.equal(wlBtn?.dataset.state, 'idle');
+      app.setVisibility('visible');
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      assert.equal(wakeLockMock.requestCount, 2);
+      assert.equal(sentinels.length, 2);
+      assert.equal(sentinels[1].released, false);
+      assert.equal(app.playerDialog.querySelector('[data-action="toggle-wakelock"]')?.dataset.state, 'active');
+
+      // 3. Toggling wake lock button off releases lock and allows sleep
+      app.playerDialog.querySelector('[data-action="toggle-wakelock"]').click();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      assert.equal(sentinels[1].released, true);
+      assert.equal(app.playerDialog.querySelector('[data-action="toggle-wakelock"]')?.dataset.state, 'off');
+
+      // Toggling back on re-acquires
+      app.playerDialog.querySelector('[data-action="toggle-wakelock"]').click();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      assert.equal(wakeLockMock.requestCount, 3);
+      assert.equal(sentinels[2].released, false);
+
+      // 4. Leaving Action Mode releases sentinel and does NOT re-acquire on visibilitychange
+      app.playerDialog.querySelector('[data-action="player-close"]').click();
+      app.playerDialog.querySelector('[data-action="player-leave"]').click();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      assert.equal(sentinels[2].released, true);
+      app.setVisibility('visible');
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      assert.equal(wakeLockMock.requestCount, 3);
+
+      // 5. Async race: closing session before request('screen') resolves immediately releases late sentinel
+      deferredResolve = () => {};
+      app.main.querySelector('[data-action="start"]').click();
+      app.playerDialog.querySelector('[data-action="player-close"]').click();
+      app.playerDialog.querySelector('[data-action="player-leave"]').click();
+      let lateReleased = false;
+      deferredResolve({
+        released: false,
+        addEventListener() {},
+        async release() {
+          lateReleased = true;
+          this.released = true;
+        },
+      });
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      assert.equal(lateReleased, true);
     } finally {
       app.cleanup();
     }
