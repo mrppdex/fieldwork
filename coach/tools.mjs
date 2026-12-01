@@ -27,6 +27,7 @@ import {
   isExerciseCompatibleWithGear,
   findSafeReplacement,
   validateAndRepairTailoring,
+  ensureRequestedEquipmentInSession,
 } from "./validator.mjs";
 
 export const COACH_TOOL_DEFINITIONS = [
@@ -85,7 +86,7 @@ export const COACH_TOOL_DEFINITIONS = [
     function: {
       name: "build_tailored_session",
       description:
-        "Configure and build today's session (discipline, duration, effort, style, equipment) with full adaptive & tendon safety validation.",
+        "Configure and build today's session (discipline, duration, effort, style, equipment, climbingGrade) with full adaptive & tendon safety validation. When user asks for Beastmaker 2000, pass equipmentIds with 'bm2000' and NOT 'bm1000'. Pass any requested gear (like 'pinch', 'bm2000') in mustIncludeGear too.",
       parameters: {
         type: "object",
         properties: {
@@ -94,10 +95,16 @@ export const COACH_TOOL_DEFINITIONS = [
           effortId: { type: "string", enum: effortLevels.map((l) => l.id) },
           variantId: { type: "string", enum: sessionVariants.map((v) => v.id) },
           fingerWorkoutId: { type: "string", enum: fingerWorkouts.map((f) => f.id) },
+          climbingGrade: { type: "string" },
           gearMode: { type: "string", enum: ["bodyweight", "equipment"] },
           equipmentIds: {
             type: "array",
             items: { type: "string", enum: equipment.map((e) => e.id) },
+          },
+          mustIncludeGear: {
+            type: "array",
+            items: { type: "string", enum: equipment.map((e) => e.id) },
+            description: "Equipment IDs explicitly requested by the athlete that should appear in the main block.",
           },
           reason: { type: "string", description: "Short plain-English reason for the athlete." },
         },
@@ -331,18 +338,56 @@ export function executeCoachTool(name, args = {}, ctx) {
     if (patch.effortId) ctx.sessionConfig.effortId = patch.effortId;
     if (patch.variantId) ctx.sessionConfig.variantId = patch.variantId;
     if (patch.fingerWorkoutId) ctx.sessionConfig.fingerWorkoutId = patch.fingerWorkoutId;
-    if (patch.climbingGrade) ctx.sessionConfig.climbingGrade = patch.climbingGrade;
+    if (patch.climbingGrade) {
+      ctx.sessionConfig.climbingGrade = patch.climbingGrade;
+      ctx.state = {
+        ...ctx.state,
+        profile: { ...ctx.state.profile, climbingGrade: patch.climbingGrade },
+      };
+      ctx.profileChanged = true;
+    }
     if (patch.gearMode) ctx.gearMode = patch.gearMode;
     if (patch.equipmentIds) {
-      ctx.equipmentIds = patch.equipmentIds;
+      let nextEq = [...patch.equipmentIds];
+      if (nextEq.includes("bm2000") && !nextEq.includes("bm1000")) {
+        nextEq = ["bm2000", ...nextEq.filter((id) => id !== "bm2000" && id !== "bm1000")];
+      } else if (nextEq.includes("bm1000") && !nextEq.includes("bm2000")) {
+        nextEq = ["bm1000", ...nextEq.filter((id) => id !== "bm1000" && id !== "bm2000")];
+      }
+      ctx.equipmentIds = nextEq;
       if (!patch.gearMode) {
-        ctx.gearMode = patch.equipmentIds.length > 0 ? "equipment" : "bodyweight";
+        ctx.gearMode = nextEq.length > 0 ? "equipment" : "bodyweight";
       }
     }
     ctx.sessionConfigChanged = true;
     // Clear manual station overrides when rebuilding entire session
     ctx.stationOverrides = {};
-    const validated = rebuildWorkingSession(ctx);
+    let validated = rebuildWorkingSession(ctx);
+
+    const mustInclude = Array.isArray(safeArgs.mustIncludeGear)
+      ? safeArgs.mustIncludeGear
+      : ctx.gearMode === "equipment"
+        ? ctx.equipmentIds.filter((id) => id === "pinch" || id === "bm2000" || id === "bm1000")
+        : [];
+    if (ctx.gearMode === "equipment" && mustInclude.length > 0) {
+      const ensured = ensureRequestedEquipmentInSession({
+        session: validated.session,
+        stationOverrides: ctx.stationOverrides,
+        requestedGear: mustInclude,
+        effortId: ctx.sessionConfig.effortId,
+        variantId: ctx.sessionConfig.variantId,
+        state: ctx.state,
+        sessionGear: ctx.equipmentIds,
+        checkIn: ctx.checkIn,
+        now: ctx.now,
+      });
+      if (ensured.addedChanges.length > 0) {
+        ctx.stationOverrides = ensured.stationOverrides;
+        validated = rebuildWorkingSession(ctx);
+        for (const c of ensured.addedChanges) ctx.changes.push(c);
+      }
+    }
+
     const flat = flattenSessionStations(validated.session);
     ctx.changes.push({
       kind: "session",
@@ -352,10 +397,12 @@ export function executeCoachTool(name, args = {}, ctx) {
     return {
       planId: ctx.sessionConfig.planId,
       minutes: ctx.sessionConfig.minutes,
+      climbingGrade: ctx.sessionConfig.climbingGrade,
       gearMode: ctx.gearMode,
+      equipmentIds: ctx.equipmentIds,
       effortId: ctx.sessionConfig.effortId,
       stationCount: flat.length,
-      stations: flat.map((st) => ({ stationIndex: st.flatIdx, id: st.id, name: st.name, dose: st.dose })),
+      stations: flat.map((st) => ({ stationIndex: st.flatIdx, id: st.id, name: st.name, gear: st.gear, dose: st.dose })),
       guardrailsApplied: validated.guardrailsApplied,
     };
   }

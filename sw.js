@@ -1,5 +1,5 @@
 const PREFIX = `fieldwork:${self.registration.scope}:`,
-  CACHE = PREFIX + "23";
+  CACHE = PREFIX + "24";
 const shell = [
   "./",
   "index.html",
@@ -28,16 +28,19 @@ const shell = [
 ];
 self.addEventListener("install", (event) =>
   event.waitUntil(
-    caches.open(CACHE).then((cache) =>
-      cache.addAll(
-        shell.map(
-          (path) =>
-            new Request(new URL(path, self.registration.scope), {
-              cache: "reload",
-            }),
+    caches
+      .open(CACHE)
+      .then((cache) =>
+        cache.addAll(
+          shell.map(
+            (path) =>
+              new Request(new URL(path, self.registration.scope), {
+                cache: "reload",
+              }),
+          ),
         ),
-      ),
-    ),
+      )
+      .then(() => self.skipWaiting?.()),
   ),
 );
 self.addEventListener("activate", (event) =>
@@ -50,7 +53,8 @@ self.addEventListener("activate", (event) =>
             .filter((k) => k.startsWith(PREFIX) && k !== CACHE)
             .map((k) => caches.delete(k)),
         ),
-      ),
+      )
+      .then(() => self.clients?.claim?.()),
   ),
 );
 self.addEventListener("fetch", (event) => {
@@ -58,10 +62,15 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     (async () => {
       const cache = await caches.open(CACHE);
-      return (
-        (await cache.match(event.request, { ignoreSearch: true })) ||
-        fetch(event.request)
-      );
+      try {
+        const fresh = await fetch(event.request);
+        if (fresh && fresh.ok && typeof cache.put === "function") {
+          cache.put(event.request, fresh.clone()).catch(() => {});
+        }
+        return fresh;
+      } catch {
+        return (await cache.match(event.request, { ignoreSearch: true })) || Response?.error?.();
+      }
     })(),
   );
 });

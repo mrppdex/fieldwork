@@ -1986,4 +1986,44 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       app.cleanup();
     }
   });
+
+  it('auto-routes Quick-Start goal through AI Coach, renders BM2000 schematics + pinch block, and updates via Customize ribbon Magic button', async () => {
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        minutes: 35,
+        gear: ['bm1000'],
+        effort: 'standard',
+      },
+    });
+    try {
+      // 1. Quick-Start goal triggers AI Coach automatically
+      app.main.querySelector('[data-quickstart-plan="fingers"]')?.click();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      assert.match(app.main.textContent, /Fingers · 35 min|Beastmaker finger strength/);
+      assert.ok(app.main.querySelector('.coach-skill-pill'), 'Quick-Start must route through AI Coach');
+
+      // 2. Customize equipment (BM2000 + Pinch) marks Magic CTA dirty, and clicking Magic CTA updates via AI Coach
+      app.main.querySelector('[data-action="toggle-customize"]').click();
+      app.main.querySelector('[data-gear="bm2000"]').click();
+      app.main.querySelector('[data-gear="pinch"]').click();
+      // Deselect bm1000 so only bm2000 + pinch are active
+      app.main.querySelector('[data-gear="bm1000"]').click();
+
+      const magicBtn = app.main.querySelector('[data-action="coach-apply-custom"]');
+      assert.ok(magicBtn?.classList.contains('is-dirty'), 'Magic CTA should highlight after customizing equipment');
+      assert.match(magicBtn?.textContent || '', /Update with AI Coach/);
+
+      magicBtn.click();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+
+      assert.equal(app.main.querySelector('[data-action="coach-apply-custom"]')?.classList.contains('is-dirty'), false);
+      // Verify BM2000 schematics (never BM1000) and pinch block station appear
+      assert.match(app.main.querySelector('#stage-board svg')?.getAttribute('aria-label') || '', /Beastmaker 2000/);
+      assert.match(app.main.textContent, /pinch/i);
+    } finally {
+      app.cleanup();
+    }
+  });
 });

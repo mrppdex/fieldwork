@@ -3403,27 +3403,83 @@ dialog[open]::backdrop {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
-  padding: 14px 18px;
+  padding: 12px 16px;
+  box-shadow: var(--shadow-sm);
 }
-.customize-drawer > summary {
-  cursor: pointer;
-  list-style: none;
+.customize-ribbon {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.customize-toggle-btn {
+  flex: 1;
+  min-width: 220px;
+  border: 0;
+  background: transparent;
+  padding: 4px 2px;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  font-weight: 600;
-  font-size: 14px;
-  color: var(--ink-soft);
+  cursor: pointer;
+  text-align: left;
 }
-.customize-drawer > summary::-webkit-details-marker {
-  display: none;
+.customize-toggle-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.customize-chevron {
+  display: inline-flex;
+  transition: transform 180ms ease;
+}
+.customize-toggle-btn[aria-expanded="true"] .customize-chevron {
+  transform: rotate(180deg);
+}
+.magic-coach-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 15px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: linear-gradient(135deg, #5b5ef7 0%, #0ea5e9 54%, #10b981 100%);
+  color: #ffffff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(14, 165, 233, 0.28);
+  transition: transform 150ms ease, box-shadow 150ms ease, filter 150ms ease;
+  white-space: nowrap;
+}
+.magic-coach-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 9px 24px rgba(91, 94, 247, 0.34);
+  filter: brightness(1.04);
+}
+.magic-coach-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+.magic-coach-btn.is-dirty {
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.22), 0 8px 22px rgba(91, 94, 247, 0.34);
 }
 .customize-drawer-body {
   margin-top: 16px;
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+.customize-drawer-body[hidden] {
+  display: none;
 }
 
 /* Action Mode In-Session Coach */

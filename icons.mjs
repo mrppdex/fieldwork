@@ -97,6 +97,7 @@ const shapes = {
     '<circle cx="12" cy="12" r="7"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/>',
   send: '<path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4Z"/>',
   key: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/>',
+  wand: '<path d="m15 4-1 3-3 1 3 1 1 3 1-3 3-1-3-1-1-3Z"/><path d="m6 13-.7 1.8L3.5 15.5l1.8.7L6 18l.7-1.8 1.8-.7-1.8-.7L6 13Z"/><path d="m14 14-8 8"/>',
 };
 
 const esc = (str) =>

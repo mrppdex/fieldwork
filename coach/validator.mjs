@@ -235,7 +235,10 @@ export function validateAndRepairTailoring({
     return { session, stationOverrides: {}, guardrailsApplied, repairs, changes, readiness };
   }
 
-  const boardName = activeGearSet.has("bm2000") ? "Beastmaker 2000" : "Beastmaker 1000";
+  const preferredBoardId = (Array.isArray(sessionGear) ? sessionGear : []).find(
+    (id) => id === "bm1000" || id === "bm2000",
+  );
+  const boardName = preferredBoardId === "bm2000" ? "Beastmaker 2000" : "Beastmaker 1000";
   const cleanOverrides = {};
 
   const nextBlocks = session.blocks.map((block, bIdx) => {
@@ -389,4 +392,116 @@ export function validateAndRepairTailoring({
     changes,
     readiness,
   };
+}
+
+/**
+ * Ensures explicitly requested equipment (e.g. "pinch", "bm2000", "kettlebells")
+ * actually appears in the Main block when safe and compatible.
+ */
+export function ensureRequestedEquipmentInSession({
+  session,
+  stationOverrides = {},
+  requestedGear = [],
+  effortId = "standard",
+  variantId = "classic",
+  state = {},
+  sessionGear = [],
+  checkIn = {},
+  now = Date.now(),
+} = {}) {
+  const reqList = [...new Set((Array.isArray(requestedGear) ? requestedGear : []).filter(Boolean))];
+  if (!reqList.length || !session?.blocks?.[1]?.exercises?.length) {
+    return { stationOverrides, addedChanges: [] };
+  }
+
+  const profile = createDefaultProfile(state.profile || {});
+  const readiness = computeReadiness(checkIn, profile, state.sessions || [], now);
+  const fingerSore = Number(checkIn?.soreness?.fingers || 0) >= 2;
+  const tendonBlocked = Boolean(readiness.tendonGuardrail?.blocked || fingerSore);
+  const soreZones = new Set(
+    Object.entries(checkIn?.soreness || {})
+      .filter(([, lvl]) => Number(lvl) >= 2)
+      .map(([z]) => z),
+  );
+
+  const nextOverrides = { ...stationOverrides };
+  const addedChanges = [];
+  const mainList = session.blocks[1].exercises;
+  const usedIds = new Set(mainList.map((e) => e.id));
+
+  const pickReplaceIdx = (avoidPred) => {
+    for (let i = mainList.length - 1; i >= 0; i--) {
+      if (!nextOverrides[`1:${i}`]?.replaceId && !avoidPred(mainList[i])) return i;
+    }
+    for (let i = mainList.length - 1; i >= 0; i--) {
+      if (!avoidPred(mainList[i])) return i;
+    }
+    return mainList.length - 1;
+  };
+
+  for (const eqId of reqList) {
+    if (eqId === "pinch") {
+      if (fingerSore) continue;
+      const hasPinch = mainList.some((e) => inferRequiredEquip(e).includes("pinch"));
+      if (hasPinch) continue;
+      const targetId =
+        effortId === "easy" ? "plate-pinch" : variantId === "conditioning" ? "pinch-hold" : "pinch-lift";
+      const idx = pickReplaceIdx((e) => isFingerHangExercise(e.id));
+      nextOverrides[`1:${idx}`] = {
+        ...(nextOverrides[`1:${idx}`] || {}),
+        replaceId: targetId,
+        reason: "Included pinch block as requested",
+      };
+      usedIds.add(targetId);
+      addedChanges.push({
+        kind: "session",
+        title: `Added ${getExerciseById(targetId)?.name || "Pinch block"}`,
+        detail: "Matched your pinch block request",
+      });
+    } else if (eqId === "bm2000" || eqId === "bm1000") {
+      if (tendonBlocked) continue;
+      const hasHang = mainList.some((e) => isFingerHangExercise(e.id));
+      if (hasHang) continue;
+      const targetId = effortId === "easy" ? "bm-density-hang" : "bm-max-hang";
+      const idx = pickReplaceIdx((e) => inferRequiredEquip(e).includes("pinch"));
+      nextOverrides[`1:${idx}`] = {
+        ...(nextOverrides[`1:${idx}`] || {}),
+        replaceId: targetId,
+        reason: `Included ${eqId === "bm2000" ? "Beastmaker 2000" : "Beastmaker 1000"} hang as requested`,
+      };
+      usedIds.add(targetId);
+      addedChanges.push({
+        kind: "session",
+        title: `Added ${eqId === "bm2000" ? "Beastmaker 2000" : "Beastmaker 1000"} hang`,
+        detail: "Matched your fingerboard request",
+      });
+    } else if (["kettlebells", "dumbbells", "bar", "band", "pulley"].includes(eqId)) {
+      const hasEq = mainList.some((e) => inferRequiredEquip(e).includes(eqId));
+      if (hasEq) continue;
+      const cand = getExerciseCatalog().find((ex) => {
+        if (usedIds.has(ex.id)) return false;
+        if (!inferRequiredEquip(ex).includes(eqId)) return false;
+        const prof = EXERCISE_PROFILES[ex.id];
+        if (prof?.pattern === "mobility") return false;
+        if (prof?.stressZones?.some((z) => soreZones.has(z))) return false;
+        return true;
+      });
+      if (cand) {
+        const idx = pickReplaceIdx((e) => isFingerHangExercise(e.id) || inferRequiredEquip(e).includes("pinch"));
+        nextOverrides[`1:${idx}`] = {
+          ...(nextOverrides[`1:${idx}`] || {}),
+          replaceId: cand.id,
+          reason: `Included ${eqId} exercise as requested`,
+        };
+        usedIds.add(cand.id);
+        addedChanges.push({
+          kind: "session",
+          title: `Added ${cand.name}`,
+          detail: `Matched ${eqId} request`,
+        });
+      }
+    }
+  }
+
+  return { stationOverrides: nextOverrides, addedChanges };
 }

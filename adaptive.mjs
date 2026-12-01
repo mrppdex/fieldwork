@@ -1344,10 +1344,11 @@ export function buildAdaptiveSession({
   const chosenFingerWorkout = VALID_FINGER_IDS.has(fingerWorkoutId) ? fingerWorkoutId : profile.fingerWorkout;
   const chosenGrade = VALID_GRADE_IDS.has(climbingGrade) ? climbingGrade : (profile.climbingGrade || '7a');
   const bw = profile.benchmarks.bodyweightKg || 70;
-  const boardName = activeEquipment.includes('bm1000')
-    ? 'Beastmaker 1000'
-    : activeEquipment.includes('bm2000')
-      ? 'Beastmaker 2000'
+  const preferredBoardId = activeEquipment.find(id => id === 'bm1000' || id === 'bm2000');
+  const boardName = preferredBoardId === 'bm2000'
+    ? 'Beastmaker 2000'
+    : preferredBoardId === 'bm1000'
+      ? 'Beastmaker 1000'
       : null;
 
   const isDeload = phase.id === 'deload' || readiness.band === 'recover' || Boolean(readiness.fatigueAlert.triggered && readiness.score < 55);

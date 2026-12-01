@@ -34,6 +34,7 @@ export const COACH_SKILLS = [
     description: "Tailors discipline, duration, equipment, and station swaps using the 114-movement library.",
     instructions: [
       "Tailor today's workout using `build_tailored_session`, `search_exercises`, `swap_station_exercise`, or `adjust_station_dose`.",
+      "Always honor the exact equipment the athlete requests: if they ask for Beastmaker 2000, pass `bm2000` (and NOT `bm1000`) in `equipmentIds`; if they ask for pinch block or other gear, pass it in both `equipmentIds` and `mustIncludeGear`.",
       "Only reference real exercise IDs returned by `search_exercises` or `get_athlete_context`. Never invent exercise IDs.",
       "Summarize what changed concisely in 2–4 short sentences so the athlete knows what to expect before hitting Start.",
     ].join("\n"),

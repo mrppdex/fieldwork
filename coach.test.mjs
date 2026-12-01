@@ -318,4 +318,63 @@ describe("AI Coach Harness, Skills, Validator & DeepSeek Client", () => {
     const debrief = buildLocalPostSessionDebrief({ session: { seconds: 1800, sessionRpe: 7 }, newPRs: [], nextSessionChanges: [] });
     assert.match(debrief.headline, /30-minute/);
   });
+
+  it("honors Beastmaker 2000 (without 1000 schematics) and includes pinch block when requested", async () => {
+    const state = {
+      profile: createDefaultProfile({ primaryPlan: "climb", gear: ["bm1000"] }),
+      sessions: [],
+    };
+    const runtimeCtx = {
+      state,
+      checkIn: { sleep: 4, energy: 4, motivation: 4, soreness: {} },
+      sessionConfig: { planId: "climb", minutes: 35, variantId: "classic", effortId: "standard", fingerWorkoutId: "a", climbingGrade: "7a" },
+      gearMode: "equipment",
+      equipmentIds: ["bm1000"],
+      stationOverrides: {},
+    };
+
+    const res = await runCoachTurn({
+      userMessage: "Use Beastmaker 2000 and pinch block for a 35 min climbing session",
+      surface: "home",
+      settings: {},
+      runtimeCtx,
+    });
+
+    assert.equal(res.equipmentIds[0], "bm2000");
+    assert.equal(res.equipmentIds.includes("bm1000"), false);
+    assert.equal(res.equipmentIds.includes("pinch"), true);
+
+    const allEx = res.session.blocks.flatMap((b) => b.exercises);
+    const hangEx = allEx.filter((e) => e.id.startsWith("bm-") || e.id === "board-hang");
+    assert.ok(hangEx.length >= 1, "expected Beastmaker hang exercise");
+    for (const h of hangEx) {
+      assert.equal(h.gear, "Beastmaker 2000");
+    }
+    assert.ok(
+      allEx.some((e) => ["pinch-lift", "pinch-hold", "plate-pinch"].includes(e.id)),
+      "expected pinch block exercise in tailored session",
+    );
+
+    // explicitConfig from Customize Magic button
+    const customRes = await runCoachTurn({
+      userMessage: "Tailor a 40-minute Fingers session (grade 7c) using Beastmaker 2000, Pinch block.",
+      surface: "home",
+      settings: {},
+      explicitConfig: {
+        planId: "fingers",
+        minutes: 40,
+        variantId: "classic",
+        effortId: "standard",
+        fingerWorkoutId: "a",
+        climbingGrade: "7c",
+        gearMode: "equipment",
+        equipmentIds: ["bm2000", "pinch"],
+      },
+      runtimeCtx,
+    });
+    assert.equal(customRes.sessionConfig.minutes, 40);
+    assert.equal(customRes.sessionConfig.climbingGrade, "7c");
+    const customEx = customRes.session.blocks.flatMap((b) => b.exercises);
+    assert.ok(customEx.some((e) => ["pinch-lift", "pinch-hold", "plate-pinch"].includes(e.id)));
+  });
 });

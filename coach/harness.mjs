@@ -24,9 +24,24 @@ const ZONE_KEYWORDS = {
   ankles_calves: ["ankle", "ankles", "calf", "calves", "achilles"],
 };
 
-function parseLocalIntent(userMessage = "", surface = "home", ctx) {
+function parseLocalIntent(userMessage = "", surface = "home", ctx, explicitConfig = null) {
   const msg = String(userMessage || "").toLowerCase();
   const calls = [];
+
+  if (explicitConfig && typeof explicitConfig === "object") {
+    calls.push({
+      name: "build_tailored_session",
+      args: {
+        ...explicitConfig,
+        mustIncludeGear:
+          explicitConfig.gearMode === "equipment" && Array.isArray(explicitConfig.equipmentIds)
+            ? explicitConfig.equipmentIds
+            : [],
+        reason: "Updated from your customized setup",
+      },
+    });
+    return calls;
+  }
 
   // 1. Detect soreness / fatigue mentions
   const sorenessPatch = {};
@@ -97,24 +112,60 @@ function parseLocalIntent(userMessage = "", surface = "home", ctx) {
     sessionPatch.minutes = 45;
   }
 
+  const gradeMatch = msg.match(/\b([678][abc]\+?)\b/);
+  if (gradeMatch) {
+    sessionPatch.climbingGrade = gradeMatch[1];
+  }
+
   if (/\b(climb|climbing|boulder)\b/.test(msg)) sessionPatch.planId = "climb";
-  else if (/\b(finger|beastmaker|hangboard|crimp)\b/.test(msg)) sessionPatch.planId = "fingers";
+  else if (/\b(finger|beastmaker|hangboard|crimp|pinch)\b/.test(msg)) sessionPatch.planId = "fingers";
   else if (/\b(run|running|legs|cardio)\b/.test(msg)) sessionPatch.planId = "run";
   else if (/\b(handstand|inversion|balance)\b/.test(msg)) sessionPatch.planId = "hands";
   else if (/\b(calisthenics|strength|upper|push|pull|core|bodyweight)\b/.test(msg)) sessionPatch.planId = "cali";
 
-  if (/\b(bodyweight|no gear|no equipment|travel|hotel)\b/.test(msg)) {
+  const wantsBm2000 = /\b(bm\s*2000|beastmaker\s*2000)\b/.test(msg);
+  const wantsBm1000 = /\b(bm\s*1000|beastmaker\s*1000)\b/.test(msg);
+  const wantsPinch = /\b(pinch(?:\s*block)?)\b/.test(msg);
+  const wantsKb = /\b(kettlebell|kettlebells|kb)\b/.test(msg);
+  const wantsDb = /\b(dumbbell|dumbbells|db)\b/.test(msg);
+  const wantsBar = /\b(pull-?up\s*bar|\bbar\b)\b/.test(msg);
+  const wantsBand = /\b(resistance\s*band|\bband\b)\b/.test(msg);
+  const wantsPlates = /\b(weight\s*plates?|plates)\b/.test(msg);
+  const wantsVest = /\b(weighted\s*vest|vest)\b/.test(msg);
+  const wantsPulley = /\b(pulley)\b/.test(msg);
+  const requestedEq = [];
+
+  if (/\b(bodyweight|no gear|no equipment|travel|hotel)\b/.test(msg) && !wantsBm2000 && !wantsBm1000 && !wantsPinch) {
     sessionPatch.gearMode = "bodyweight";
     sessionPatch.equipmentIds = [];
-  } else if (/\b(kettlebell|kettlebells|kb)\b/.test(msg)) {
-    sessionPatch.gearMode = "equipment";
-    sessionPatch.equipmentIds = [...new Set([...(ctx.equipmentIds || []), "kettlebells"])];
-  } else if (/\b(dumbbell|dumbbells|db)\b/.test(msg)) {
-    sessionPatch.gearMode = "equipment";
-    sessionPatch.equipmentIds = [...new Set([...(ctx.equipmentIds || []), "dumbbells"])];
-  } else if (/\b(pull-?up bar|bar)\b/.test(msg)) {
-    sessionPatch.gearMode = "equipment";
-    sessionPatch.equipmentIds = [...new Set([...(ctx.equipmentIds || []), "bar"])];
+  } else {
+    let nextEq = [...(ctx.equipmentIds || [])];
+    if (wantsBm2000) {
+      if (!wantsBm1000) nextEq = nextEq.filter((id) => id !== "bm1000");
+      nextEq = ["bm2000", ...nextEq.filter((id) => id !== "bm2000")];
+      requestedEq.push("bm2000");
+    } else if (wantsBm1000) {
+      if (!wantsBm2000) nextEq = nextEq.filter((id) => id !== "bm2000");
+      nextEq = ["bm1000", ...nextEq.filter((id) => id !== "bm1000")];
+      requestedEq.push("bm1000");
+    }
+    if (wantsPinch) requestedEq.push("pinch");
+    if (wantsKb) requestedEq.push("kettlebells");
+    if (wantsDb) requestedEq.push("dumbbells");
+    if (wantsBar) requestedEq.push("bar");
+    if (wantsBand) requestedEq.push("band");
+    if (wantsPlates) requestedEq.push("plates");
+    if (wantsVest) requestedEq.push("vest");
+    if (wantsPulley) requestedEq.push("pulley");
+
+    if (requestedEq.length > 0) {
+      for (const id of requestedEq) {
+        if (!nextEq.includes(id)) nextEq.push(id);
+      }
+      sessionPatch.gearMode = "equipment";
+      sessionPatch.equipmentIds = nextEq;
+      sessionPatch.mustIncludeGear = requestedEq;
+    }
   }
 
   if (/\b(easy|gentle|light|recovery|chill)\b/.test(msg)) {
@@ -141,9 +192,10 @@ export function runLocalCoachFallback({
   surface = "home",
   activeSkills = [],
   ctx,
+  explicitConfig = null,
   fallbackReason = null,
 } = {}) {
-  const planned = parseLocalIntent(userMessage, surface, ctx);
+  const planned = parseLocalIntent(userMessage, surface, ctx, explicitConfig);
   const toolCalls = [];
 
   for (const call of planned) {
@@ -202,6 +254,7 @@ export async function runCoachTurn({
   surface = "home",
   history = [],
   settings: rawSettings = {},
+  explicitConfig = null,
   runtimeCtx,
   fetchImpl = globalThis.fetch,
   signal,
@@ -240,7 +293,7 @@ export async function runCoachTurn({
   });
 
   if (!settings.apiKey) {
-    const local = runLocalCoachFallback({ userMessage, surface, activeSkills, ctx });
+    const local = runLocalCoachFallback({ userMessage, surface, activeSkills, ctx, explicitConfig });
     return {
       ...local,
       session: ctx.session,
@@ -366,6 +419,7 @@ export async function runCoachTurn({
       surface,
       activeSkills,
       ctx,
+      explicitConfig,
       fallbackReason: err?.message || "DeepSeek unavailable",
     });
     return {

@@ -269,6 +269,7 @@ let shownExercises = [];
 let currentAdaptive = null;
 let currentStations = [];
 let customizeDrawerOpen = false;
+let customizeDirty = false;
 let quickstartDismissed = readStorage("quickstartDismissed", false) === true;
 
 // AI Coach state
@@ -548,7 +549,7 @@ function updateHeaderTelemetry(session) {
   }
 }
 
-async function handleCoachMessage(text, surface = "home") {
+async function handleCoachMessage(text, surface = "home", { explicitConfig = null } = {}) {
   const msg = String(text || "").trim();
   if (!msg || coachBusy) return;
   coachBusy = true;
@@ -565,6 +566,7 @@ async function handleCoachMessage(text, surface = "home") {
       surface,
       history: coachHistory,
       settings: coachSettings,
+      explicitConfig,
       runtimeCtx: {
         state,
         checkIn,
@@ -590,8 +592,17 @@ async function handleCoachMessage(text, surface = "home") {
       sessionVariant = res.sessionConfig.variantId || sessionVariant;
       sessionEffort = res.sessionConfig.effortId || sessionEffort;
       sessionFingerWorkout = res.sessionConfig.fingerWorkoutId || sessionFingerWorkout;
+      if (res.sessionConfig.climbingGrade && res.sessionConfig.climbingGrade !== state.profile.climbingGrade) {
+        state = { ...state, profile: { ...state.profile, climbingGrade: res.sessionConfig.climbingGrade } };
+      }
       if (res.gearMode) sessionGearMode = res.gearMode;
-      if (Array.isArray(res.equipmentIds)) sessionEquipment = res.equipmentIds;
+      if (Array.isArray(res.equipmentIds)) {
+        sessionEquipment = res.equipmentIds;
+        const firstBoard = res.equipmentIds.find((id) => id === "bm1000" || id === "bm2000");
+        activeBoardView = firstBoard === "bm2000" ? "2000" : firstBoard === "bm1000" ? "1000" : null;
+      }
+      activeStationIdx = -1;
+      inspectedHoldKey = null;
     }
     if (res.checkinChanged && res.checkIn) {
       checkIn = res.checkIn;
@@ -603,6 +614,7 @@ async function handleCoachMessage(text, surface = "home") {
     if (res.stationOverrides) {
       coachStationOverrides = res.stationOverrides;
     }
+    customizeDirty = false;
     if (res.sessionConfigChanged || res.profileChanged) {
       persistState();
     }
@@ -648,7 +660,7 @@ const footer =
 // ============================================================================
 
 function preferredBoardModel() {
-  const equip = state.profile.equipment || [];
+  const equip = getEffectiveSessionGear();
   const has1000 = equip.includes("bm1000");
   const has2000 = equip.includes("bm2000");
   if (has1000 && has2000) {
@@ -662,7 +674,7 @@ function preferredBoardModel() {
 
 function resolveBoardModel(gear = "") {
   if (!gear || !gear.startsWith("Beastmaker")) return null;
-  const equip = state.profile.equipment || [];
+  const equip = getEffectiveSessionGear();
   if (
     equip.includes("bm1000") &&
     equip.includes("bm2000") &&
@@ -1010,7 +1022,7 @@ function renderQuickStartCard() {
         ${goalOptions
           .map(
             (g) =>
-              `<button type="button" class="hw-pill ${sessionPlanId === g.id ? "on" : ""}" aria-pressed="${sessionPlanId === g.id}" data-plan="${g.id}">${icon(g.id, 14)}<span>${g.label}</span></button>`,
+              `<button type="button" class="hw-pill ${sessionPlanId === g.id ? "on" : ""}" aria-pressed="${sessionPlanId === g.id}" data-quickstart-plan="${g.id}">${icon(g.id, 14)}<span>${g.label}</span></button>`,
           )
           .join("")}
       </div>
@@ -1021,7 +1033,7 @@ function renderQuickStartCard() {
         ${durations
           .map(
             (m) =>
-              `<button type="button" class="hw-pill ${sessionMinutes === m ? "on" : ""}" aria-pressed="${sessionMinutes === m}" data-quick-minutes="${m}">${m} min</button>`,
+              `<button type="button" class="hw-pill ${sessionMinutes === m ? "on" : ""}" aria-pressed="${sessionMinutes === m}" data-quickstart-minutes="${m}">${m} min</button>`,
           )
           .join("")}
       </div>
@@ -1187,12 +1199,31 @@ function renderTodayView() {
       }
     </section>
 
-    <details class="customize-drawer" id="customize-drawer" ${customizeDrawerOpen ? "open" : ""}>
-      <summary>
-        <span>${icon("sliders", 15)} Customize Equipment, 3D Stage, Beastmaker &amp; 5-Week Plan</span>
-        <span class="micro">${escapeHtml(titleFor[session.planId] || "Plan")} · ${session.minutes}m</span>
-      </summary>
-      <div class="customize-drawer-body">
+    <section class="customize-drawer" id="customize-drawer" aria-label="Customize training session">
+      <div class="customize-ribbon">
+        <button
+          type="button"
+          class="customize-toggle-btn"
+          data-action="toggle-customize"
+          aria-expanded="${customizeDrawerOpen}"
+          aria-controls="customize-drawer-body"
+        >
+          <span class="customize-toggle-title">${icon("sliders", 15)} Customize Equipment, Duration &amp; Grade</span>
+          <span class="micro">${escapeHtml(titleFor[session.planId] || "Plan")} · ${session.minutes}m · ${escapeHtml(gr.label)}</span>
+          <span class="customize-chevron" aria-hidden="true">${icon("chevron", 14)}</span>
+        </button>
+        <button
+          type="button"
+          class="magic-coach-btn ${customizeDirty ? "is-dirty" : ""}"
+          data-action="coach-apply-custom"
+          title="Ask AI Coach to tailor your workout using these customized settings"
+          ${coachBusy ? "disabled" : ""}
+        >
+          ${icon("wand", 15)}
+          <span>${coachBusy ? "Tailoring…" : customizeDirty ? "Update with AI Coach" : "AI Coach Tailor"}</span>
+        </button>
+      </div>
+      <div class="customize-drawer-body" id="customize-drawer-body" ${customizeDrawerOpen ? "" : "hidden"}>
         <section class="hardware-deck" aria-label="Session controls">
           <div class="deck-top-row">
             <div class="hardware-pills" role="group" aria-label="Training discipline">
@@ -1301,7 +1332,7 @@ function renderTodayView() {
           <a class="neutral" href="#program">${icon("mountain", 14)} Open 5-Week Program Wave ${icon("arrow", 14)}</a>
         </div>
       </div>
-    </details>
+    </section>
 
     ${renderReadinessDrawer(session)}
   </div>${footer}`;
@@ -4632,6 +4663,80 @@ main.addEventListener("click", (ev) => {
     quickstartDismissed = true;
     writeStorage("quickstartDismissed", true);
     render();
+  } else if (d.action === "toggle-customize") {
+    customizeDrawerOpen = !customizeDrawerOpen;
+    render();
+  } else if (d.action === "coach-apply-custom") {
+    const gear = getEffectiveSessionGear();
+    const gearLabel =
+      sessionGearMode === "bodyweight" || !gear.length
+        ? "bodyweight only"
+        : gear.map((id) => equipment.find((e) => e.id === id)?.name || id).join(", ");
+    const prompt = `Tailor a ${sessionMinutes}-minute ${titleFor[sessionPlanId] || sessionPlanId} session (grade ${state.profile.climbingGrade || "7a"}) using ${gearLabel}.`;
+    handleCoachMessage(prompt, "home", {
+      explicitConfig: {
+        planId: sessionPlanId,
+        minutes: sessionMinutes,
+        variantId: sessionVariant,
+        effortId: sessionEffort,
+        fingerWorkoutId: sessionFingerWorkout,
+        climbingGrade: state.profile.climbingGrade,
+        gearMode: sessionGearMode,
+        equipmentIds: gear,
+      },
+    });
+  } else if (d.quickstartPlan) {
+    sessionPlanId = d.quickstartPlan;
+    activeStationIdx = -1;
+    inspectedHoldKey = null;
+    manualSwaps = {};
+    coachStationOverrides = {};
+    persistState();
+    const gear = getEffectiveSessionGear();
+    const gearLabel =
+      sessionGearMode === "bodyweight" || !gear.length
+        ? "bodyweight"
+        : gear.map((id) => equipment.find((e) => e.id === id)?.name || id).join(", ");
+    handleCoachMessage(
+      `Build a ${sessionMinutes}-minute ${titleFor[sessionPlanId] || sessionPlanId} session using ${gearLabel}.`,
+      "home",
+      {
+        explicitConfig: {
+          planId: sessionPlanId,
+          minutes: sessionMinutes,
+          variantId: sessionVariant,
+          effortId: sessionEffort,
+          fingerWorkoutId: sessionFingerWorkout,
+          climbingGrade: state.profile.climbingGrade,
+          gearMode: sessionGearMode,
+          equipmentIds: gear,
+        },
+      },
+    );
+  } else if (d.quickstartMinutes !== undefined) {
+    sessionMinutes = Number(d.quickstartMinutes);
+    persistState();
+    const gear = getEffectiveSessionGear();
+    const gearLabel =
+      sessionGearMode === "bodyweight" || !gear.length
+        ? "bodyweight"
+        : gear.map((id) => equipment.find((e) => e.id === id)?.name || id).join(", ");
+    handleCoachMessage(
+      `Adjust my ${titleFor[sessionPlanId] || sessionPlanId} session to ${sessionMinutes} minutes using ${gearLabel}.`,
+      "home",
+      {
+        explicitConfig: {
+          planId: sessionPlanId,
+          minutes: sessionMinutes,
+          variantId: sessionVariant,
+          effortId: sessionEffort,
+          fingerWorkoutId: sessionFingerWorkout,
+          climbingGrade: state.profile.climbingGrade,
+          gearMode: sessionGearMode,
+          equipmentIds: gear,
+        },
+      },
+    );
   } else if (d.quickMinutes !== undefined) {
     sessionMinutes = Number(d.quickMinutes);
     persistState();
@@ -4677,6 +4782,7 @@ main.addEventListener("click", (ev) => {
     inspectedHoldKey = null;
     manualSwaps = {};
     coachStationOverrides = {};
+    customizeDirty = true;
     persistState();
     render();
   } else if (d.fingerWorkout) {
@@ -4685,23 +4791,28 @@ main.addEventListener("click", (ev) => {
     activeStationIdx = -1;
     inspectedHoldKey = null;
     coachStationOverrides = {};
+    customizeDirty = true;
     persistState();
     render();
   } else if (d.variant) {
     sessionVariant = d.variant;
     activeStationIdx = -1;
+    customizeDirty = true;
     persistState();
     render();
   } else if (d.effort) {
     sessionEffort = d.effort;
+    customizeDirty = true;
     persistState();
     render();
   } else if (d.hsStage) {
     state.profile.handstandStage = d.hsStage;
+    customizeDirty = true;
     persistState();
     render();
   } else if (d.delta) {
     sessionMinutes = Math.max(15, Math.min(90, sessionMinutes + Number(d.delta)));
+    customizeDirty = true;
     persistState();
     render();
   } else if (d.gradeDelta) {
@@ -4711,11 +4822,13 @@ main.addEventListener("click", (ev) => {
       state = { ...state, profile: { ...state.profile, climbingGrade: next.id, updatedAt: Date.now() } };
       manualSwaps = {};
       inspectedHoldKey = null;
+      customizeDirty = true;
       persistState();
       render();
     }
   } else if (d.gear) {
     coachStationOverrides = {};
+    customizeDirty = true;
     if (d.gear === "none") {
       if (sessionGearMode === "bodyweight") {
         if (sessionEquipment.length) {
