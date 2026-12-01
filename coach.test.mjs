@@ -377,4 +377,35 @@ describe("AI Coach Harness, Skills, Validator & DeepSeek Client", () => {
     const customEx = customRes.session.blocks.flatMap((b) => b.exercises);
     assert.ok(customEx.some((e) => ["pinch-lift", "pinch-hold", "plate-pinch"].includes(e.id)));
   });
+
+  it("adds a pull-up bar exercise mid-session via add_session_exercise without erasing existing exercises", async () => {
+    const state = {
+      profile: createDefaultProfile({ primaryPlan: "cali" }),
+      sessions: [],
+    };
+    const runtimeCtx = {
+      state,
+      checkIn: { sleep: 4, energy: 4, motivation: 4, soreness: {} },
+      sessionConfig: { planId: "cali", minutes: 30, variantId: "classic", effortId: "standard", fingerWorkoutId: "a", climbingGrade: "7a" },
+      gearMode: "bodyweight",
+      equipmentIds: [],
+      stationOverrides: {},
+      activeStationIndex: 1,
+    };
+
+    const res = await runCoachTurn({
+      userMessage: "Add a pull-up bar exercise to this session",
+      surface: "player",
+      settings: {},
+      runtimeCtx,
+    });
+
+    assert.ok(Array.isArray(res.addedExercises) && res.addedExercises.length === 1);
+    assert.equal(res.addedExercises[0].blockIdx, 1);
+    assert.match(res.addedExercises[0].exercise.gear, /Pull-up bar/i);
+    assert.ok(res.session.blocks[1].exercises.some((e) => e.id === res.addedExercises[0].exercise.id));
+    // Existing bodyweight exercises must still be present
+    assert.ok(res.session.blocks[1].exercises.some((e) => e.id === "push-up"));
+    assert.match(res.reply, /without changing your completed stations/i);
+  });
 });

@@ -61,7 +61,30 @@ function parseLocalIntent(userMessage = "", surface = "home", ctx, explicitConfi
     });
   }
 
-  // 2. Player in-session intents
+  // 2. Add-exercise intent (both Home and Action Mode)
+  if (/\b(add|append|include)\b/.test(msg) && !/\b(swap|replace)\b/.test(msg)) {
+    let equipmentId = null;
+    if (/\b(pull-?up|pullup|chin-?up|frenchies|bar|dip|hanging)\b/.test(msg)) equipmentId = "bar";
+    else if (/\b(pinch)\b/.test(msg)) equipmentId = "pinch";
+    else if (/\b(kettlebell|kettlebells|kb)\b/.test(msg)) equipmentId = "kettlebells";
+    else if (/\b(dumbbell|dumbbells|db)\b/.test(msg)) equipmentId = "dumbbells";
+    else if (/\b(band)\b/.test(msg)) equipmentId = "band";
+    else if (/\b(bm\s*2000|beastmaker\s*2000)\b/.test(msg)) equipmentId = "bm2000";
+    else if (/\b(bm\s*1000|beastmaker\s*1000)\b/.test(msg)) equipmentId = "bm1000";
+
+    calls.push({
+      name: "add_session_exercise",
+      args: {
+        query: userMessage,
+        ...(equipmentId ? { equipmentId } : {}),
+        block: /\bwarm-?up\b/.test(msg) ? "warmup" : /\bcool-?down\b/.test(msg) ? "cooldown" : "main",
+        reason: "Added as requested",
+      },
+    });
+    return calls;
+  }
+
+  // 3. Player in-session intents
   if (surface === "player") {
     const idx = ctx.activeStationIndex ?? 0;
     if (/\b(pain|hurt|swap|replace|ache|uncomfortable|joint)\b/.test(msg)) {
@@ -208,9 +231,12 @@ export function runLocalCoachFallback({
   // Compose friendly plain-English reply
   let reply = "";
   if (surface === "player") {
+    const addCall = toolCalls.find((t) => t.name === "add_session_exercise" && t.result?.ok);
     const swapCall = toolCalls.find((t) => t.name === "swap_station_exercise" && t.result?.ok);
     const doseCall = toolCalls.find((t) => t.name === "adjust_station_dose" && t.result?.ok);
-    if (swapCall) {
+    if (addCall) {
+      reply = `Added ${addCall.result.name} to your Main block without changing your completed stations.`;
+    } else if (swapCall) {
       reply = `Swapped to ${swapCall.result.newName} so you can keep moving safely without irritating that joint.`;
     } else if (doseCall) {
       reply = `Adjusted ${doseCall.result.name || "this station"} (target RPE ${doseCall.result.targetRpe ?? "steady"}). Focus on clean reps.`;
@@ -275,6 +301,7 @@ export async function runCoachTurn({
     session: runtimeCtx.currentSession || null,
     now,
     changes: [],
+    addedExercises: [],
     guardrailsApplied: [],
     sessionConfigChanged: false,
     checkinChanged: false,
@@ -304,6 +331,7 @@ export async function runCoachTurn({
       checkIn: ctx.checkIn,
       profile: ctx.state.profile,
       changes: ctx.changes,
+      addedExercises: ctx.addedExercises,
       sessionConfigChanged: ctx.sessionConfigChanged,
       checkinChanged: ctx.checkinChanged,
       profileChanged: ctx.profileChanged,
@@ -400,6 +428,7 @@ export async function runCoachTurn({
       checkIn: ctx.checkIn,
       profile: ctx.state.profile,
       changes: ctx.changes,
+      addedExercises: ctx.addedExercises,
       sessionConfigChanged: ctx.sessionConfigChanged,
       checkinChanged: ctx.checkinChanged,
       profileChanged: ctx.profileChanged,
@@ -432,6 +461,7 @@ export async function runCoachTurn({
       checkIn: ctx.checkIn,
       profile: ctx.state.profile,
       changes: ctx.changes,
+      addedExercises: ctx.addedExercises,
       sessionConfigChanged: ctx.sessionConfigChanged,
       checkinChanged: ctx.checkinChanged,
       profileChanged: ctx.profileChanged,

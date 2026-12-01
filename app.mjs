@@ -285,6 +285,7 @@ let coachLastMeta = {
   fallbackReason: null,
 };
 let coachStationOverrides = {};
+let coachAddedExercises = [];
 let progressTimeframe = "30d";
 let progressDigest = null;
 let progressDigestBusy = false;
@@ -481,9 +482,20 @@ function getAdaptiveSession() {
     sessionEquipment: effectiveGear,
     manualSwaps,
   });
+  let session = base;
+  if (coachAddedExercises.length > 0) {
+    const nextBlocks = session.blocks.map((b, bIdx) => {
+      const extras = coachAddedExercises
+        .filter((item) => item.blockIdx === bIdx)
+        .map((item) => item.exercise)
+        .filter((ex) => !(b.exercises || []).some((e) => e.id === ex.id));
+      return extras.length ? { ...b, exercises: [...(b.exercises || []), ...extras] } : b;
+    });
+    session = { ...session, blocks: nextBlocks };
+  }
   if (Object.keys(coachStationOverrides).length > 0) {
     const validated = validateAndRepairTailoring({
-      session: base,
+      session,
       stationOverrides: coachStationOverrides,
       state,
       sessionGear: effectiveGear,
@@ -491,7 +503,7 @@ function getAdaptiveSession() {
     });
     currentAdaptive = validated.session;
   } else {
-    currentAdaptive = base;
+    currentAdaptive = session;
   }
   return currentAdaptive;
 }
@@ -613,6 +625,9 @@ async function handleCoachMessage(text, surface = "home", { explicitConfig = nul
     }
     if (res.stationOverrides) {
       coachStationOverrides = res.stationOverrides;
+    }
+    if (Array.isArray(res.addedExercises) && res.addedExercises.length > 0) {
+      coachAddedExercises = [...coachAddedExercises, ...res.addedExercises];
     }
     customizeDirty = false;
     if (res.sessionConfigChanged || res.profileChanged) {
@@ -2826,12 +2841,21 @@ function currentIntervalStep(a = activePlayer) {
 
 function getIntervalHudState(a = activePlayer) {
   if (!a) return { subphase: "work", hudText: "", statusText: "" };
+  if (a.mode === "ready") {
+    const curName = a.exercises?.[a.i]?.name || "Next station";
+    const text = `Ready · Press Start for ${curName}`;
+    return { subphase: "ready", hudText: text, statusText: text };
+  }
   if (a.mode === "prep") {
     return {
       subphase: "prep",
       hudText: a.intervalQueue ? "Get ready · structured interval queued" : "",
       statusText: "Get ready.",
     };
+  }
+  if (a.mode === "rest" && a.restAdvanceAfter && a.restNextName) {
+    const text = `Rest · Next up: ${a.restNextName}`;
+    return { subphase: "rest", hudText: text, statusText: text };
   }
   if (a.mode === "rest") {
     return {
@@ -3118,13 +3142,95 @@ function initWorkPhase() {
   playerDialog.dataset.phase = "work";
 }
 
+function getNextPlayableStationIdx(a = activePlayer) {
+  if (!a) return null;
+  let nextIdx = a.i + 1;
+  while (nextIdx < a.exercises.length && needsBoardSkip(a.exercises[nextIdx], a.accumulated)) {
+    nextIdx += 1;
+  }
+  return nextIdx < a.exercises.length ? nextIdx : null;
+}
+
+function getPlannedStationRestSec(ex, auto) {
+  const raw = auto?.nextSetTarget?.restSec ?? ex?.restSec ?? 0;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.max(10, Math.round(n)) : 0;
+}
+
+function initReadyPhase() {
+  const a = activePlayer;
+  if (!a) return;
+  const ex = a.exercises[a.i];
+  const queue = buildIntervalQueue(ex);
+  delete a.restReturnMode;
+  delete a.restAdvanceAfter;
+  delete a.restNextName;
+  a.mode = "ready";
+  a.intervalQueue = queue;
+  a.intervalIdx = 0;
+  a.sideCueFired = false;
+  a.timerTotal = queue ? queue[0].duration : ex?.seconds || 60;
+  a.timerElapsed = 0;
+  a.timerSince = performance.now();
+  a.lastBeepSec = Math.min(4, Math.ceil(a.timerTotal));
+  a.paused = true;
+  playerDialog.dataset.phase = "ready";
+}
+
+function activateNextStationReady() {
+  const a = activePlayer;
+  if (!a) return;
+  const prevIdx = a.i;
+  const nextIdx = getNextPlayableStationIdx(a);
+  if (nextIdx == null) {
+    renderDebriefScreen();
+    return;
+  }
+  a.skippedBoard = nextIdx > prevIdx + 1;
+  a.i = nextIdx;
+  initReadyPhase();
+  renderPlayerScreen();
+  playerDialog.scrollTop = 0;
+}
+
+function completeCurrentStation({ alreadyRested = false } = {}) {
+  const a = activePlayer;
+  if (!a) return;
+  const nextIdx = getNextPlayableStationIdx(a);
+  if (nextIdx == null) {
+    playChime("complete");
+    a.timerElapsed = a.timerTotal;
+    a.paused = true;
+    a.mode = "done";
+    playerDialog.dataset.phase = "done";
+    updateTimerUI();
+    updateTimerControlsUI();
+    updatePauseBtnUI();
+    return;
+  }
+  const plannedRest = alreadyRested ? 0 : getPlannedStationRestSec(a.exercises[a.i], a.autoreg[a.i]);
+  if (plannedRest > 0) {
+    playChime("rest");
+    startRestTimer(plannedRest, {
+      advanceAfter: true,
+      nextStationName: a.exercises[nextIdx]?.name || "",
+    });
+  } else {
+    playChime("complete");
+    activateNextStationReady();
+  }
+}
+
 function renderTimerControlsHTML(a, e) {
   const pauseBtn = `<button type="button" class="neutral" data-action="player-pause">${icon(a.paused ? "play" : "pause", 13)} ${a.paused ? "Resume" : "Pause"}</button>`;
+  if (a.mode === "ready") {
+    return `<button type="button" class="primary accent-cta stage-start-btn" data-action="start-station">${icon("play", 15)} Start ${escapeHtml(e?.name || "station")}</button>`;
+  }
   if (a.mode === "prep") {
     return `${pauseBtn}<button type="button" class="tiny-btn" data-action="skip-prep">Start now</button>`;
   }
   if (a.mode === "rest") {
-    return `${pauseBtn}<button type="button" class="tiny-btn" data-action="rest-plus">+15s</button><button type="button" class="tiny-btn" data-action="rest-skip">${icon("skip", 12)} Skip rest</button>`;
+    return `${pauseBtn}<button type="button" class="tiny-btn" data-action="rest-plus">+15s</button><button type="button" class="tiny-btn" data-action="rest-skip">${icon("skip", 12)} ${a.restAdvanceAfter ? "Next station" : "Skip rest"}</button>`;
   }
   if (a.mode === "done") {
     return `<button type="button" class="tiny-btn" data-action="start-rest">Rest ${e?.restSec || 60}s</button><button type="button" class="tiny-btn" data-action="interval-reset">${icon("refresh", 12)} Restart</button>`;
@@ -3167,12 +3273,14 @@ function startWorkPhase() {
   updatePauseBtnUI();
 }
 
-function startRestTimer(seconds) {
+function startRestTimer(seconds, { advanceAfter = false, nextStationName = "" } = {}) {
   if (!activePlayer) return;
-  const dur = Math.max(15, Math.round(seconds || 60));
+  const dur = Math.max(10, Math.round(seconds || 60));
   if (activePlayer.mode !== "rest") {
     activePlayer.restReturnMode = activePlayer.mode;
   }
+  activePlayer.restAdvanceAfter = Boolean(advanceAfter);
+  activePlayer.restNextName = nextStationName || "";
   activePlayer.mode = "rest";
   activePlayer.timerTotal = dur;
   activePlayer.timerElapsed = 0;
@@ -3239,14 +3347,8 @@ function advanceIntervalStep() {
     updateTimerControlsUI();
     return true;
   }
-  playChime("complete");
-  a.timerElapsed = a.timerTotal;
-  a.paused = true;
-  a.mode = "done";
-  playerDialog.dataset.phase = "done";
-  updateTimerUI();
-  updateTimerControlsUI();
-  updatePauseBtnUI();
+  const endedOnRest = curStep?.kind === "rest";
+  completeCurrentStation({ alreadyRested: endedOnRest });
   return false;
 }
 
@@ -3275,20 +3377,22 @@ function updateTimerUI() {
   if (digits.textContent !== text) digits.textContent = text;
   if (phaseEl) {
     phaseEl.textContent =
-      activePlayer.mode === "prep"
-        ? "GET READY"
-        : activePlayer.mode === "rest"
-          ? "REST"
-          : activePlayer.mode === "done"
-            ? "COMPLETE"
-            : step
-              ? step.phaseLabel
-              : "WORK";
+      activePlayer.mode === "ready"
+        ? "READY"
+        : activePlayer.mode === "prep"
+          ? "GET READY"
+          : activePlayer.mode === "rest"
+            ? "REST"
+            : activePlayer.mode === "done"
+              ? "COMPLETE"
+              : step
+                ? step.phaseLabel
+                : "WORK";
   }
   const svg = $(".timer-ring-svg", ringWrap);
   if (svg) {
     svg.dataset.mode =
-      activePlayer.mode === "prep"
+      activePlayer.mode === "prep" || activePlayer.mode === "ready"
         ? "work"
         : activePlayer.mode === "work" && step
           ? step.ringMode
@@ -3305,6 +3409,7 @@ function updateTimerUI() {
 function tickPlayer() {
   if (
     !activePlayer ||
+    activePlayer.mode === "ready" ||
     activePlayer.mode === "done" ||
     activePlayer.mode === "debrief" ||
     activePlayer.mode === "summary"
@@ -3344,23 +3449,23 @@ function tickPlayer() {
       playChime("go");
       startWorkPhase();
     } else if (prevMode === "rest") {
-      playChime("rest");
-      resumeWorkFromRest(true);
-      updateTimerUI();
-      updateTimerControlsUI();
-      updatePauseBtnUI();
-      notice("Rest complete — ready for next set!");
+      if (activePlayer.restAdvanceAfter) {
+        playChime("go");
+        activateNextStationReady();
+        notice("Rest complete — press Start when ready!");
+      } else {
+        playChime("rest");
+        resumeWorkFromRest(true);
+        updateTimerUI();
+        updateTimerControlsUI();
+        updatePauseBtnUI();
+        notice("Rest complete — ready for next set!");
+      }
     } else if (step) {
       advanceIntervalStep();
     } else {
-      playChime("complete");
       activePlayer.accumulated += activePlayer.timerTotal;
-      activePlayer.paused = true;
-      activePlayer.mode = "done";
-      playerDialog.dataset.phase = "done";
-      updateTimerUI();
-      updateTimerControlsUI();
-      updatePauseBtnUI();
+      completeCurrentStation({ alreadyRested: false });
     }
   }
 }
@@ -3442,35 +3547,37 @@ function renderPlayerScreen() {
 
     <div class="action-layout">
       <div class="action-stage-col">
-        <div id="player-3d" class="stage-viewport">${demoSVG(e.id)}</div>
+        <div class="player-stage-wrap">
+          <div id="player-3d" class="stage-viewport">${demoSVG(e.id)}</div>
+          <div class="stage-hud-top">
+            <div class="interval-hud" id="player-interval-hud" data-subphase="${escapeHtml(hud.subphase)}"${hud.hudText ? "" : " hidden"}>${escapeHtml(hud.hudText)}</div>
+            <div class="stage-target-overlay">
+              <div class="stage-target-line"><b>Target:</b> ${escapeHtml(e.dose)}${e.bothSides ? " · <b>L+R</b>" : ""}</div>
+              <div class="stage-cue-line">${escapeHtml(e.cue)}</div>
+            </div>
+          </div>
+          <div class="stage-hud-bottom">
+            <div class="radial-timer">
+              ${timerRingSVG(1, a.mode === "prep" || a.mode === "ready" ? "work" : a.mode)}
+              <div class="timer-readout">
+                <span class="timer-phase">${a.mode === "ready" ? "READY" : a.mode === "prep" ? "GET READY" : a.mode === "rest" ? "REST" : a.mode === "done" ? "COMPLETE" : "WORK"}</span>
+                <span class="timer-digits" role="timer" aria-label="Timer countdown">${a.mode === "prep" ? "3" : fmtClock(a.timerTotal)}</span>
+              </div>
+            </div>
+            <div class="timer-controls">
+              ${renderTimerControlsHTML(a, e)}
+            </div>
+          </div>
+        </div>
         ${
           boardModel
             ? `<div id="player-board" class="stage-board-wrap">${boardGuideSVG(boardModel, e.boardHoldKey || e.id)}</div>
                ${boardSpec ? `<p class="help board-hold-cue"><b>${escapeHtml(boardSpec.label)}:</b> ${escapeHtml(boardSpec.instruction)}</p>` : ""}`
             : ""
         }
-        <div class="dose" style="width:100%;">
-          <b>Cue:</b> ${escapeHtml(e.cue)}<br>
-          <b>Target:</b> ${escapeHtml(e.dose)}${
-            e.bothSides ? "<br><b>Left + right:</b> Complete the target on both sides before moving on." : ""
-          }
-        </div>
       </div>
 
       <div class="action-control-col">
-        <div class="timer-card">
-          <div class="interval-hud" id="player-interval-hud" data-subphase="${escapeHtml(hud.subphase)}"${hud.hudText ? "" : " hidden"}>${escapeHtml(hud.hudText)}</div>
-          <div class="radial-timer">
-            ${timerRingSVG(1, a.mode === "prep" ? "work" : a.mode)}
-            <div class="timer-readout">
-              <span class="timer-phase">${a.mode === "prep" ? "GET READY" : a.mode === "rest" ? "REST" : a.mode === "done" ? "COMPLETE" : "WORK"}</span>
-              <span class="timer-digits" role="timer" aria-label="Timer countdown">${a.mode === "prep" ? "3" : fmtClock(a.timerTotal)}</span>
-            </div>
-          </div>
-          <div class="timer-controls">
-            ${renderTimerControlsHTML(a, e)}
-          </div>
-        </div>
 
         <div class="rpe-slider-wrap">
           <div class="panel-head" style="margin-bottom:6px;">
@@ -3916,7 +4023,7 @@ playerDialog.addEventListener("click", async (ev) => {
     a.paused ? resumePlayer() : pausePlayer();
     updatePauseBtnUI();
     updateTimerUI();
-  } else if (action === "skip-prep") {
+  } else if (action === "skip-prep" || action === "start-station") {
     playChime("go");
     startWorkPhase();
   } else if (action === "start-rest") {
@@ -3925,10 +4032,15 @@ playerDialog.addEventListener("click", async (ev) => {
     a.timerTotal += 15;
     updateTimerUI();
   } else if (action === "rest-skip") {
-    resumeWorkFromRest(false);
-    updateTimerUI();
-    updateTimerControlsUI();
-    updatePauseBtnUI();
+    if (a.restAdvanceAfter) {
+      playChime("go");
+      activateNextStationReady();
+    } else {
+      resumeWorkFromRest(false);
+      updateTimerUI();
+      updateTimerControlsUI();
+      updatePauseBtnUI();
+    }
   } else if (action === "interval-skip") {
     advanceIntervalStep();
   } else if (action === "interval-reset") {
@@ -4019,6 +4131,43 @@ playerDialog.addEventListener("click", async (ev) => {
         if (updatedEx && curEx && updatedEx.id !== curEx.id) {
           applyLivePlayerSwap(curEx.id, updatedEx.id);
           return;
+        }
+        if (Array.isArray(res.addedExercises) && res.addedExercises.length > 0) {
+          for (const added of res.addedExercises) {
+            const exObj = {
+              ...added.exercise,
+              block: blockLabels[added.blockIdx] || blockLabels[1],
+              idx: added.blockIdx ?? 1,
+            };
+            if (a.exercises.some((x) => x.id === exObj.id)) continue;
+            // Insert after the current station (end of target block or right after a.i) without erasing completed stations
+            let insertAt = a.exercises.length;
+            for (let idx = a.exercises.length - 1; idx > a.i; idx--) {
+              if ((a.exercises[idx].idx ?? 1) === exObj.idx) {
+                insertAt = idx + 1;
+                break;
+              }
+            }
+            if (insertAt <= a.i) insertAt = Math.min(a.exercises.length, a.i + 1);
+            a.exercises.splice(insertAt, 0, exObj);
+            a.setsByIdx.splice(insertAt, 0, createInitialSetsForExercise(exObj));
+            a.autoreg.splice(insertAt, 0, null);
+            const blk = a.session?.blocks?.[exObj.idx];
+            if (blk && Array.isArray(blk.exercises)) {
+              blk.exercises.push(added.exercise);
+            }
+          }
+          // Update station counter & progress bar in place without rebuilding #player-3d or touching timer
+          const helpSpan = $(".player-top .help", playerDialog);
+          if (helpSpan) {
+            const curPrev = formatPreviousBest(curEx?.previousBest);
+            helpSpan.textContent = `Station ${a.i + 1} of ${a.exercises.length} · ${curEx?.gear || ""}${curPrev ? ` · Last best: ${curPrev}` : ""}`;
+          }
+          const progBar = $(".session-progress i", playerDialog);
+          if (progBar) {
+            progBar.style.width = `${Math.round(((a.i + 1) / a.exercises.length) * 100)}%`;
+          }
+          notice(playerCoachReply);
         }
         if (updatedEx && curEx && updatedEx.id === curEx.id) {
           const curSets = a.setsByIdx[a.i];
@@ -4120,7 +4269,14 @@ playerDialog.addEventListener("click", async (ev) => {
       a.autoreg[a.i] = loggedSets.length ? evaluateSetAutoregulation(ex, loggedSets) : null;
       if (st.logged && a.autoreg[a.i]?.status !== "stop_pain") {
         const restDur = a.autoreg[a.i]?.nextSetTarget?.restSec || ex.restSec || 60;
-        startRestTimer(restDur);
+        const allLogged = a.setsByIdx[a.i].every((s) => s.logged);
+        const nextIdx = allLogged ? getNextPlayableStationIdx(a) : null;
+        startRestTimer(
+          restDur,
+          nextIdx != null
+            ? { advanceAfter: true, nextStationName: a.exercises[nextIdx]?.name || "" }
+            : {},
+        );
       }
       renderPlayerScreen();
     }
@@ -4462,7 +4618,7 @@ window.addEventListener("keydown", (ev) => {
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (ev.code === "Space") {
       ev.preventDefault();
-      if (activePlayer.mode === "prep") {
+      if (activePlayer.mode === "prep" || activePlayer.mode === "ready") {
         playChime("go");
         startWorkPhase();
       } else if (activePlayer.mode !== "done") {
@@ -4782,6 +4938,7 @@ main.addEventListener("click", (ev) => {
     inspectedHoldKey = null;
     manualSwaps = {};
     coachStationOverrides = {};
+    coachAddedExercises = [];
     customizeDirty = true;
     persistState();
     render();

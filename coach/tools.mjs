@@ -11,6 +11,7 @@ import {
   fingerWorkouts,
   getExerciseCatalog,
   getExerciseById,
+  getExercisePrescription,
 } from "../engine.mjs";
 import {
   TRAINING_GOALS,
@@ -28,6 +29,8 @@ import {
   findSafeReplacement,
   validateAndRepairTailoring,
   ensureRequestedEquipmentInSession,
+  inferRequiredEquip,
+  isFingerHangExercise,
 } from "./validator.mjs";
 
 export const COACH_TOOL_DEFINITIONS = [
@@ -144,6 +147,28 @@ export const COACH_TOOL_DEFINITIONS = [
           reason: { type: "string" },
         },
         required: ["stationIndex"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "add_session_exercise",
+      description:
+        "Add a new exercise to the current session (defaulting to the Main block) WITHOUT erasing or altering existing/completed exercises.",
+      parameters: {
+        type: "object",
+        properties: {
+          exerciseId: { type: "string", description: "Optional valid exercise ID from search_exercises." },
+          query: { type: "string", description: "Keyword like 'pull-up', 'pull-up bar', 'pinch', 'core'." },
+          equipmentId: {
+            type: "string",
+            enum: equipment.map((e) => e.id),
+            description: "Optional equipment ID required/requested (e.g. 'bar' for pull-up bar).",
+          },
+          block: { type: "string", enum: ["warmup", "main", "cooldown"], description: "Target block (default main)." },
+          reason: { type: "string", description: "Short explanation shown on the station card." },
+        },
       },
     },
   },
@@ -497,6 +522,130 @@ export function executeCoachTool(name, args = {}, ctx) {
       targetSets: updatedSt?.targetSets,
       targetRpe: updatedSt?.targetRpe,
       targetLoadKg: updatedSt?.targetLoadKg,
+    };
+  }
+
+  if (name === "add_session_exercise") {
+    const session = ctx.session || rebuildWorkingSession(ctx).session;
+    const blockIdx = safeArgs.block === "warmup" ? 0 : safeArgs.block === "cooldown" ? 2 : 1;
+    const rawQuery = String(safeArgs.query || "").trim().toLowerCase();
+
+    let inferredEq = safeArgs.equipmentId || null;
+    if (!inferredEq && rawQuery) {
+      if (/\b(pull-?up|pullup|chin-?up|frenchies|bar|dip|hanging)\b/.test(rawQuery)) inferredEq = "bar";
+      else if (/\b(pinch)\b/.test(rawQuery)) inferredEq = "pinch";
+      else if (/\b(kettlebell|kb)\b/.test(rawQuery)) inferredEq = "kettlebells";
+      else if (/\b(dumbbell|db)\b/.test(rawQuery)) inferredEq = "dumbbells";
+      else if (/\b(band)\b/.test(rawQuery)) inferredEq = "band";
+      else if (/\b(bm\s*2000|beastmaker\s*2000)\b/.test(rawQuery)) inferredEq = "bm2000";
+      else if (/\b(bm\s*1000|beastmaker\s*1000)\b/.test(rawQuery)) inferredEq = "bm1000";
+    }
+
+    if (inferredEq) {
+      ctx.gearMode = "equipment";
+      if (!ctx.equipmentIds.includes(inferredEq)) {
+        ctx.equipmentIds = [...ctx.equipmentIds, inferredEq];
+      }
+      ctx.sessionConfigChanged = true;
+    }
+
+    const readiness = computeReadiness(ctx.checkIn, ctx.state.profile, ctx.state.sessions, ctx.now);
+    const fingerSore = Number(ctx.checkIn?.soreness?.fingers || 0) >= 2;
+    const tendonBlocked = Boolean(readiness.tendonGuardrail?.blocked || fingerSore);
+    const soreZones = new Set(
+      Object.entries(ctx.checkIn?.soreness || {})
+        .filter(([, lvl]) => Number(lvl) >= 2)
+        .map(([z]) => z),
+    );
+    const existingIds = new Set(flattenSessionStations(session).map((s) => s.id));
+
+    let chosen = safeArgs.exerciseId ? getExerciseById(safeArgs.exerciseId) : null;
+    if (chosen && tendonBlocked && isFingerHangExercise(chosen.id)) chosen = null;
+
+    if (!chosen) {
+      const catalog = getExerciseCatalog();
+      const PREFERRED_BY_EQ = {
+        bar: ["strict-pull-up", "scapular-pull-up", "lock-off-pull-up", "chin-up", "hanging-knee-to-bar", "bar-dip"],
+        pinch: ["pinch-lift", "pinch-hold", "plate-pinch"],
+      };
+
+      const isSafeAndMatch = (ex) => {
+        if (!ex) return false;
+        if (tendonBlocked && isFingerHangExercise(ex.id)) return false;
+        const prof = EXERCISE_PROFILES[ex.id];
+        if (prof?.stressZones?.some((z) => soreZones.has(z))) return false;
+        if (inferredEq && !inferRequiredEquip(ex).includes(inferredEq)) return false;
+        return true;
+      };
+
+      if (inferredEq && PREFERRED_BY_EQ[inferredEq]) {
+        for (const prefId of PREFERRED_BY_EQ[inferredEq]) {
+          const item = getExerciseById(prefId);
+          if (item && !existingIds.has(item.id) && isSafeAndMatch(item)) {
+            chosen = item;
+            break;
+          }
+        }
+      }
+
+      if (!chosen) {
+        const tokens = rawQuery
+          .replace(/[^a-z0-9\s-]/g, " ")
+          .split(/\s+/)
+          .filter((t) => t.length >= 3 && !["add", "include", "exercise", "exercises", "session", "workout", "bar"].includes(t));
+        chosen =
+          catalog.find((ex) => {
+            if (existingIds.has(ex.id) || !isSafeAndMatch(ex)) return false;
+            if (!tokens.length) return true;
+            const hay = `${ex.id} ${ex.name} ${ex.cue || ""} ${EXERCISE_PROFILES[ex.id]?.pattern || ""}`.toLowerCase();
+            return tokens.some((tk) => hay.includes(tk));
+          }) ||
+          catalog.find((ex) => !existingIds.has(ex.id) && isSafeAndMatch(ex)) ||
+          catalog.find((ex) => isSafeAndMatch(ex));
+      }
+    }
+
+    if (!chosen) {
+      return { ok: false, error: "Could not find a safe matching exercise to add." };
+    }
+
+    const preferredBoardId = ctx.equipmentIds.find((id) => id === "bm1000" || id === "bm2000");
+    const boardName = preferredBoardId === "bm2000" ? "Beastmaker 2000" : "Beastmaker 1000";
+    const rx = getExercisePrescription(
+      chosen.id,
+      180,
+      boardName,
+      ctx.sessionConfig.climbingGrade || ctx.state.profile.climbingGrade || "7a",
+      ctx.state.profile.benchmarks?.bodyweightKg || 70,
+    );
+    const newExercise = {
+      ...chosen,
+      ...(rx || {}),
+      id: chosen.id,
+      seconds: 180,
+      restSec: rx?.intervals?.setRestSec ?? rx?.intervals?.restSec ?? 60,
+      rationale: safeArgs.reason || "Added by AI Coach",
+    };
+
+    const nextBlocks = session.blocks.map((b, idx) =>
+      idx === blockIdx ? { ...b, exercises: [...(b.exercises || []), newExercise] } : b,
+    );
+    ctx.session = { ...session, blocks: nextBlocks };
+    if (!Array.isArray(ctx.addedExercises)) ctx.addedExercises = [];
+    ctx.addedExercises.push({ blockIdx, exercise: newExercise });
+    ctx.changes.push({
+      kind: "session",
+      title: `Added ${newExercise.name}`,
+      detail: blockIdx === 0 ? "Warm-up" : blockIdx === 2 ? "Cool-down" : "Main block",
+    });
+
+    return {
+      ok: true,
+      blockIdx,
+      exerciseId: newExercise.id,
+      name: newExercise.name,
+      gear: newExercise.gear,
+      dose: newExercise.dose,
     };
   }
 

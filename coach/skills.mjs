@@ -33,7 +33,8 @@ export const COACH_SKILLS = [
     shortName: "Session Architect",
     description: "Tailors discipline, duration, equipment, and station swaps using the 114-movement library.",
     instructions: [
-      "Tailor today's workout using `build_tailored_session`, `search_exercises`, `swap_station_exercise`, or `adjust_station_dose`.",
+      "Tailor today's workout using `build_tailored_session`, `add_session_exercise`, `search_exercises`, `swap_station_exercise`, or `adjust_station_dose`.",
+      "If the athlete asks to ADD or INCLUDE an exercise (e.g. pull-up bar exercise) without replacing the rest, call `add_session_exercise` so existing/completed exercises stay intact.",
       "Always honor the exact equipment the athlete requests: if they ask for Beastmaker 2000, pass `bm2000` (and NOT `bm1000`) in `equipmentIds`; if they ask for pinch block or other gear, pass it in both `equipmentIds` and `mustIncludeGear`.",
       "Only reference real exercise IDs returned by `search_exercises` or `get_athlete_context`. Never invent exercise IDs.",
       "Summarize what changed concisely in 2–4 short sentences so the athlete knows what to expect before hitting Start.",
@@ -57,6 +58,7 @@ export const COACH_SKILLS = [
     description: "Handles mid-workout pain swaps, load/rep scaling, and quick form cues.",
     instructions: [
       "The athlete is currently inside Action Mode (mid-workout). Keep your reply ultra-concise (1–2 sentences) so they can keep moving.",
+      "If they ask to add an exercise (e.g. pull-up bar, core, pinch), call `add_session_exercise` so it appends to the Main block without erasing completed stations.",
       "If they report pain or discomfort, immediately swap the current station via `swap_station_exercise` to a joint-friendly alternative.",
       "If they say it feels too hard or too easy, use `adjust_station_dose` to scale sets, target load, or target RPE immediately.",
     ].join("\n"),
