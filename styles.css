@@ -3066,3 +3066,89 @@ dialog[open]::backdrop {
   font: 760 20px/1.1 var(--mono);
   font-variant-numeric: tabular-nums;
 }
+
+.inventory-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+}
+.inv-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.discrete-load-pills {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 4px;
+}
+.equip-prompt-dialog {
+  max-width: 620px;
+  width: min(94vw, 620px);
+}
+.equip-prompt-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.equip-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+.equip-mode-card {
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-elev);
+  color: var(--ink);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.equip-mode-card span {
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.equip-mode-card.on {
+  border-color: var(--mint);
+  background: color-mix(in srgb, var(--mint) 14%, var(--bg-elev));
+}
+.equip-prompt-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.equip-preview-box {
+  padding: 12px 14px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-elev);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.equip-preview-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.equip-preview-list {
+  margin: 2px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+.equip-preview-list span {
+  color: var(--mint-ink);
+  font-family: var(--mono);
+  font-size: 12px;
+}

@@ -460,13 +460,14 @@ describe('Tier 2: Boundary Value Analysis & Negative Tests (F1–F6)', () => {
       const val = Number(app.playerDialog.querySelector(`[data-input="0:${fieldPart}"]`).value);
       assert.equal(val, 0);
 
-      // Navigate to assisted hang and step loadKg negative
+      // Navigate to assisted hang (advancing 60s per warm-up drill so >= 300s accumulates) and step loadKg negative
       let foundLoadStep = false;
-      for (let i = 0; i < 8; i++) {
+      for (let i = 0; i < 10; i++) {
         if (app.playerDialog.querySelector('[data-step="0:loadKg:-1"]')) {
           foundLoadStep = true;
           break;
         }
+        app.advanceMs(60_000);
         app.click('[data-action="player-next"]');
       }
       assert.equal(foundLoadStep, true, 'must reach assisted hang with negative loadKg stepper');
@@ -502,7 +503,7 @@ describe('Tier 2: Boundary Value Analysis & Negative Tests (F1–F6)', () => {
     try {
       app.click('[data-action="start"]');
       app.click('[data-action="skip-prep"]');
-      for (let i = 0; i < 20; i++) {
+      for (let i = 0; i < 30; i++) {
         if (app.playerDialog.querySelector('[data-action="save-debrief"]')) break;
         app.click('[data-action="player-next"]');
       }

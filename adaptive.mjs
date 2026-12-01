@@ -1,15 +1,20 @@
 import {
   buildSession,
   climbingGrades,
+  DEFAULT_EQUIPMENT_INVENTORY,
   effortLevels,
   equipment,
   fingerWorkouts,
+  formatLoadDisplay,
+  getAvailableLoads,
   getExerciseById,
   getExerciseCatalog,
   getExercisePrescription,
   getFingerHoldMeta,
+  normalizeInventory,
   plans,
   sessionVariants,
+  snapLoadToInventory,
 } from './engine.mjs';
 
 export { climbingGrades };
@@ -313,10 +318,25 @@ export const EXERCISE_PROFILES = {
   'lunge-and-reach': { pattern: 'mobility', stressZones: ['hips', 'wrists'], unit: 'reps', defaultReps: 8, metabolicWeight: 0.6, regressions: ['worlds-greatest-stretch'], progressions: [], jointFriendlySwaps: { hips: 'arm-circles', wrists: 'standing-knee-hug' } },
   'bicycle-crunch': { pattern: 'core', stressZones: ['lower_back', 'hips'], unit: 'reps', defaultReps: 14, metabolicWeight: 1.2, regressions: ['dead-bug'], progressions: ['v-up'], jointFriendlySwaps: { lower_back: 'single-leg-bridge', hips: 'tuck-hollow-hold' } },
   'chin-up': { pattern: 'pull', stressZones: ['upper_back', 'shoulders', 'elbows', 'fingers'], unit: 'reps', defaultReps: 6, metabolicWeight: 1.3, regressions: ['scapular-pull-up', 'band-row'], progressions: ['strict-pull-up', 'lock-off-pull-up'], jointFriendlySwaps: { fingers: 'band-row', elbows: 'prone-w-pull', shoulders: 'dead-bug', wrists: 'band-row' } },
-  'dumbbell-crunch': { pattern: 'core', stressZones: ['lower_back'], unit: 'reps', defaultReps: 10, metabolicWeight: 1.0, regressions: ['tuck-hollow-hold', 'dead-bug'], progressions: ['plate-sit-up'], jointFriendlySwaps: { lower_back: 'single-leg-bridge' } },
+  'dumbbell-crunch': { pattern: 'core', stressZones: ['lower_back'], unit: 'reps', defaultReps: 10, metabolicWeight: 1.0, loadEquipment: 'dumbbells', regressions: ['tuck-hollow-hold', 'dead-bug'], progressions: ['plate-sit-up'], jointFriendlySwaps: { lower_back: 'single-leg-bridge' } },
   'alternating-one-arm-hang': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows', 'shoulders'], unit: 'reps', defaultReps: 6, metabolicWeight: 1.1, gripAxis: 'half_crimp', regressions: ['scapular-pull-up'], progressions: ['strict-pull-up'], jointFriendlySwaps: { fingers: 'band-row', wrists: 'prone-w-pull', elbows: 'prone-w-pull', shoulders: 'dead-bug' } },
-  'plate-sit-up': { pattern: 'core', stressZones: ['lower_back', 'shoulders'], unit: 'reps', defaultReps: 12, metabolicWeight: 1.2, regressions: ['dumbbell-crunch', 'tuck-hollow-hold'], progressions: ['v-up'], jointFriendlySwaps: { lower_back: 'single-leg-bridge', shoulders: 'tuck-hollow-hold' } },
+  'plate-sit-up': { pattern: 'core', stressZones: ['lower_back', 'shoulders'], unit: 'reps', defaultReps: 12, metabolicWeight: 1.2, loadEquipment: 'plates', regressions: ['dumbbell-crunch', 'tuck-hollow-hold'], progressions: ['v-up'], jointFriendlySwaps: { lower_back: 'single-leg-bridge', shoulders: 'tuck-hollow-hold' } },
   'squat-reverse-lunge': { pattern: 'squat', stressZones: ['knees', 'hips'], unit: 'reps', defaultReps: 8, metabolicWeight: 1.3, regressions: ['bodyweight-squat', 'reverse-lunge'], progressions: ['split-squat', 'jump-lunge'], jointFriendlySwaps: { knees: 'single-leg-bridge', hips: 'dead-bug' } },
+
+  // Active warm-ups & weighted/pulley drills (13)
+  'diving-push-up': { pattern: 'mobility', stressZones: ['wrists', 'shoulders'], unit: 'reps', defaultReps: 8, metabolicWeight: 0.8, regressions: ['down-dog-to-cobra'], progressions: ['push-up'], jointFriendlySwaps: { wrists: 'cobra-stretch', shoulders: 'cat-cow' } },
+  '90-to-90': { pattern: 'mobility', stressZones: ['hips'], unit: 'reps', defaultReps: 8, metabolicWeight: 0.4, regressions: ['open-book'], progressions: [], jointFriendlySwaps: { hips: 'open-book' } },
+  'kb-swing': { pattern: 'hinge', stressZones: ['hips', 'lower_back'], unit: 'reps', defaultReps: 12, metabolicWeight: 1.7, isExplosive: true, loadEquipment: 'kettlebells', regressions: ['kb-rdl', 'single-leg-bridge'], progressions: [], jointFriendlySwaps: { lower_back: 'single-leg-bridge', hips: 'dead-bug' } },
+  'kb-goblet-squat': { pattern: 'squat', stressZones: ['knees', 'hips'], unit: 'reps', defaultReps: 10, metabolicWeight: 1.4, loadEquipment: 'kettlebells', regressions: ['bodyweight-squat'], progressions: ['db-split-squat'], jointFriendlySwaps: { knees: 'single-leg-bridge', hips: 'dead-bug' } },
+  'kb-rdl': { pattern: 'hinge', stressZones: ['hips', 'lower_back'], unit: 'reps', defaultReps: 10, metabolicWeight: 1.3, loadEquipment: 'kettlebells', regressions: ['single-leg-bridge'], progressions: ['kb-swing'], jointFriendlySwaps: { lower_back: 'single-leg-bridge', hips: 'dead-bug' } },
+  'kb-row': { pattern: 'pull', stressZones: ['upper_back', 'shoulders', 'elbows'], unit: 'reps', defaultReps: 8, metabolicWeight: 1.2, loadEquipment: 'kettlebells', regressions: ['prone-w-pull'], progressions: [], jointFriendlySwaps: { elbows: 'prone-w-pull', shoulders: 'dead-bug', upper_back: 'dead-bug' } },
+  'db-split-squat': { pattern: 'squat', stressZones: ['knees', 'hips'], unit: 'reps', defaultReps: 8, metabolicWeight: 1.4, loadEquipment: 'dumbbells', regressions: ['split-squat', 'reverse-lunge'], progressions: ['bulgarian-split-squat'], jointFriendlySwaps: { knees: 'single-leg-bridge', hips: 'dead-bug' } },
+  'db-row': { pattern: 'pull', stressZones: ['upper_back', 'shoulders', 'elbows', 'lower_back'], unit: 'reps', defaultReps: 10, metabolicWeight: 1.3, loadEquipment: 'dumbbells', regressions: ['prone-w-pull'], progressions: [], jointFriendlySwaps: { lower_back: 'prone-w-pull', elbows: 'prone-w-pull', shoulders: 'dead-bug' } },
+  'db-floor-press': { pattern: 'push', stressZones: ['shoulders', 'elbows'], unit: 'reps', defaultReps: 10, metabolicWeight: 1.2, loadEquipment: 'dumbbells', regressions: ['push-up'], progressions: [], jointFriendlySwaps: { shoulders: 'dead-bug', elbows: 'forearm-plank' } },
+  'plate-goblet-squat': { pattern: 'squat', stressZones: ['knees', 'hips'], unit: 'reps', defaultReps: 10, metabolicWeight: 1.3, loadEquipment: 'plates', regressions: ['bodyweight-squat'], progressions: [], jointFriendlySwaps: { knees: 'single-leg-bridge', hips: 'dead-bug' } },
+  'plate-halo': { pattern: 'mobility', stressZones: ['shoulders'], unit: 'reps', defaultReps: 8, metabolicWeight: 0.9, loadEquipment: 'plates', regressions: ['arm-circles'], progressions: [], jointFriendlySwaps: { shoulders: 'dead-bug' } },
+  'pulley-lat-pulldown': { pattern: 'pull', stressZones: ['upper_back', 'shoulders', 'elbows'], unit: 'reps', defaultReps: 10, metabolicWeight: 1.3, loadEquipment: 'pulley', regressions: ['band-row', 'prone-w-pull'], progressions: ['strict-pull-up'], jointFriendlySwaps: { elbows: 'prone-w-pull', shoulders: 'dead-bug', upper_back: 'dead-bug' } },
+  'pulley-cable-row': { pattern: 'pull', stressZones: ['upper_back', 'shoulders', 'elbows'], unit: 'reps', defaultReps: 10, metabolicWeight: 1.2, loadEquipment: 'pulley', regressions: ['band-row', 'prone-w-pull'], progressions: ['pulley-lat-pulldown'], jointFriendlySwaps: { elbows: 'prone-w-pull', shoulders: 'dead-bug', upper_back: 'dead-bug' } },
 };
 
 const VALID_PLAN_IDS = new Set(plans.map(p => p.id));
@@ -372,6 +392,11 @@ function hasEquipmentFor(exerciseId, equipmentIds) {
   if (item.gear === 'Pull-up bar') return gear.has('bar');
   if (item.gear === 'Resistance band') return gear.has('band');
   if (item.gear === 'Pinch block') return gear.has('pinch');
+  if (item.gear === 'Weight plates') return gear.has('plates');
+  if (item.gear === 'Dumbbells') return gear.has('dumbbells');
+  if (item.gear === 'Kettlebells') return gear.has('kettlebells');
+  if (item.gear === 'Weighted vest') return gear.has('vest');
+  if (item.gear === 'Pulley + bar') return gear.has('pulley');
   if (item.isHang || item.gear.startsWith('Beastmaker')) return gear.has('bm1000') || gear.has('bm2000');
   return true;
 }
@@ -480,6 +505,7 @@ export function createDefaultProfile(legacySetup = {}) {
       : 3,
     sessionMinutes,
     equipment: equip,
+    inventory: normalizeInventory(setup.inventory),
     handstandStage,
     fingerWorkout,
     benchmarks: {
@@ -1280,10 +1306,14 @@ export function buildAdaptiveSession({
   effortId,
   fingerWorkoutId,
   climbingGrade,
+  sessionEquipment,
   manualSwaps = {},
   now = Date.now(),
 } = {}) {
   const profile = createDefaultProfile(profileInput);
+  const activeEquipment = Array.isArray(sessionEquipment)
+    ? sessionEquipment.filter(id => VALID_EQUIP_IDS.has(id))
+    : profile.equipment;
   const hasValidMesocycle = Boolean(
     mesoInput &&
     typeof mesoInput === 'object' &&
@@ -1314,9 +1344,9 @@ export function buildAdaptiveSession({
   const chosenFingerWorkout = VALID_FINGER_IDS.has(fingerWorkoutId) ? fingerWorkoutId : profile.fingerWorkout;
   const chosenGrade = VALID_GRADE_IDS.has(climbingGrade) ? climbingGrade : (profile.climbingGrade || '7a');
   const bw = profile.benchmarks.bodyweightKg || 70;
-  const boardName = profile.equipment.includes('bm1000')
+  const boardName = activeEquipment.includes('bm1000')
     ? 'Beastmaker 1000'
-    : profile.equipment.includes('bm2000')
+    : activeEquipment.includes('bm2000')
       ? 'Beastmaker 2000'
       : null;
 
@@ -1334,13 +1364,14 @@ export function buildAdaptiveSession({
   const baseBlocks = buildSession(
     chosenPlanId,
     chosenMinutes,
-    profile.equipment,
+    activeEquipment,
     profile.handstandStage,
     chosenVariant,
     effectiveEffort,
     chosenFingerWorkout,
     chosenGrade,
     bw,
+    profile.inventory,
   );
 
   const adaptations = [];
@@ -1510,7 +1541,58 @@ export function buildAdaptiveSession({
             }
           }
           const prevLoadKg = finiteNum(exHistoryState?.lastLoadKg, null);
-          if (prevLoadKg != null && prevLoadKg > 0) {
+          if (current.loadEquipment && current.recommendedLoadKg != null) {
+            const avail = Array.isArray(current.availableLoadsKg) && current.availableLoadsKg.length
+              ? current.availableLoadsKg
+              : getAvailableLoads(current.loadEquipment, profile.inventory, {
+                  singlePlate: Boolean(current.loadSinglePlate),
+                  pair: Boolean(current.loadPair),
+                });
+            const baseKg = Number(current.recommendedLoadKg);
+            const repLoadAdj = finiteNum(exHistoryState?.loadAdjustmentKg, 0);
+            let desiredKg = baseKg + (isDeload ? 0 : repLoadAdj);
+            if (isDeload && avail.length > 1) {
+              const curIdx = avail.indexOf(snapLoadToInventory(baseKg, current.loadEquipment, profile.inventory, {
+                singlePlate: Boolean(current.loadSinglePlate),
+                pair: Boolean(current.loadPair),
+              }));
+              if (curIdx > 0) desiredKg = avail[curIdx - 1];
+            }
+            const snappedKg = avail.length
+              ? snapLoadToInventory(desiredKg, current.loadEquipment, profile.inventory, {
+                  singlePlate: Boolean(current.loadSinglePlate),
+                  pair: Boolean(current.loadPair),
+                })
+              : roundHalf(desiredKg);
+            targetLoadKg = snappedKg;
+            const opts = { singlePlate: Boolean(current.loadSinglePlate), pair: Boolean(current.loadPair) };
+            const loadDisplay = formatLoadDisplay(snappedKg, current.loadEquipment, opts);
+            const prefix = current.vestLoaded ? `Weighted vest (${loadDisplay})` : loadDisplay;
+            let nextDose = String(current.dose || '');
+            if (/^Weighted vest \([^)]+\): /.test(nextDose)) {
+              nextDose = nextDose.replace(/^Weighted vest \([^)]+\): /, `${prefix}: `);
+            } else if (/^[^:]+: /.test(nextDose) && current.loadDisplay) {
+              nextDose = nextDose.replace(/^[^:]+: /, `${prefix}: `);
+            } else {
+              nextDose = `${prefix}: ${nextDose}`;
+            }
+            current = {
+              ...current,
+              recommendedLoadKg: snappedKg,
+              availableLoadsKg: avail,
+              loadDisplay,
+              dose: nextDose,
+            };
+            if (snappedKg !== baseKg) {
+              const diff = roundHalf(snappedKg - baseKg);
+              deltas.push(`${diff > 0 ? '+' : ''}${diff} kg ${isDeload ? 'deload' : 'load'}`);
+              rationaleParts.push(
+                diff > 0
+                  ? `Stepped up to ${loadDisplay} based on clean RPE in your last session.`
+                  : `Stepped down to ${loadDisplay} for ${isDeload ? 'deload recovery' : 'current readiness'}.`,
+              );
+            }
+          } else if (prevLoadKg != null && prevLoadKg > 0) {
             const repLoadAdj = finiteNum(exHistoryState?.loadAdjustmentKg, 0);
             targetLoadKg = roundHalf(prevLoadKg + (isDeload ? 0 : repLoadAdj));
           }
@@ -1665,7 +1747,7 @@ export function buildAdaptiveSession({
         rationale: rationaleParts.length ? rationaleParts.join(' ') : null,
         deltas,
         previousBest: getPreviousBest(current.id, history),
-        alternatives: buildAlternatives(current.id, profile.equipment, heavyFingerBlocked),
+        alternatives: buildAlternatives(current.id, activeEquipment, heavyFingerBlocked),
       };
     };
 
@@ -1729,24 +1811,24 @@ export function buildAdaptiveSession({
       }
 
       if (isMainBlock && !manuallySwapped) {
-        // 2. Enforce Beastmaker 2x/week + 36h tendon guardrail unconditionally on heavy hangs
-        if (heavyFingerBlocked && HEAVY_FINGER_IDS.has(current.id)) {
+        // 2. Enforce Beastmaker 2x/week + 36h tendon guardrail unconditionally on heavy hangs, and protect ramp hangs when fingers are sore/blocked
+        if ((heavyFingerBlocked && HEAVY_FINGER_IDS.has(current.id)) || ((heavyFingerBlocked || fingerFlagged) && current.id === 'bm-ramp-hang')) {
           const cached = originKey && circuitSwapByOrigin.get(originKey);
-          const safeId = cached ? cached.id : chooseGuardrailSafeId(profile.equipment, readiness.flaggedZones, usedIds);
+          const safeId = cached ? cached.id : chooseGuardrailSafeId(activeEquipment, readiness.flaggedZones, usedIds);
           usedIds.add(safeId);
           if (originKey && !cached) circuitSwapByOrigin.set(originKey, { id: safeId, reason: readiness.fingerGuardrail.reason });
           current = applySwappedExerciseMeta(current, getExerciseById(safeId), boardName, chosenGrade, bw);
           swapped = true;
-          tendonGuardrailTriggered = true;
-          swapReason = readiness.fingerGuardrail.reason;
-          deltas.push('Tendon guardrail');
-          rationaleParts.push('Replaced heavy hang to respect the 2x/week Beastmaker tendon recovery cap.');
+          if (heavyFingerBlocked) tendonGuardrailTriggered = true;
+          swapReason = heavyFingerBlocked ? readiness.fingerGuardrail.reason : 'Replaced Beastmaker ramp hang to protect sore fingers.';
+          deltas.push(heavyFingerBlocked ? 'Tendon guardrail' : 'Swapped (fingers)');
+          rationaleParts.push(heavyFingerBlocked ? 'Replaced heavy hang to respect the 2x/week Beastmaker tendon recovery cap.' : swapReason);
         } else if (!swapped) {
           // 3. Apply joint-friendly swap for sore zones (level >= 2) or constraints
           const cached = originKey && circuitSwapByOrigin.get(originKey);
           const safeSwap = cached
             ? { id: cached.id, entry: getExerciseById(cached.id), reason: cached.reason, triggerZone: cached.triggerZone }
-            : chooseSafeSwap(current.id, readiness.flaggedZones, profile.equipment, usedIds, heavyFingerBlocked);
+            : chooseSafeSwap(current.id, readiness.flaggedZones, activeEquipment, usedIds, heavyFingerBlocked);
           if (safeSwap && safeSwap.entry) {
             usedIds.add(safeSwap.id);
             if (originKey && !cached) {
@@ -2171,6 +2253,13 @@ export function recordCompletedSession(stateInput, sessionPayload) {
     let summary = 'Hold current targets';
     let reason = `Average RPE ${avgRpe.toFixed(1)} was right on target.`;
 
+    const hasDiscreteLoad = Boolean(prof.loadEquipment || ex.loadEquipment || (Array.isArray(ex.availableLoadsKg) && ex.availableLoadsKg.length > 0));
+    const discreteLoads = hasDiscreteLoad
+      ? (Array.isArray(ex.availableLoadsKg) && ex.availableLoadsKg.length
+          ? ex.availableLoadsKg
+          : getAvailableLoads(prof.loadEquipment || ex.loadEquipment, nextProfile.inventory))
+      : [];
+
     if (hadPain) {
       direction = 'swap';
       repAdjustment = Math.max(-2, repAdjustment - 1);
@@ -2182,6 +2271,19 @@ export function recordCompletedSession(stateInput, sessionPayload) {
         loadAdjustmentKg = roundHalf(loadAdjustmentKg + 1.5);
         summary = `+1.5 kg next hang session`;
         reason = `Completed sets cleanly at avg RPE ${avgRpe.toFixed(1)} — ready for a tendon-safe load bump.`;
+      } else if (hasDiscreteLoad && discreteLoads.length > 1) {
+        const refLoad = maxLoad ?? finiteNum(ex.targetLoadKg, discreteLoads[0]);
+        const nextHigher = discreteLoads.find(w => w > refLoad + 1e-6);
+        const stepDelta = nextHigher != null ? roundHalf(nextHigher - refLoad) : 0;
+        if (stepDelta > 0) {
+          loadAdjustmentKg = roundHalf(loadAdjustmentKg + stepDelta);
+          summary = `+${stepDelta} kg (${nextHigher} kg) next session`;
+          reason = `Hit ${refLoad} kg cleanly at avg RPE ${avgRpe.toFixed(1)} — stepping up to ${nextHigher} kg next time.`;
+        } else {
+          repAdjustment = Math.min(6, repAdjustment + 1);
+          summary = `+1 rep per set next time`;
+          reason = `Hit top weight cleanly at avg RPE ${avgRpe.toFixed(1)} — adding +1 rep per set.`;
+        }
       } else if (prof.unit === 'reps') {
         repAdjustment = Math.min(6, repAdjustment + 1);
         summary = `+1 rep per set next time`;
@@ -2197,6 +2299,20 @@ export function recordCompletedSession(stateInput, sessionPayload) {
         loadAdjustmentKg = roundHalf(Math.max(-5, loadAdjustmentKg - 1.5));
         summary = `-1.5 kg next hang session`;
         reason = `Avg RPE ${avgRpe.toFixed(1)} was near maximal — dialing back slightly to protect finger pulleys.`;
+      } else if (hasDiscreteLoad && discreteLoads.length > 1) {
+        const refLoad = maxLoad ?? finiteNum(ex.targetLoadKg, discreteLoads[0]);
+        const lowerOpts = discreteLoads.filter(w => w < refLoad - 1e-6);
+        const prevLower = lowerOpts.length ? lowerOpts[lowerOpts.length - 1] : null;
+        const stepDelta = prevLower != null ? roundHalf(refLoad - prevLower) : 0;
+        if (stepDelta > 0) {
+          loadAdjustmentKg = roundHalf(loadAdjustmentKg - stepDelta);
+          summary = `-${stepDelta} kg (${prevLower} kg) next session`;
+          reason = `Avg RPE ${avgRpe.toFixed(1)} was very high — stepping down to ${prevLower} kg next time.`;
+        } else {
+          repAdjustment = Math.max(-3, repAdjustment - 1);
+          summary = `-1 rep per set next time`;
+          reason = `Avg RPE ${avgRpe.toFixed(1)} was very high — trimming target to restore bar speed & form.`;
+        }
       } else if (prof.unit === 'reps') {
         repAdjustment = Math.max(-3, repAdjustment - 1);
         summary = `-1 rep per set next time`;

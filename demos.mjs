@@ -1012,6 +1012,122 @@ add('kneeling-lat-stretch', rep(
       seconds: 5.6, still: 3,
     });
   }
+
+  // 13 new active warm-up & weighted/pulley exercises
+  {
+    const dp0 = side([162, 120, 136, 98], [182, 140, 202, 169], [112, 128, 88, 169, 76, 170]);
+    const dpLo = side([164, 144, 134, 150], [182, 160, 202, 169], [104, 160, 74, 169, 64, 170]);
+    const dpUp = side([174, 122, 136, 154], [184, 144, 202, 169], [104, 164, 74, 169, 64, 170]);
+    add('diving-push-up', [dp0, dpLo, dpUp, dpLo, dp0], {
+      scenery: mat, seconds: 4.2, still: 1,
+    });
+  }
+
+  {
+    const n90L = figure([150, 114, 162, 124, 174, 122], [148, 158, 126, 142, 108, 160, 100, 164],
+      [172, 114, 184, 124, 194, 122], [168, 158, 192, 152, 212, 164, 222, 166]);
+    const n90Mid = figure([150, 114, 160, 122, 170, 120], [148, 158, 138, 126, 138, 164, 134, 170],
+      [172, 114, 182, 122, 192, 120], [168, 158, 182, 126, 182, 164, 186, 170]);
+    const n90R = mirror2D(n90L);
+    add('90-to-90', [n90L, n90Mid, n90R, n90Mid, n90L], {
+      view: 'front', scenery: mat, seconds: 4.4, still: 0,
+    });
+  }
+
+  {
+    const kbAttr = `<path d="M-4,-6 A4,4 0 1,1 4,-6" fill="none" stroke="${ink}" stroke-width="2"/><circle cx="0" cy="2" r="6" fill="${orange}"/>`;
+    const kbs0 = side([140, 86, 120, 116], [146, 114, 152, 140], [140, 142, 156, 170, 170, 170]);
+    const kbs1 = side([160, 62, 156, 104], [186, 68, 212, 72], [158, 136, 158, 170, 172, 170]);
+    add('kb-swing', rep(kbs0, kbs1), {
+      seconds: 2.8, still: 1,
+      gear: ({ at }) => at(p => p[0][2], kbAttr),
+    });
+
+    const kbg0 = side([160, 62, 155, 104], [174, 80, 182, 70], [158, 136, 158, 170, 172, 170]);
+    const kbg1 = side([154, 96, 126, 129], [168, 110, 178, 100], [162, 136, 158, 170, 172, 170]);
+    add('kb-goblet-squat', rep(kbg0, kbg1), {
+      seconds: 3.4, still: 1,
+      gear: ({ at }) => at(p => p[0][2], kbAttr),
+    });
+
+    const kbr0 = side([160, 62, 156, 104], [166, 86, 172, 110], [158, 136, 158, 170, 172, 170]);
+    const kbr1 = side([182, 92, 136, 106], [180, 118, 178, 142], [150, 136, 156, 170, 170, 170]);
+    add('kb-rdl', rep(kbr0, kbr1), {
+      seconds: 3.6, still: 1,
+      gear: ({ at }) => at(p => p[0][2], kbAttr),
+    });
+
+    const kbRow0 = side([174, 88, 134, 106], [172, 114, 172, 142], [160, 136, 166, 170, 180, 170], [172, 106, 166, 128], [134, 138, 122, 170, 136, 170]);
+    const kbRow1 = side([174, 88, 134, 106], [154, 96, 166, 112], [160, 136, 166, 170, 180, 170], [172, 106, 166, 128], [134, 138, 122, 170, 136, 170]);
+    add('kb-row', rep(kbRow0, kbRow1), {
+      seconds: 3.0, still: 1,
+      gear: ({ at }) => at(p => p[0][2], kbAttr),
+    });
+  }
+
+  {
+    const dbAttr = `<rect x="-6" y="-3" width="12" height="6" rx="2" fill="${ink}"/><circle cx="-5" cy="0" r="4" fill="${orange}"/><circle cx="5" cy="0" r="4" fill="${orange}"/>`;
+    const dbs0 = side([156, 66, 152, 106], [158, 90, 160, 116], [164, 138, 166, 170, 180, 170], [148, 90, 150, 116], [128, 138, 118, 169, 130, 170]);
+    const dbs1 = side([150, 96, 146, 136], [152, 120, 154, 146], [170, 140, 166, 170, 180, 170], [142, 120, 144, 146], [126, 158, 106, 164, 116, 170]);
+    add('db-split-squat', rep(dbs0, dbs1), {
+      seconds: 3.6, still: 1,
+      gear: ({ at }) => at(p => p[0][2], dbAttr) + at(p => p[2][2], dbAttr),
+    });
+
+    const dbr0 = side([176, 86, 138, 104], [174, 112, 174, 140], [154, 136, 158, 170, 172, 170]);
+    const dbr1 = side([176, 86, 138, 104], [152, 92, 166, 108], [154, 136, 158, 170, 172, 170]);
+    add('db-row', rep(dbr0, dbr1), {
+      seconds: 3.2, still: 1,
+      gear: ({ at }) => at(p => p[0][2], dbAttr),
+    });
+
+    const dbf0 = side([122, 162, 160, 162], [102, 166, 104, 142], [182, 132, 204, 169, 218, 170]);
+    const dbf1 = side([122, 162, 160, 162], [122, 138, 122, 112], [182, 132, 204, 169, 218, 170]);
+    add('db-floor-press', rep(dbf0, dbf1), {
+      scenery: mat, seconds: 3.2, still: 1,
+      gear: ({ at }) => at(p => p[0][2], dbAttr),
+    });
+  }
+
+  {
+    const plAttr = `<ellipse rx="9" ry="3.5" fill="${ink}" stroke="${orange}" stroke-width="1.3"/>`;
+    const pgs0 = side([160, 62, 156, 104], [174, 82, 184, 72], [158, 136, 158, 170, 172, 170]);
+    const pgs1 = side([154, 98, 126, 130], [168, 112, 180, 102], [164, 136, 158, 170, 172, 170]);
+    add('plate-goblet-squat', rep(pgs0, pgs1), {
+      seconds: 3.4, still: 1,
+      gear: ({ at }) => at(p => p[0][2], plAttr),
+    });
+
+    const ph0 = figure([148, 66, 138, 76, 152, 68], [152, 106, 150, 138, 150, 170, 142, 170],
+      [172, 66, 182, 76, 168, 68], [168, 106, 170, 138, 170, 170, 178, 170]);
+    const phL = figure([148, 66, 130, 56, 146, 46], [152, 106, 150, 138, 150, 170, 142, 170],
+      [172, 66, 174, 52, 154, 46], [168, 106, 170, 138, 170, 170, 178, 170]);
+    const phR = mirror2D(phL);
+    add('plate-halo', [ph0, phL, ph0, phR, ph0], {
+      view: 'front', seconds: 4.0, still: 1,
+      gear: ({ at }) => at(p => p[0][2], plAttr),
+    });
+  }
+
+  {
+    const pulleyAnchor = `<line x1="160" y1="10" x2="160" y2="28" stroke="${rail}" stroke-width="2"/><circle cx="160" cy="24" r="4" fill="${ink}"/>`;
+    const plp0 = figure([146, 102, 142, 74, 140, 46], [152, 142, 146, 166, 136, 168, 130, 170],
+      [174, 102, 178, 74, 180, 46], [168, 142, 174, 166, 184, 168, 190, 170]);
+    const plp1 = figure([146, 102, 128, 106, 140, 88], [152, 142, 146, 166, 136, 168, 130, 170],
+      [174, 102, 192, 106, 180, 88], [168, 142, 174, 166, 184, 168, 190, 170]);
+    add('pulley-lat-pulldown', rep(plp0, plp1), {
+      view: 'front', scenery: mat + pulleyAnchor, seconds: 3.4, still: 1,
+      gear: ({ at }) => at(p => [(p[0][2][0] + p[2][2][0]) / 2, p[0][2][1]], `<line x1="-22" y1="0" x2="22" y2="0" stroke="${ink}" stroke-width="3" stroke-linecap="round"/>`),
+    });
+
+    const pcr0 = side([132, 120, 132, 162], [158, 122, 186, 122], [162, 152, 192, 166, 202, 154]);
+    const pcr1 = side([126, 120, 132, 162], [114, 136, 140, 132], [162, 152, 192, 166, 202, 154]);
+    add('pulley-cable-row', rep(pcr0, pcr1), {
+      scenery: mat + `<line x1="214" y1="122" x2="232" y2="122" stroke="${rail}" stroke-width="2"/><circle cx="234" cy="122" r="4" fill="${ink}"/>`,
+      seconds: 3.2, still: 1,
+      gear: ({ at }) => at(p => p[0][2], `<line x1="0" y1="-8" x2="0" y2="8" stroke="${ink}" stroke-width="3" stroke-linecap="round"/>`),
+    });
+  }
 }
 
 const style = `<style>

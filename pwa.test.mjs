@@ -471,8 +471,13 @@ function createMiniDom() {
 }
 
 let harnessSeq = 0;
-async function bootAppHarness({ hash = '#today', setup = null, adaptiveState = null, checkinState = null } = {}) {
+async function bootAppHarness({ hash = '#today', setup = null, adaptiveState = null, checkinState = null, withEquipPrompt = false } = {}) {
   const doc = createMiniDom();
+  if (withEquipPrompt) {
+    const ep = doc.createElement('dialog');
+    ep.setAttribute('id', 'equip-prompt');
+    doc.body.appendChild(ep);
+  }
   const store = new Map();
   if (setup) store.set('fieldwork.setup', JSON.stringify(setup));
   if (adaptiveState) store.set('fieldwork.adaptive.v2', typeof adaptiveState === 'string' ? adaptiveState : JSON.stringify(adaptiveState));
@@ -768,6 +773,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       assert.match(app.main.textContent, /BW 68 kg/);
       assert.match(app.main.textContent, /Sweat \d+\/100/);
       app.main.querySelector('[data-finger-workout="a"]').click();
+      app.main.querySelector('[data-station="7"]')?.click();
       assert.match(app.main.textContent, /\+\d+% BW/);
 
       // Switch to Workout D (7:3 repeaters) and run Action Mode repeater check
@@ -983,7 +989,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       }
       const expectedMins = Math.floor(workSec / 60);
       const expectedSecs = workSec % 60;
-      const expectedText = expectedSecs ? `${expectedMins}m ${expectedSecs}s timed` : `${expectedMins} min timed`;
+      const expectedText = expectedSecs ? `${expectedMins ? `${expectedMins}m ` : ''}${expectedSecs}s timed` : `${expectedMins} min timed`;
       assert.ok(app.playerDialog.textContent.includes(expectedText), `expected "${expectedText}" in debrief, got: ${app.playerDialog.textContent}`);
     } finally {
       app.cleanup();
@@ -1129,11 +1135,11 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       app.main.querySelector('[data-action="start"]').click();
       app.playerDialog.querySelector('[data-action="skip-prep"]').click();
 
-      // Advance past the 4 warm-up exercises with < 600s accumulated
-      for (let i = 0; i < 4; i++) {
+      // Advance past the 6 warm-up exercises with < 300s accumulated
+      for (let i = 0; i < 6; i++) {
         app.playerDialog.querySelector('[data-action="player-next"]').click();
       }
-      assert.match(app.playerDialog.textContent, /Board hangs skipped: complete at least 10 minutes of timed warm-up first\./);
+      assert.match(app.playerDialog.textContent, /Board hangs skipped: complete at least 5 minutes of active warm-up/);
       assert.match(app.playerDialog.querySelector('#player-title').textContent, /Pinch block/i);
     } finally {
       app.cleanup();
@@ -1164,10 +1170,10 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       const skippedAtTitle = app.playerDialog.querySelector('#player-title').textContent.trim();
       assert.doesNotMatch(skippedAtTitle, /Beastmaker/i);
 
-      // Stepping backward with accumulated < 600 must NOT land on Beastmaker max hang
+      // Stepping backward with accumulated < 300 must skip Beastmaker hangs and land on the last warm-up drill
       app.playerDialog.querySelector('[data-action="player-prev"]').click();
       const prevTitle = app.playerDialog.querySelector('#player-title').textContent.trim();
-      assert.match(prevTitle, /Beastmaker ramp hang/i);
+      assert.doesNotMatch(prevTitle, /Beastmaker/i);
       assert.doesNotMatch(app.playerDialog.textContent, /Board hangs skipped/i);
 
       // 2. Modal-behind-modal shortcut isolation: ArrowRight / Space ignored while viewerDialog or cmdkDialog is open
@@ -1476,7 +1482,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       });
       const mergedEx = adapted.blocks[1].exercises.find((e) => e.id === 'bm-max-hang');
       assert.ok(mergedEx);
-      assert.equal(mergedEx.seconds, 230);
+      assert.equal(mergedEx.seconds, 245);
       assert.ok(mergedEx.restSec >= 90, `expected restSec >= 90, got ${mergedEx.restSec}`);
 
       const queue = swapApp.appMod.buildIntervalQueue(mergedEx);
@@ -1579,7 +1585,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       const beforeMatch = beforeHelp.match(/Station (\d+) of (\d+)/);
       assert.ok(beforeMatch, `expected Station X of Y, got "${beforeHelp}"`);
       const totalBefore = Number(beforeMatch[2]);
-      assert.equal(totalBefore, 21);
+      assert.equal(totalBefore, 23);
 
       app.playerDialog.querySelector('[data-action="player-swap"]').click();
       const resetBtn = app.viewerDialog.querySelector('[data-apply-swap="frenchies:__reset__"]');
@@ -1620,7 +1626,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
         app.playerDialog.querySelector('[data-action="player-next"]').click();
       }
       assert.deepEqual(restoredRounds, [1, 2, 3, 4], 'all 4 rounds of Frenchie pull-ups must be restored');
-      assert.equal(totalRestoredSec, 210, 'restored rounds must preserve full 210s circuit budget (53+53+52+52)');
+      assert.equal(totalRestoredSec, 225, 'restored rounds must preserve full 225s circuit budget');
     } finally {
       app.cleanup();
     }
@@ -1681,18 +1687,20 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       app.main.querySelector('[data-gear="bar"]').click();
       app.main.querySelector('[data-gear="band"]').click();
 
-      for (const gid of ['none', 'bm1000', 'bm2000', 'pinch', 'bar', 'band']) {
+      for (const gid of ['bm1000', 'bm2000', 'pinch', 'bar', 'band']) {
         const btn = app.main.querySelector(`.hardware-pills [data-gear="${gid}"]`);
         assert.equal(btn?.getAttribute('aria-pressed'), 'true', `expected ${gid} to stay selected in multi-select mode`);
       }
+      assert.equal(app.main.querySelector('.hardware-pills [data-gear="none"]').getAttribute('aria-pressed'), 'false');
 
-      // Clicking BW toggles BW without clearing selected equipment
+      // Clicking BW only switches to bodyweight-only mode without erasing saved profile equipment, and clicking it again restores equipment
+      app.main.querySelector('[data-gear="none"]').click();
+      assert.equal(app.main.querySelector('.hardware-pills [data-gear="none"]').getAttribute('aria-pressed'), 'true');
+      assert.equal(app.main.querySelector('.hardware-pills [data-gear="bm1000"]').getAttribute('aria-pressed'), 'false');
       app.main.querySelector('[data-gear="none"]').click();
       assert.equal(app.main.querySelector('.hardware-pills [data-gear="none"]').getAttribute('aria-pressed'), 'false');
       assert.equal(app.main.querySelector('.hardware-pills [data-gear="bm1000"]').getAttribute('aria-pressed'), 'true');
       assert.equal(app.main.querySelector('.hardware-pills [data-gear="bm2000"]').getAttribute('aria-pressed'), 'true');
-      app.main.querySelector('[data-gear="none"]').click();
-      assert.equal(app.main.querySelector('.hardware-pills [data-gear="none"]').getAttribute('aria-pressed'), 'true');
 
       // Switching to cali with bm1000/bm2000 selected must hide #stage-board
       app.main.querySelector('[data-plan="cali"]').click();
@@ -1762,6 +1770,49 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       assert.equal(Number(activeAfter?.dataset.station), idxBefore + 1);
       activeAfter.dispatchEvent({ type: 'keydown', key: 'ArrowLeft', target: activeAfter, preventDefault() {} });
       assert.equal(Number(app.main.querySelector('.metro-node.active')?.dataset.station), idxBefore);
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('opens #equip-prompt on Start, switches between BW-only and kettlebells/effort, and launches #player with discrete load pills', async () => {
+    const app = await bootAppHarness({
+      hash: '#today',
+      withEquipPrompt: true,
+      setup: {
+        plan: 'cali',
+        minutes: 35,
+        gear: ['kettlebells'],
+        effort: 'standard',
+      },
+    });
+    try {
+      const equipPrompt = app.doc.querySelector('#equip-prompt');
+      assert.ok(equipPrompt);
+      app.main.querySelector('[data-action="start"]').click();
+      assert.equal(equipPrompt.open, true);
+      assert.equal(app.playerDialog.open, false);
+      assert.match(equipPrompt.textContent, /12 kg KB/);
+
+      equipPrompt.querySelector('[data-prompt-mode="bodyweight"]').click();
+      assert.match(equipPrompt.textContent, /Pure bodyweight main block/);
+
+      equipPrompt.querySelector('[data-prompt-gear="kettlebells"]').click();
+      equipPrompt.querySelector('[data-prompt-effort="hard"]').click();
+      assert.match(equipPrompt.textContent, /20 kg KB/);
+
+      equipPrompt.querySelector('[data-action="confirm-start"]').click();
+      assert.equal(equipPrompt.open, false);
+      assert.equal(app.playerDialog.open, true);
+
+      app.playerDialog.querySelector('[data-action="skip-prep"]').click();
+      for (let i = 0; i < 10; i++) {
+        if (app.playerDialog.querySelector('[data-set-load]')) break;
+        app.advanceMs(60_000);
+        app.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      const loadPills = app.playerDialog.querySelectorAll('[data-set-load]');
+      assert.ok(loadPills.length >= 3, 'expected discrete KB weight quick-select pills [6, 12, 20]');
     } finally {
       app.cleanup();
     }

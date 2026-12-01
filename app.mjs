@@ -1,6 +1,9 @@
 import {
   plans,
   equipment,
+  DEFAULT_EQUIPMENT_INVENTORY,
+  normalizeInventory,
+  formatLoadDisplay,
   buildSession,
   sessionVariants,
   effortLevels,
@@ -41,6 +44,7 @@ import {
 
 const main = document.querySelector("#main") || document.querySelector("main");
 const playerDialog = document.querySelector("#player");
+const equipPromptDialog = document.querySelector("#equip-prompt");
 const viewerDialog = document.querySelector("#viewer");
 const cmdkDialog = document.querySelector("#cmdk");
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -155,6 +159,8 @@ function persistState() {
     plan: sessionPlanId,
     minutes: sessionMinutes,
     gear: state.profile.equipment,
+    sessionGearMode,
+    sessionEquipment,
     includeBodyweight,
     activeBoardView,
     handstandStage: state.profile.handstandStage,
@@ -185,6 +191,17 @@ let sessionFingerWorkout =
   state.profile.fingerWorkout ??
   "a";
 let includeBodyweight = legacySetup.includeBodyweight !== false;
+let sessionEquipment = Array.isArray(legacySetup.sessionEquipment)
+  ? legacySetup.sessionEquipment.filter((id) => equipment.some((eq) => eq.id === id))
+  : [...state.profile.equipment];
+let sessionGearMode =
+  legacySetup.sessionGearMode === "bodyweight" || legacySetup.sessionGearMode === "equipment"
+    ? legacySetup.sessionGearMode
+    : (sessionEquipment.length ? "equipment" : "bodyweight");
+
+function getEffectiveSessionGear() {
+  return sessionGearMode === "bodyweight" ? [] : sessionEquipment;
+}
 let activeBoardView =
   legacySetup.activeBoardView === "2000"
     ? "2000"
@@ -428,6 +445,7 @@ function getAdaptiveSession() {
     effortId: sessionEffort,
     fingerWorkoutId: sessionFingerWorkout,
     climbingGrade: state.profile.climbingGrade,
+    sessionEquipment: getEffectiveSessionGear(),
     manualSwaps,
   });
   return currentAdaptive;
@@ -558,7 +576,9 @@ function hasAlternatives(e) {
 }
 
 function fingerSpecsMarkup(e) {
-  if (!e || (!e.holdName && !e.gripType && !e.edgeMm && e.recommendedLoadPctBw == null)) {
+  if (!e) return "";
+  const isWeightedNonHang = Boolean(e.loadEquipment && e.loadDisplay && !e.holdName);
+  if (!isWeightedNonHang && !e.holdName && !e.gripType && !e.edgeMm && e.recommendedLoadPctBw == null) {
     return "";
   }
   const loadKg =
@@ -571,8 +591,9 @@ function fingerSpecsMarkup(e) {
     e.recommendedLoadPctBw != null
       ? `${e.recommendedLoadPctBw > 0 ? `+${e.recommendedLoadPctBw}` : e.recommendedLoadPctBw}% BW`
       : "";
-  const loadText =
-    loadKg != null
+  const loadText = isWeightedNonHang
+    ? (e.loadDisplay || "")
+    : loadKg != null
       ? `${loadKg > 0 ? `+${loadKg}` : loadKg === 0 ? "BW (0" : `${loadKg}`} kg${loadKg === 0 ? ")" : ""}${
           pctBwText ? ` · ${pctBwText}` : ""
         }`
@@ -586,6 +607,7 @@ function fingerSpecsMarkup(e) {
         : "",
     e.gripType ? `<span class="spec-badge">${escapeHtml(e.gripType)}</span>` : "",
     loadText ? `<span class="spec-badge load">${escapeHtml(loadText)}</span>` : "",
+    e.loadRecipe ? `<span class="spec-badge">${escapeHtml(e.loadRecipe)}</span>` : "",
     e.gradeRange ? `<span class="spec-badge">${escapeHtml(e.gradeRange)}</span>` : "",
   ].filter(Boolean);
 
@@ -745,7 +767,7 @@ function renderTodayView() {
     activeStationIdx = firstMain >= 0 ? firstMain : 0;
   }
   const activeEx = currentStations[activeStationIdx] || currentStations[0];
-  const gear = state.profile.equipment;
+  const gear = getEffectiveSessionGear();
   const gr = gradeById(state.profile.climbingGrade);
   const bwKg = state.profile.benchmarks.bodyweightKg;
   const demand = session.demand;
@@ -826,16 +848,21 @@ function renderTodayView() {
             .join("")}
         </div>
         <div class="hardware-pills" role="group" aria-label="Available equipment">
-          ${[{ id: "none", name: "Bodyweight", short: "BW" }, ...equipment]
+          ${[{ id: "none", name: "Bodyweight only", short: "BW only" }, ...equipment]
             .map((eq) => {
-              const on = eq.id === "none" ? includeBodyweight || !gear.length : gear.includes(eq.id);
+              const on = eq.id === "none" ? sessionGearMode === "bodyweight" || !gear.length : sessionGearMode === "equipment" && gear.includes(eq.id);
               const shortName =
                 eq.short ||
                 eq.name
                   .replace("Beastmaker ", "BM")
                   .replace("Pull-up bar", "Bar")
                   .replace("Resistance band", "Band")
-                  .replace("Pinch block", "Pinch");
+                  .replace("Pinch block", "Pinch")
+                  .replace("Weight plates", "Plates")
+                  .replace("Dumbbells", "DB")
+                  .replace("Kettlebells", "KB")
+                  .replace("Weighted vest", "Vest")
+                  .replace("Pulley + bar", "Pulley");
               return `<button type="button" class="hw-pill subtle ${on ? "on" : ""}" aria-pressed="${on}" data-gear="${eq.id}" title="${eq.name}">${shortName}</button>`;
             })
             .join("")}
@@ -944,7 +971,7 @@ function renderTodayView() {
                 <span class="metro-block">${st.blockShort}</span>
               </div>
               <b>${escapeHtml(st.name)}</b>
-              <small>${escapeHtml(st.holdName || st.gear)}${st.targetLoadKg != null ? ` · ${st.targetLoadKg >= 0 ? "+" : ""}${st.targetLoadKg}kg` : ""}${ivChip ? ` · ${escapeHtml(ivChip)}` : ""}</small>
+              <small>${escapeHtml(st.holdName || st.gear)}${st.loadDisplay ? ` · ${escapeHtml(st.loadDisplay)}` : (st.targetLoadKg != null ? ` · ${st.targetLoadKg >= 0 ? "+" : ""}${st.targetLoadKg}kg` : "")}${ivChip ? ` · ${escapeHtml(ivChip)}` : ""}</small>
               ${stBoard ? `<div class="mini-board-preview" style="width:100%;margin-top:6px;">${boardGuideSVG(stBoard, st.boardHoldKey || st.id, { compact: true })}</div>` : ""}
             </button>`;
           })
@@ -1093,6 +1120,16 @@ function profileFormFields(profile, idPrefix = "prof") {
       </div>
 
       <div class="form-field full">
+        <label>Owned home-gym weights (kg, comma-separated)</label>
+        <div class="inventory-grid">
+          <label class="inv-field"><span>Plates (e.g. 5, 5, 10, 10, 20)</span><input type="text" name="invPlates" value="${escapeHtml((profile.inventory?.plates || DEFAULT_EQUIPMENT_INVENTORY.plates).join(", "))}"></label>
+          <label class="inv-field"><span>Dumbbells per hand (e.g. 5, 10)</span><input type="text" name="invDumbbells" value="${escapeHtml((profile.inventory?.dumbbells || DEFAULT_EQUIPMENT_INVENTORY.dumbbells).join(", "))}"></label>
+          <label class="inv-field"><span>Kettlebells (e.g. 6, 12, 20)</span><input type="text" name="invKettlebells" value="${escapeHtml((profile.inventory?.kettlebells || DEFAULT_EQUIPMENT_INVENTORY.kettlebells).join(", "))}"></label>
+          <label class="inv-field"><span>Weighted vest (e.g. 6, 7, 8, 9, 10)</span><input type="text" name="invVest" value="${escapeHtml((profile.inventory?.vest || DEFAULT_EQUIPMENT_INVENTORY.vest).join(", "))}"></label>
+        </div>
+      </div>
+
+      <div class="form-field full">
         <label>Persistent joint / tendon constraints (auto-protected)</label>
         <div class="chips">
           ${BODY_ZONES.map((z) => {
@@ -1123,6 +1160,22 @@ function saveProfileFromForm(form) {
     includeBodyweight = fd.has("includeBodyweight") || !nextEquip.length;
   }
 
+  const parseWeightCsv = (raw, fallback) => {
+    const nums = String(raw || "")
+      .split(/[\s,;]+/)
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    return nums.length ? nums : fallback;
+  };
+  const nextInventory = form.querySelector('input[name="invPlates"]')
+    ? normalizeInventory({
+        plates: parseWeightCsv(fd.get("invPlates"), state.profile.inventory?.plates || DEFAULT_EQUIPMENT_INVENTORY.plates),
+        dumbbells: parseWeightCsv(fd.get("invDumbbells"), state.profile.inventory?.dumbbells || DEFAULT_EQUIPMENT_INVENTORY.dumbbells),
+        kettlebells: parseWeightCsv(fd.get("invKettlebells"), state.profile.inventory?.kettlebells || DEFAULT_EQUIPMENT_INVENTORY.kettlebells),
+        vest: parseWeightCsv(fd.get("invVest"), state.profile.inventory?.vest || DEFAULT_EQUIPMENT_INVENTORY.vest),
+      })
+    : normalizeInventory(state.profile.inventory);
+
   const updated = createDefaultProfile({
     ...state.profile,
     name: String(fd.get("name") || "").trim(),
@@ -1136,6 +1189,7 @@ function saveProfileFromForm(form) {
     minutes: Number(fd.get("sessionMinutes") || state.profile.sessionMinutes),
     sessionMinutes: Number(fd.get("sessionMinutes") || state.profile.sessionMinutes),
     equipment: nextEquip,
+    inventory: nextInventory,
     constraints,
     benchmarks: {
       bodyweightKg: Number(fd.get("bodyweightKg")),
@@ -1159,6 +1213,10 @@ function saveProfileFromForm(form) {
   sessionEffort =
     EXPERIENCE_TIERS.find((t) => t.id === updated.experience)?.defaultEffort ??
     sessionEffort;
+  if (hasEquipmentInputs) {
+    sessionEquipment = [...updated.equipment];
+    sessionGearMode = sessionEquipment.length ? "equipment" : "bodyweight";
+  }
   selectedWeek = state.mesocycle.currentWeek;
   activeStationIdx = -1;
   manualSwaps = {};
@@ -2170,11 +2228,11 @@ let playerTimerId = null;
 function createInitialSetsForExercise(ex) {
   const count = Math.max(1, ex.targetSets || 1);
   const isHold = ex.targetHoldSec != null && ex.targetReps == null;
-  const usesLoad = ex.targetLoadKg != null || ex.gear?.startsWith("Beastmaker");
+  const usesLoad = ex.targetLoadKg != null || ex.recommendedLoadKg != null || Boolean(ex.loadEquipment) || ex.gear?.startsWith("Beastmaker");
   return Array.from({ length: count }, () => ({
     reps: isHold ? null : (ex.targetReps ?? 8),
     holdSec: isHold ? (ex.targetHoldSec ?? 20) : null,
-    loadKg: usesLoad ? (ex.targetLoadKg ?? 0) : null,
+    loadKg: usesLoad ? (ex.targetLoadKg ?? ex.recommendedLoadKg ?? 0) : null,
     rpe: ex.targetRpe ? Math.round(ex.targetRpe * 2) / 2 : 8,
     quality: "clean",
     logged: false,
@@ -2793,7 +2851,8 @@ function renderPlayerScreen() {
   const last = a.i === a.exercises.length - 1;
   const sets = a.setsByIdx[a.i];
   const isHold = e.targetHoldSec != null && e.targetReps == null;
-  const usesLoad = e.targetLoadKg != null || e.gear?.startsWith("Beastmaker");
+  const usesLoad = e.targetLoadKg != null || e.recommendedLoadKg != null || Boolean(e.loadEquipment) || e.gear?.startsWith("Beastmaker");
+  const discreteLoads = Array.isArray(e.availableLoadsKg) && e.availableLoadsKg.length > 0 ? e.availableLoadsKg : null;
   const prevStr = formatPreviousBest(e.previousBest);
   const auto = a.autoreg[a.i];
   const pct = Math.round(((a.i + 1) / a.exercises.length) * 100);
@@ -2825,7 +2884,7 @@ function renderPlayerScreen() {
 
     ${
       a.skippedBoard
-        ? '<p class="dose" role="status" style="margin-bottom:12px;">Board hangs skipped: complete at least 10 minutes of timed warm-up first.</p>'
+        ? '<p class="dose" role="status" style="margin-bottom:12px;">Board hangs skipped: complete at least 5 minutes of active warm-up (and ramp hang for max hangs) first.</p>'
         : ""
     }
 
@@ -2893,6 +2952,19 @@ function renderPlayerScreen() {
                       <button type="button" data-step="${si}:loadKg:1" aria-label="Increase load">${icon("plus", 12)}</button>
                     </div>`
                   : `<span class="help" style="text-align:center;">${isHold ? "sec" : "reps"}</span>`
+              }
+              ${
+                discreteLoads
+                  ? `<div class="discrete-load-pills" role="group" aria-label="Select weight for set ${si + 1}">
+                      ${discreteLoads
+                        .map((w) => {
+                          const label = e.loadPair ? `2×${Math.round((w / 2) * 2) / 2}` : `${w}`;
+                          const active = Math.abs((Number(st.loadKg) || 0) - w) < 0.01;
+                          return `<button type="button" class="rpe-pill ${active ? "on" : ""}" data-set-load="${si}:${w}" aria-pressed="${active}">${label} kg</button>`;
+                        })
+                        .join("")}
+                    </div>`
+                  : ""
               }
               <div class="rpe-pills" role="group" aria-label="RPE for set ${si + 1}">
                 ${[6, 7, 8, 9, 10]
@@ -3141,18 +3213,19 @@ function requestPlayerClose() {
   playerDialog.querySelector('[data-action="player-continue"]')?.focus();
 }
 
+function needsBoardSkip(ex, accumulatedSec) {
+  if (!ex || ex.idx !== 1 || !ex.gear?.startsWith("Beastmaker")) return false;
+  if (ex.id === "bm-ramp-hang" || ex.id === "board-hang") return accumulatedSec < 300;
+  return accumulatedSec < 510;
+}
+
 function advancePlayerStation(delta) {
   const a = activePlayer;
   if (!a) return;
   if (delta < 0 && a.i > 0) {
     let nextIdx = a.i - 1;
     let skippedBack = false;
-    while (
-      nextIdx >= 0 &&
-      a.exercises[nextIdx]?.idx === 1 &&
-      a.exercises[nextIdx]?.gear?.startsWith("Beastmaker") &&
-      a.accumulated < 600
-    ) {
+    while (nextIdx >= 0 && needsBoardSkip(a.exercises[nextIdx], a.accumulated)) {
       nextIdx -= 1;
       skippedBack = true;
     }
@@ -3171,12 +3244,7 @@ function advancePlayerStation(delta) {
     }
     a.i += 1;
     a.skippedBoard = false;
-    while (
-      a.i < a.exercises.length &&
-      a.exercises[a.i]?.idx === 1 &&
-      a.exercises[a.i]?.gear?.startsWith("Beastmaker") &&
-      a.accumulated < 600
-    ) {
+    while (a.i < a.exercises.length && needsBoardSkip(a.exercises[a.i], a.accumulated)) {
       a.i += 1;
       a.skippedBoard = true;
     }
@@ -3314,15 +3382,34 @@ playerDialog.addEventListener("click", async (ev) => {
     renderPlayerScreen();
   } else if (btn.dataset.step) {
     const [si, field, delta] = btn.dataset.step.split(":");
+    const ex = a.exercises[a.i];
     const st = a.setsByIdx[a.i]?.[Number(si)];
     if (st) {
-      const step = field === "loadKg" ? 0.5 : 1;
-      const cur = Number(st[field]) || 0;
-      const next =
-        field === "loadKg"
-          ? cur + Number(delta) * step
-          : Math.max(0, cur + Number(delta) * step);
-      st[field] = next;
+      if (field === "loadKg" && Array.isArray(ex?.availableLoadsKg) && ex.availableLoadsKg.length > 0) {
+        const loads = ex.availableLoadsKg;
+        const cur = Number(st.loadKg) || 0;
+        let idx = loads.findIndex((w) => Math.abs(w - cur) < 0.01);
+        if (idx < 0) {
+          idx = loads.reduce((bestI, w, i) => (Math.abs(w - cur) < Math.abs(loads[bestI] - cur) ? i : bestI), 0);
+        }
+        const nextIdx = Math.max(0, Math.min(loads.length - 1, idx + Number(delta)));
+        st.loadKg = loads[nextIdx];
+      } else {
+        const step = field === "loadKg" ? 0.5 : 1;
+        const cur = Number(st[field]) || 0;
+        const next =
+          field === "loadKg"
+            ? cur + Number(delta) * step
+            : Math.max(0, cur + Number(delta) * step);
+        st[field] = next;
+      }
+      renderPlayerScreen();
+    }
+  } else if (btn.dataset.setLoad) {
+    const [si, kg] = btn.dataset.setLoad.split(":");
+    const st = a.setsByIdx[a.i]?.[Number(si)];
+    if (st) {
+      st.loadKg = Number(kg);
       renderPlayerScreen();
     }
   } else if (btn.dataset.setRpe) {
@@ -3915,51 +4002,70 @@ main.addEventListener("click", (ev) => {
       render();
     }
   } else if (d.gear) {
-    const cur = state.profile.equipment;
-    let nextGear = cur;
     if (d.gear === "none") {
-      if (!cur.length) {
-        includeBodyweight = true;
-        notice("Bodyweight stays active when no other equipment is selected.");
+      if (sessionGearMode === "bodyweight") {
+        if (sessionEquipment.length) {
+          sessionGearMode = "equipment";
+        } else {
+          notice("Bodyweight only mode is active for today's main block.");
+        }
       } else {
-        includeBodyweight = !includeBodyweight;
-      }
-    } else if (cur.includes(d.gear)) {
-      nextGear = cur.filter((x) => x !== d.gear);
-      if (!nextGear.length) includeBodyweight = true;
-      if (d.gear === "bm1000" && activeBoardView === "1000") {
-        activeBoardView = nextGear.includes("bm2000") ? "2000" : null;
-      } else if (d.gear === "bm2000" && activeBoardView === "2000") {
-        activeBoardView = nextGear.includes("bm1000") ? "1000" : null;
+        sessionGearMode = "bodyweight";
+        includeBodyweight = true;
+        notice("Bodyweight only mode for today's main block. Your saved equipment inventory stays intact.");
       }
     } else {
-      if (d.gear === "bm1000" || d.gear === "bm2000") {
-        activeBoardView = d.gear === "bm2000" ? "2000" : "1000";
-        const otherBoards = cur.filter((x) => x === "bm1000" || x === "bm2000");
-        const nonBoards = cur.filter((x) => x !== "bm1000" && x !== "bm2000");
-        nextGear = [d.gear, ...otherBoards, ...nonBoards];
+      sessionGearMode = "equipment";
+      const cur = sessionEquipment;
+      let nextGear = cur;
+      if (cur.includes(d.gear)) {
+        nextGear = cur.filter((x) => x !== d.gear);
+        if (!nextGear.length) {
+          sessionGearMode = "bodyweight";
+          includeBodyweight = true;
+        }
+        if (d.gear === "bm1000" && activeBoardView === "1000") {
+          activeBoardView = nextGear.includes("bm2000") ? "2000" : null;
+        } else if (d.gear === "bm2000" && activeBoardView === "2000") {
+          activeBoardView = nextGear.includes("bm1000") ? "1000" : null;
+        }
       } else {
-        nextGear = [...cur, d.gear];
+        if (d.gear === "bm1000" || d.gear === "bm2000") {
+          activeBoardView = d.gear === "bm2000" ? "2000" : "1000";
+          const otherBoards = cur.filter((x) => x === "bm1000" || x === "bm2000");
+          const nonBoards = cur.filter((x) => x !== "bm1000" && x !== "bm2000");
+          nextGear = [d.gear, ...otherBoards, ...nonBoards];
+        } else {
+          nextGear = [...cur, d.gear];
+        }
       }
+      sessionEquipment = nextGear;
+      // Keep owned profile equipment in sync with newly added gear
+      const owned = new Set(state.profile.equipment);
+      if (nextGear.includes(d.gear)) owned.add(d.gear);
+      state = {
+        ...state,
+        profile: { ...state.profile, equipment: [...owned], updatedAt: Date.now() },
+      };
     }
-    state = {
-      ...state,
-      profile: { ...state.profile, equipment: nextGear, updatedAt: Date.now() },
-    };
     inspectedHoldKey = null;
     persistState();
     render();
   } else if (d.boardView === "1000" || d.boardView === "2000") {
     const targetId = d.boardView === "2000" ? "bm2000" : "bm1000";
-    const cur = state.profile.equipment;
+    sessionGearMode = "equipment";
+    const cur = sessionEquipment;
     const otherBoards = cur.filter((x) => (x === "bm1000" || x === "bm2000") && x !== targetId);
     const nonBoards = cur.filter((x) => x !== "bm1000" && x !== "bm2000");
+    sessionEquipment = [targetId, ...otherBoards, ...nonBoards];
     activeBoardView = d.boardView;
+    const owned = new Set(state.profile.equipment);
+    owned.add(targetId);
     state = {
       ...state,
       profile: {
         ...state.profile,
-        equipment: [targetId, ...otherBoards, ...nonBoards],
+        equipment: [...owned],
         updatedAt: Date.now(),
       },
     };
@@ -3969,7 +4075,7 @@ main.addEventListener("click", (ev) => {
   } else if (d.demo !== undefined) {
     showDemoModal(shownExercises[Number(d.demo)]);
   } else if (d.action === "start") {
-    startLiveSession();
+    openEquipPrompt();
   } else if (d.action === "set-active-week") {
     const wkNum = Number(d.week);
     if (Number.isFinite(wkNum)) {
@@ -4078,6 +4184,151 @@ main.addEventListener("change", async (e) => {
   }
 });
 
+function renderEquipPrompt() {
+  if (!equipPromptDialog) return;
+  const session = getAdaptiveSession();
+  const warmSec = session.blocks?.[0]?.seconds || 330;
+  const mainEx = session.blocks?.[1]?.exercises || [];
+  const seen = new Set();
+  const weightedPreview = mainEx.filter((ex) => {
+    if (seen.has(ex.id)) return false;
+    seen.add(ex.id);
+    return Boolean(ex.loadDisplay || ex.loadRecipe || (ex.gear && ex.gear !== "Bodyweight" && ex.gear !== "Clear wall"));
+  });
+  const activeGear = getEffectiveSessionGear();
+  const isBw = sessionGearMode === "bodyweight" || !activeGear.length;
+
+  equipPromptDialog.innerHTML = `<div class="equip-prompt-body">
+    <div class="viewer-head">
+      <div>
+        <span class="micro">Pre-session check</span>
+        <h2 id="equip-prompt-title" tabindex="-1">Main block equipment for today?</h2>
+      </div>
+      <button type="button" class="square" data-action="close-equip-prompt" aria-label="Close">${icon("close", 16)}</button>
+    </div>
+
+    <div class="equip-mode-grid" role="group" aria-label="Main block mode">
+      <button type="button" class="equip-mode-card ${isBw ? "on" : ""}" data-prompt-mode="bodyweight" aria-pressed="${isBw}">
+        <strong>Bodyweight only</strong>
+        <span>No weights or pulley in the main block</span>
+      </button>
+      <button type="button" class="equip-mode-card ${!isBw ? "on" : ""}" data-prompt-mode="equipment" aria-pressed="${!isBw}">
+        <strong>Use equipment</strong>
+        <span>1–2 weighted slots matched to your effort</span>
+      </button>
+    </div>
+
+    <div class="equip-prompt-section">
+      <span class="micro">Select today’s gear</span>
+      <div class="hardware-pills" role="group" aria-label="Equipment for today">
+        ${equipment
+          .map((eq) => {
+            const on = !isBw && activeGear.includes(eq.id);
+            return `<button type="button" class="hw-pill subtle ${on ? "on" : ""}" aria-pressed="${on}" data-prompt-gear="${eq.id}">${escapeHtml(eq.name)}</button>`;
+          })
+          .join("")}
+      </div>
+    </div>
+
+    ${
+      sessionPlanId !== "fingers"
+        ? `<div class="equip-prompt-section">
+            <span class="micro">Expected effort (scales weights &amp; reps)</span>
+            <div class="hardware-pills" role="group" aria-label="Expected effort">
+              ${effortLevels
+                .map(
+                  (lv) =>
+                    `<button type="button" class="hw-pill ${sessionEffort === lv.id ? "on" : ""}" aria-pressed="${sessionEffort === lv.id}" data-prompt-effort="${lv.id}">${lv.name}</button>`,
+                )
+                .join("")}
+            </div>
+          </div>`
+        : ""
+    }
+
+    <div class="equip-preview-box">
+      <div class="equip-preview-row">
+        <span class="micro">Active warm-up</span>
+        <strong>${fmtDuration(warmSec)} · ${session.blocks?.[0]?.exercises?.length || 6} dynamic drills</strong>
+      </div>
+      <div class="equip-preview-row">
+        <span class="micro">Main block preview</span>
+        ${
+          weightedPreview.length
+            ? `<ul class="equip-preview-list">${weightedPreview
+                .map(
+                  (ex) =>
+                    `<li><b>${escapeHtml(ex.name)}</b> <span>${escapeHtml(ex.loadDisplay || ex.loadRecipe || ex.gear)} · ${escapeHtml(ex.targetReps != null ? `${ex.targetReps} reps` : ex.dose.split(".")[0])}</span></li>`,
+                )
+                .join("")}</ul>`
+            : `<strong>Pure bodyweight main block</strong>`
+        }
+      </div>
+    </div>
+
+    <div class="dialog-actions" style="margin-top:14px;">
+      <button type="button" class="neutral" data-action="close-equip-prompt">Cancel</button>
+      <button type="button" class="primary accent-cta" data-action="confirm-start">${icon("play", 14)} Start workout</button>
+    </div>
+  </div>`;
+}
+
+function openEquipPrompt() {
+  if (!equipPromptDialog) {
+    startLiveSession();
+    return;
+  }
+  renderEquipPrompt();
+  equipPromptDialog.showModal();
+  equipPromptDialog.querySelector('[data-action="confirm-start"]')?.focus({ preventScroll: true });
+}
+
+equipPromptDialog?.addEventListener("click", (ev) => {
+  const btn = ev.target.closest("button");
+  if (!btn) return;
+  const d = btn.dataset;
+  if (d.action === "close-equip-prompt") {
+    equipPromptDialog.close();
+  } else if (d.action === "confirm-start") {
+    equipPromptDialog.close();
+    startLiveSession();
+  } else if (d.promptMode === "bodyweight") {
+    sessionGearMode = "bodyweight";
+    persistState();
+    render();
+    renderEquipPrompt();
+  } else if (d.promptMode === "equipment") {
+    sessionGearMode = "equipment";
+    if (!sessionEquipment.length && state.profile.equipment.length) {
+      sessionEquipment = [...state.profile.equipment];
+    }
+    persistState();
+    render();
+    renderEquipPrompt();
+  } else if (d.promptGear) {
+    const wasBw = sessionGearMode === "bodyweight";
+    sessionGearMode = "equipment";
+    if (wasBw) {
+      if (!sessionEquipment.includes(d.promptGear)) {
+        sessionEquipment = [...sessionEquipment, d.promptGear];
+      }
+    } else if (sessionEquipment.includes(d.promptGear)) {
+      sessionEquipment = sessionEquipment.filter((x) => x !== d.promptGear);
+      if (!sessionEquipment.length) sessionGearMode = "bodyweight";
+    } else {
+      sessionEquipment = [...sessionEquipment, d.promptGear];
+    }
+    persistState();
+    render();
+    renderEquipPrompt();
+  } else if (d.promptEffort) {
+    sessionEffort = d.promptEffort;
+    persistState();
+    render();
+    renderEquipPrompt();
+  }
+});
+
 main.addEventListener("submit", (ev) => {
   if (ev.target.id === "program-profile-form") {
     ev.preventDefault();
@@ -4100,6 +4351,7 @@ window.addEventListener("hashchange", () => {
   }
   if (viewerDialog.open) viewerDialog.close();
   if (cmdkDialog?.open) cmdkDialog.close();
+  if (equipPromptDialog?.open) equipPromptDialog.close();
   navigateRender();
   scrollTo(0, 0);
 });

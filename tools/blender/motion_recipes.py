@@ -2258,4 +2258,222 @@ def build_all_recipes():
         [srl_0, srl_sq, srl_0, srl_lunge_midR, srl_lunge_R, srl_lunge_midR, srl_0, srl_sq, srl_0, srl_lunge_midL, srl_lunge_L, srl_lunge_midL, srl_0],
         seconds=5.6, view='side', surface='none', still=4, sample_count=65)
 
+    # 115. diving-push-up (downward dog -> low swoop -> upward cobra -> low swoop -> downward dog)
+    dp_0 = pose(
+        (-22, 74, 0), (10, 44, 0),
+        (42, 5.5, 14), (26, 24, 16), (42, 5.5, -14), (26, 24, -16),
+        (-58, 16.0, 9), (-40, 42, 9), (-58, 16.0, -9), (-40, 42, -9),
+        front=(0.55, -0.83, 0), head_dir=(0.7, -0.7, 0),
+        toeL=(-66, 8.5, 9), toeR=(-66, 8.5, -9),
+    )
+    dp_lo = pose(
+        (-12, 24.0, 0), (24, 24.0, 0),
+        (42, 5.5, 15), (18, 28, 18), (42, 5.5, -15), (18, 28, -18),
+        (-74, 17.5, 9), (-44, 12.0, 9), (-74, 17.5, -9), (-44, 12.0, -9),
+        front=(0.0, -1.0, 0), head_dir=(1.0, 0.0, 0),
+        toeL=(-86, 12.0, 9), toeR=(-86, 12.0, -9),
+    )
+    dp_up = pose(
+        (-8, 20.0, 0), (24, 46, 0),
+        (42, 5.5, 14), (28, 24, 16), (42, 5.5, -14), (28, 24, -16),
+        (-74, 16.0, 9), (-44, 10.0, 9), (-74, 16.0, -9), (-44, 10.0, -9),
+        front=(0.70, -0.71, 0), head_dir=(0.55, 0.83, 0),
+        toeL=(-88, 12.0, 9), toeR=(-88, 12.0, -9),
+    )
+    dp_seq, dp_t, dp_s = _pin_pose_sequence([dp_0, dp_lo, dp_up, dp_lo, dp_0], still=1, substeps=6)
+    add('diving-push-up', dp_seq, seconds=4.2, times=dp_t, key_times=dp_t, view='side', surface='floor', still=dp_s, sample_count=41)
+
+    # 116. 90-to-90 (seated hip rotation L -> center -> R -> center -> L)
+    n90_L = pose(
+        (0, 14.0, 0), (0, 58.0, 2),
+        (-16, 48, 28), (-26, 44, 16), (16, 48, 28), (26, 44, 16),
+        (-16, 12.5, 26), (-12, 34.0, 34), (14, 12.5, 20), (12, 34.0, 28),
+        front=(0.0, 0.0, 1.0), head_dir=(0.0, 1.0, 0),
+        toeL=(-16, 10.5, 40), toeR=(20, 10.5, 8),
+    )
+    n90_mid = pose(
+        (0, 14.0, 0), (0, 58.0, 2),
+        (-16, 48, 28), (-26, 44, 16), (16, 48, 28), (26, 44, 16),
+        (-16, 12.5, 32), (-14, 38.0, 28), (16, 12.5, 32), (14, 38.0, 28),
+        front=(0.0, 0.0, 1.0), head_dir=(0.0, 1.0, 0),
+        toeL=(-16, 10.5, 45), toeR=(16, 10.5, 45),
+    )
+    n90_R = _mirror_x_spec(n90_L)
+    n90_seq, n90_t, n90_s = _pin_pose_sequence([n90_L, n90_mid, n90_R, n90_mid, n90_L], still=0, substeps=5)
+    add('90-to-90', n90_seq, seconds=4.4, times=n90_t, key_times=n90_t, view='front', surface='floor', still=n90_s, sample_count=41)
+
+    # 117. kb-swing
+    kbs_0 = stand_side(
+        px=-30, py=60, lean_x=34,
+        handL=(10, 46, 8), poleL=(0, 64, 14), handR=(10, 46, -8), poleR=(0, 64, -14),
+        footL=(0, 6.5, 11), poleLegL=(16, 36, 11), footR=(0, 6.5, -11), poleLegR=(16, 36, -11),
+        toeL=(14.4, 7.0, 11), toeR=(14.4, 7.0, -11),
+    )
+    kbs_1 = stand_side(
+        px=-4, py=70, lean_x=4,
+        handL=(52, 104, 8), poleL=(28, 102, 14), handR=(52, 104, -8), poleR=(28, 102, -14),
+        footL=(0, 6.5, 11), poleLegL=(12, 36, 11), footR=(0, 6.5, -11), poleLegR=(12, 36, -11),
+        toeL=(14.4, 7.0, 11), toeR=(14.4, 7.0, -11),
+    )
+    add('kb-swing', _rep(kbs_0, kbs_1), seconds=2.8, view='side', surface='none', still=1, sample_count=33)
+
+    # 118. kb-goblet-squat
+    kbg_0 = stand_side(
+        px=-4, py=70, lean_x=4,
+        handL=(18, 102, 8), poleL=(8, 86, 16), handR=(18, 102, -8), poleR=(8, 86, -16),
+        footL=(0, 6.5, 11), poleLegL=(12, 36, 11), footR=(0, 6.5, -11), poleLegR=(12, 36, -11),
+        toeL=(14.4, 7.0, 11), toeR=(14.4, 7.0, -11),
+    )
+    kbg_1 = stand_side(
+        px=-20, py=38, lean_x=14,
+        handL=(14, 72, 8), poleL=(2, 56, 16), handR=(14, 72, -8), poleR=(2, 56, -16),
+        footL=(0, 6.5, 11), poleLegL=(26, 34, 11), footR=(0, 6.5, -11), poleLegR=(26, 34, -11),
+        toeL=(14.4, 7.0, 11), toeR=(14.4, 7.0, -11),
+    )
+    add('kb-goblet-squat', _rep(kbg_0, kbg_1), seconds=3.4, view='side', surface='none', still=1, sample_count=37)
+
+    # 119. kb-rdl
+    kbr_0 = stand_side(
+        px=-4, py=70, lean_x=4,
+        handL=(12, 64, 8), poleL=(0, 84, 14), handR=(12, 64, -8), poleR=(0, 84, -14),
+        footL=(0, 6.5, 9), poleLegL=(10, 36, 9), footR=(0, 6.5, -9), poleLegR=(10, 36, -9),
+        toeL=(14.4, 7.0, 9), toeR=(14.4, 7.0, -9),
+    )
+    kbr_1 = stand_side(
+        px=-26, py=64, lean_x=40,
+        handL=(18, 30, 8), poleL=(14, 56, 14), handR=(18, 30, -8), poleR=(14, 56, -14),
+        footL=(0, 6.5, 9), poleLegL=(10, 36, 9), footR=(0, 6.5, -9), poleLegR=(10, 36, -9),
+        toeL=(14.4, 7.0, 9), toeR=(14.4, 7.0, -9),
+    )
+    add('kb-rdl', _rep(kbr_0, kbr_1), seconds=3.6, view='side', surface='none', still=1, sample_count=37)
+
+    # 120. kb-row (single-arm staggered hinge row)
+    kbrow_0 = stand_side(
+        px=-22, py=64, lean_x=34,
+        handL=(16, 32, 12), poleL=(10, 58, 16), handR=(18, 46, -10), poleR=(16, 70, -14),
+        footL=(8, 6.5, 10), poleLegL=(20, 36, 10), footR=(-22, 6.5, -10), poleLegR=(-12, 36, -10),
+        toeL=(22, 7.0, 10), toeR=(-8, 7.0, -10),
+    )
+    kbrow_1 = stand_side(
+        px=-22, py=64, lean_x=34,
+        handL=(2, 66, 14), poleL=(-16, 86, 18), handR=(18, 46, -10), poleR=(16, 70, -14),
+        footL=(8, 6.5, 10), poleLegL=(20, 36, 10), footR=(-22, 6.5, -10), poleLegR=(-12, 36, -10),
+        toeL=(22, 7.0, 10), toeR=(-8, 7.0, -10),
+    )
+    add('kb-row', _rep(kbrow_0, kbrow_1), seconds=3.0, view='side', surface='none', still=1, sample_count=33)
+
+    # 121. db-split-squat
+    dbs_0 = stand_side(
+        px=-10, py=68, lean_x=4,
+        handL=(-4, 56, 18), poleL=(-10, 82, 18), handR=(-4, 56, -18), poleR=(-10, 82, -18),
+        footL=(14, 6.5, 9), poleLegL=(24, 36, 9), footR=(-28, 14.0, -9), poleLegR=(-14, 36, -9),
+        toeL=(28, 7.0, 9), toeR=(-18, 7.0, -9),
+    )
+    dbs_1 = stand_side(
+        px=-14, py=41, lean_x=6,
+        handL=(-6, 30, 18), poleL=(-12, 56, 18), handR=(-6, 30, -18), poleR=(-12, 56, -18),
+        footL=(14, 6.5, 9), poleLegL=(26, 34, 9), footR=(-34, 17.0, -9), poleLegR=(-16, 14, -9),
+        toeL=(28, 7.0, 9), toeR=(-27, 5.5, -9),
+    )
+    add('db-split-squat', _rep(dbs_0, dbs_1), seconds=3.6, view='side', surface='none', still=1, sample_count=37)
+
+    # 122. db-row
+    dbr_0 = stand_side(
+        px=-24, py=64, lean_x=36,
+        handL=(14, 34, 14), poleL=(10, 58, 16), handR=(14, 34, -14), poleR=(10, 58, -16),
+        footL=(0, 6.5, 9), poleLegL=(12, 36, 9), footR=(0, 6.5, -9), poleLegR=(12, 36, -9),
+        toeL=(14.4, 7.0, 9), toeR=(14.4, 7.0, -9),
+    )
+    dbr_1 = stand_side(
+        px=-24, py=64, lean_x=36,
+        handL=(0, 66, 16), poleL=(-18, 86, 18), handR=(0, 66, -16), poleR=(-18, 86, -18),
+        footL=(0, 6.5, 9), poleLegL=(12, 36, 9), footR=(0, 6.5, -9), poleLegR=(12, 36, -9),
+        toeL=(14.4, 7.0, 9), toeR=(14.4, 7.0, -9),
+    )
+    add('db-row', _rep(dbr_0, dbr_1), seconds=3.2, view='side', surface='none', still=1, sample_count=33)
+
+    # 123. db-floor-press
+    dbf_0 = pose(
+        (-6, 10.5, 0), (-42, 11.5, 0),
+        (-36, 30.0, 28), (-38, 9.0, 28), (-36, 30.0, -28), (-38, 9.0, -28),
+        (44, 4.8, 10), (22, 40.0, 10), (44, 4.8, -10), (22, 40.0, -10),
+        front=(0.0, 1.0, 0), head_dir=(-1.0, 0.0, 0),
+        toeL=(58.4, 4.0, 10), toeR=(58.4, 4.0, -10),
+    )
+    dbf_1 = pose(
+        (-6, 10.5, 0), (-42, 11.5, 0),
+        (-36, 62.0, 14), (-38, 36.0, 20), (-36, 62.0, -14), (-38, 36.0, -20),
+        (44, 4.8, 10), (22, 40.0, 10), (44, 4.8, -10), (22, 40.0, -10),
+        front=(0.0, 1.0, 0), head_dir=(-1.0, 0.0, 0),
+        toeL=(58.4, 4.0, 10), toeR=(58.4, 4.0, -10),
+    )
+    add('db-floor-press', _rep(dbf_0, dbf_1), seconds=3.2, view='side', surface='floor', still=1, sample_count=33)
+
+    # 124. plate-goblet-squat
+    pgs_0 = stand_side(
+        px=-4, py=70, lean_x=4,
+        handL=(22, 104, 10), poleL=(10, 88, 16), handR=(22, 104, -10), poleR=(10, 88, -16),
+        footL=(0, 6.5, 11), poleLegL=(12, 36, 11), footR=(0, 6.5, -11), poleLegR=(12, 36, -11),
+        toeL=(14.4, 7.0, 11), toeR=(14.4, 7.0, -11),
+    )
+    pgs_1 = stand_side(
+        px=-20, py=39, lean_x=12,
+        handL=(18, 74, 10), poleL=(4, 58, 16), handR=(18, 74, -10), poleR=(4, 58, -16),
+        footL=(0, 6.5, 11), poleLegL=(26, 34, 11), footR=(0, 6.5, -11), poleLegR=(26, 34, -11),
+        toeL=(14.4, 7.0, 11), toeR=(14.4, 7.0, -11),
+    )
+    add('plate-goblet-squat', _rep(pgs_0, pgs_1), seconds=3.4, view='side', surface='none', still=1, sample_count=37)
+
+    # 125. plate-halo
+    ph_0 = pose(
+        (0, 70, 0), (0, 114, 0),
+        (-10, 112, 18), (-24, 102, 10), (10, 112, 18), (24, 102, 10),
+        (-10, 6.5, 0), (-10, 36, 14), (10, 6.5, 0), (10, 36, 14),
+        front=(0.0, 0.0, 1.0), head_dir=(0.0, 1.0, 0),
+        toeL=(-12, 7.0, 14.4), toeR=(12, 7.0, 14.4),
+    )
+    ph_L = pose(
+        (0, 70, 0), (0, 114, 0),
+        (-14, 132, 0), (-30, 126, 4), (-6, 132, -10), (22, 124, 4),
+        (-10, 6.5, 0), (-10, 36, 14), (10, 6.5, 0), (10, 36, 14),
+        front=(0.0, 0.0, 1.0), head_dir=(0.0, 1.0, 0),
+        toeL=(-12, 7.0, 14.4), toeR=(12, 7.0, 14.4),
+    )
+    ph_R = _mirror_x_spec(ph_L)
+    add('plate-halo', [ph_0, ph_L, ph_0, ph_R, ph_0], seconds=4.0, view='front', surface='none', still=1, sample_count=41)
+
+    # 126. pulley-lat-pulldown
+    plp_0 = pose(
+        (0, 42, 0), (0, 84, 0),
+        (-22, 136, 6), (-22, 108, 12), (22, 136, 6), (22, 108, 12),
+        (-10, 9.0, -24), (-10, 14.0, 4), (10, 9.0, -24), (10, 14.0, 4),
+        front=(0.0, 0.0, 1.0), head_dir=(0.0, 1.0, 0),
+        toeL=(-10, 6.5, -36), toeR=(10, 6.5, -36),
+    )
+    plp_1 = pose(
+        (0, 42, 0), (0, 84, -2),
+        (-22, 92, 10), (-30, 68, 2), (22, 92, 10), (30, 68, 2),
+        (-10, 9.0, -24), (-10, 14.0, 4), (10, 9.0, -24), (10, 14.0, 4),
+        front=(0.0, 0.0, 1.0), head_dir=(0.0, 1.0, 0),
+        toeL=(-10, 6.5, -36), toeR=(10, 6.5, -36),
+    )
+    add('pulley-lat-pulldown', _rep(plp_0, plp_1), seconds=3.4, view='front', surface='floor', still=1, sample_count=37)
+
+    # 127. pulley-cable-row
+    pcr_0 = pose(
+        (-22, 11.5, 0), (-16, 54.0, 4),
+        (26, 48.0, 12), (4, 48.0, 14), (26, 48.0, -12), (4, 48.0, -14),
+        (40, 7.0, 10), (14, 24.0, 10), (40, 7.0, -10), (14, 24.0, -10),
+        front=(1.0, 0.0, 0), head_dir=(0.0, 1.0, 0),
+        toeL=(48, 18.0, 10), toeR=(48, 18.0, -10),
+    )
+    pcr_1 = pose(
+        (-22, 11.5, 0), (-24, 54.0, 0),
+        (-4, 44.0, 14), (-36, 40.0, 16), (-4, 44.0, -14), (-36, 40.0, -16),
+        (40, 7.0, 10), (14, 24.0, 10), (40, 7.0, -10), (14, 24.0, -10),
+        front=(1.0, 0.0, 0), head_dir=(0.0, 1.0, 0),
+        toeL=(48, 18.0, 10), toeR=(48, 18.0, -10),
+    )
+    add('pulley-cable-row', _rep(pcr_0, pcr_1), seconds=3.2, view='side', surface='floor', still=1, sample_count=37)
+
     return R

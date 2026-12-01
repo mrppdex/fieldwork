@@ -112,3 +112,16 @@ dumbbell-crunch — Supine with knees bent and feet flat, hold a dumbbell across
 alternating-one-arm-hang — From a two-hand hang on a pull-up bar, shift weight onto one arm and release the other hand to your side, re-grip, and alternate.
 plate-sit-up — Supine with knees bent, hold a weight plate and curl up to a tall seated position while pressing the plate overhead, then lower slowly.
 squat-reverse-lunge — Perform a controlled bodyweight squat, stand tall, step back into a reverse lunge, return, and alternate legs after each squat.
+diving-push-up — Start in downward dog, sweep chest low between hands into an upward arch, then press back up through the same path.
+90-to-90 — Sit tall with both knees bent at 90 degrees and rotate smoothly from side to side keeping chest proud and heels grounded.
+kb-swing — Hinge hips back with a flat spine, hike the kettlebell high between thighs, and snap hips explosively to float the bell to chest height.
+kb-goblet-squat — Hold the kettlebell tight at your sternum, sit between your heels with elbows inside knees, and drive tall.
+kb-rdl — With soft knees and lats packed, push hips back keeping the kettlebell close to your shins until hamstrings load, then drive hips through.
+kb-row — Hinge into a staggered stance with front forearm supported and pull the kettlebell toward your hip without twisting; switch sides.
+db-split-squat — Hold a dumbbell in each hand at your sides in a staggered stance, lower the back knee under control, and drive through the front foot; switch sides.
+db-row — Hinge to a flat 45-degree torso holding both dumbbells, pull elbows toward hips with a pause, and lower under control.
+db-floor-press — Lie supine with knees bent, lower dumbbells until upper arms touch the floor cleanly, pause, and press to lockout.
+plate-goblet-squat — Pinch a weight plate firmly at chest height, sit to controlled depth keeping torso upright, and stand tall.
+plate-halo — Stand tall with ribs down, orbit a weight plate closely around your head keeping elbows tight, and alternate directions.
+pulley-lat-pulldown — Kneel tall beneath the pulley bar, depress shoulder blades, drive elbows toward your ribs to upper chest, and control the return.
+pulley-cable-row — Sit tall facing the pulley anchor, draw the bar smoothly to your lower ribs keeping shoulders down, and extend with control.

@@ -32,7 +32,7 @@ const motionIds = readFileSync(new URL('./motion-ids.txt', import.meta.url), 'ut
 test('every motion-ids.txt exercise is profiled and all swap/regression/progression targets are valid and non-aggravating', () => {
   const catalogIds = getExerciseCatalog().map(e => e.id).sort();
   assert.deepEqual(catalogIds, [...motionIds].sort());
-  assert.equal(catalogIds.length, 114);
+  assert.equal(catalogIds.length, 127);
 
   const profileIds = Object.keys(EXERCISE_PROFILES).sort();
   assert.deepEqual(profileIds, [...motionIds].sort());
@@ -514,7 +514,8 @@ test('bodyweightKg propagation, guardrail non-bypass, stale-field clearing, inte
     manualSwaps: { 'bm-max-hang': 'bm-density-hang' },
     now,
   });
-  const swappedHang = hangSwap.blocks[1].exercises[0];
+  assert.equal(hangSwap.blocks[1].exercises[0].id, 'bm-ramp-hang');
+  const swappedHang = hangSwap.blocks[1].exercises.find(e => e.originalId === 'bm-max-hang');
   assert.equal(swappedHang.id, 'bm-density-hang');
   assert.equal(swappedHang.boardHoldKey, 'deep-edge');
 
@@ -818,7 +819,7 @@ test('post-swap tendon guardrail across all plans, warm-up bm-ramp-hang guard, c
   assert.ok(caliBlocked.blocks[1].exercises.some(e => e.deltas.includes('Tendon guardrail')));
   assert.ok(caliBlocked.adaptations.some(a => a.type === 'tendon_guardrail'));
 
-  // 2. Warm-up bm-ramp-hang is replaced when soreness.fingers >= 2 OR fingerGuardrail.blocked
+  // 2. bm-ramp-hang (at start of Main block) is replaced when soreness.fingers >= 2 OR fingerGuardrail.blocked
   const soreWarm = buildAdaptiveSession({
     profile: { primaryPlan: 'climb', equipment: ['bm1000', 'bar'] },
     checkIn: { sleep: 4, energy: 4, motivation: 4, soreness: { fingers: 2 } },
@@ -827,7 +828,7 @@ test('post-swap tendon guardrail across all plans, warm-up bm-ramp-hang guard, c
     now,
   });
   assert.ok(!soreWarm.blocks[0].exercises.some(e => e.id === 'bm-ramp-hang'));
-  assert.ok(soreWarm.blocks[0].exercises.some(e => e.id === 'arm-circles' || e.id === 'scapular-push-up'));
+  assert.ok(!soreWarm.blocks[1].exercises.some(e => e.id === 'bm-ramp-hang'));
 
   const guardWarm = buildAdaptiveSession({
     profile: { primaryPlan: 'fingers', equipment: ['bm1000'] },
@@ -837,7 +838,7 @@ test('post-swap tendon guardrail across all plans, warm-up bm-ramp-hang guard, c
     now,
   });
   assert.ok(!guardWarm.blocks[0].exercises.some(e => e.id === 'bm-ramp-hang'));
-  assert.ok(guardWarm.blocks[0].exercises.some(e => e.id === 'arm-circles' || e.id === 'scapular-push-up'));
+  assert.ok(!guardWarm.blocks[1].exercises.some(e => e.id === 'bm-ramp-hang'));
 
   // 3. Circuit manualSwaps into grip deduplicate rounds and order ahead of ALL non-grip exercises even when firstCondIdx === -1
   const climbCondSwap = buildAdaptiveSession({
@@ -1484,7 +1485,7 @@ test('migrateState/importBackup strip null/primitive/array elements from session
   assert.equal(analytics.summary.totalSessions, 1);
   assert.equal(analytics.gripProfile.axes.find(a => a.id === 'half_crimp').bestLoadKg, null);
 
-  // 2. Merged circuit-to-grip swap recalculates sets, rest, dose, and intervals for the summed 230s slot
+  // 2. Merged circuit-to-grip swap recalculates sets, rest, dose, and intervals for the summed 245s slot
   const swappedSession = buildAdaptiveSession({
     planId: 'cali',
     variantId: 'conditioning',
@@ -1496,7 +1497,7 @@ test('migrateState/importBackup strip null/primitive/array elements from session
   const maxHangMatches = swappedSession.blocks[1].exercises.filter(e => e.id === 'bm-max-hang');
   assert.equal(maxHangMatches.length, 1);
   const mergedHang = maxHangMatches[0];
-  assert.equal(mergedHang.seconds, 230);
+  assert.equal(mergedHang.seconds, 245);
   assert.ok(mergedHang.targetSets >= 3, `expected >= 3 sets for 230s slot, got ${mergedHang.targetSets}`);
   assert.ok(mergedHang.restSec >= 90, `expected restSec >= 90 for merged 230s slot, got ${mergedHang.restSec}`);
   assert.equal(mergedHang.intervals.mode, 'hang');
@@ -1528,7 +1529,80 @@ test('migrateState/importBackup strip null/primitive/array elements from session
     });
     const ex = sess.blocks[1].exercises.find(e => e.id === targetId);
     assert.ok(ex, `expected swapped ${targetId}`);
-    assert.equal(ex.seconds, 230);
+    assert.equal(ex.seconds, 245);
     assert.ok(ex.targetSets >= 2, `expected >= 2 sets on ${targetId}, got ${ex.targetSets}`);
   }
+});
+
+test('profile inventory defaults/roundtrip, sessionEquipment BW-only override, and discrete RPE weight progression', () => {
+  const now = Date.UTC(2026, 4, 10, 9, 0, 0);
+  const prof = createDefaultProfile({
+    plan: 'cali',
+    equipment: ['kettlebells', 'dumbbells', 'plates', 'vest', 'pulley'],
+  });
+  assert.deepEqual(prof.inventory.plates, [5, 5, 10, 10, 20]);
+  assert.deepEqual(prof.inventory.dumbbells, [5, 10]);
+  assert.deepEqual(prof.inventory.kettlebells, [6, 12, 20]);
+  assert.deepEqual(prof.inventory.vest, [6, 7, 8, 9, 10]);
+
+  const st0 = migrateState({ adaptiveState: { profile: prof } });
+  const roundtrip = importBackup(exportBackup(st0));
+  assert.equal(roundtrip.ok, true);
+  assert.deepEqual(roundtrip.state.profile.inventory, prof.inventory);
+
+  // sessionEquipment: [] forces bodyweight-only without mutating profile.equipment
+  const bwOnly = buildAdaptiveSession({
+    profile: prof,
+    planId: 'cali',
+    minutes: 35,
+    effortId: 'standard',
+    sessionEquipment: [],
+    now,
+  });
+  assert.ok(bwOnly.blocks[1].exercises.every(e => !e.loadEquipment));
+  assert.equal(prof.equipment.length, 5);
+
+  // Kettlebell session at standard effort picks 12 kg KB, then RPE <= 7.2 steps up to 20 kg KB next session
+  const kbSess = buildAdaptiveSession({
+    profile: { primaryPlan: 'cali', equipment: ['kettlebells'] },
+    planId: 'cali',
+    minutes: 35,
+    effortId: 'standard',
+    now,
+  });
+  const kbEx = kbSess.blocks[1].exercises.find(e => e.id === 'kb-goblet-squat');
+  assert.ok(kbEx);
+  assert.equal(kbEx.recommendedLoadKg, 12);
+  assert.deepEqual(kbEx.availableLoadsKg, [6, 12, 20]);
+
+  const recorded = recordCompletedSession(st0, {
+    plan: 'cali',
+    seconds: 35 * 60,
+    date: now,
+    exercises: [{
+      id: 'kb-goblet-squat',
+      name: kbEx.name,
+      pattern: 'squat',
+      loadEquipment: 'kettlebells',
+      availableLoadsKg: [6, 12, 20],
+      targetLoadKg: 12,
+      sets: [
+        { reps: 10, loadKg: 12, rpe: 6.5, quality: 'clean', logged: true },
+        { reps: 10, loadKg: 12, rpe: 7.0, quality: 'clean', logged: true },
+      ],
+    }],
+  });
+  assert.equal(recorded.state.exerciseState['kb-goblet-squat'].loadAdjustmentKg, 8);
+
+  const nextKbSess = buildAdaptiveSession({
+    profile: { primaryPlan: 'cali', equipment: ['kettlebells'] },
+    exerciseState: recorded.state.exerciseState,
+    planId: 'cali',
+    minutes: 35,
+    effortId: 'standard',
+    now: now + 48 * 3600 * 1000,
+  });
+  const nextKbEx = nextKbSess.blocks[1].exercises.find(e => e.id === 'kb-goblet-squat');
+  assert.equal(nextKbEx.recommendedLoadKg, 20);
+  assert.equal(nextKbEx.loadDisplay, '20 kg KB');
 });

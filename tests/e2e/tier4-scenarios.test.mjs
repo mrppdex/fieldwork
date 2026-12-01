@@ -130,7 +130,7 @@ describe('Tier 4: Realistic End-to-End Application Workload Scenarios', () => {
       checkIn: { sleep: 5, energy: 4, motivation: 5, soreness: {} },
     });
     assertValidSessionContract(adapted.blocks, 45);
-    assert.ok(adapted.blocks[0].seconds >= 600, 'climb board warm-up must be >= 600s');
+    assert.ok(adapted.blocks[0].seconds >= 300 && adapted.blocks[0].seconds <= 360, 'climb board warm-up must be 300-360s');
     assert.equal(getExerciseById(adapted.blocks[1].exercises[0].id)?.isHang, true, 'finger hang must precede conditioning fatigue');
 
     const density = computeWorkDensity(adapted.blocks[1]);

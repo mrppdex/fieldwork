@@ -33,7 +33,7 @@ const wallDrills = new Set(['wall-handstand', 'wall-handstand-shift', 'wall-hspu
 const supine = new Set([
   'single-leg-bridge', 'dead-bug', 'supine-hamstring-stretch', 'tuck-hollow-hold',
   'hamstring-walkout', 'v-up', 'dragon-flag-tuck',
-  'supine-side-stretch', 'bicycle-crunch', 'dumbbell-crunch', 'plate-sit-up',
+  'supine-side-stretch', 'bicycle-crunch', 'dumbbell-crunch', 'plate-sit-up', 'db-floor-press',
 ]);
 
 // Non-enumerable per-frame metadata (pelvis, chest, head, chestForward, prop, propRot)

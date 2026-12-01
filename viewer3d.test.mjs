@@ -187,7 +187,7 @@ test('every motion-ids.txt exercise mounts a valid 3D scene and all Beastmaker h
     'bm-shallow-pocket', 'bm-offset-hang', 'bm-one-arm-hang', 'bm-mono-hang',
     'bm-back2-pocket', 'bm-center-edge',
   ];
-  assert.equal(ids.length, 114, 'expected all 114 exercises in motion-ids.txt');
+  assert.equal(ids.length, 127, 'expected all 127 exercises in motion-ids.txt');
   for (const id of ids) {
     const { container, draws } = harness({ reduce: true });
     const cleanup = mountDemo3D(container, id);
@@ -1464,5 +1464,5 @@ test('Tier 5 adversarial guardrail: all 138 3D tracks maintain minAnkleDeg >= 38
       }
     }
   }
-  assert.equal(trackCount, 138, `expected 138 total 3D tracks (114 primary + 24 alternate), got ${trackCount}`);
+  assert.equal(trackCount, 151, `expected 151 total 3D tracks (127 primary + 24 alternate), got ${trackCount}`);
 });

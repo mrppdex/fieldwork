@@ -1473,6 +1473,11 @@ export function collectReachableSessionIds() {
     ['band'],
     ['bm1000', 'pinch', 'bar', 'band'],
     ['bm2000', 'pinch', 'bar', 'band'],
+    ['plates'],
+    ['dumbbells'],
+    ['kettlebells'],
+    ['vest'],
+    ['pulley'],
   ];
   const sampleGrades = ['6a', '7a', '7b+', '8a+', '8c'];
   const seen = new Set();

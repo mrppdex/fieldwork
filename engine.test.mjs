@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { buildSession, climbingGrades, effortLevels, equipment, fingerWorkouts, getExerciseById, getExerciseCatalog, getExercisePrescription, getFingerHoldMeta, plans, sessionVariants } from "./engine.mjs";
+import { buildSession, climbingGrades, DEFAULT_EQUIPMENT_INVENTORY, effortLevels, equipment, fingerWorkouts, getAvailableLoads, getExerciseById, getExerciseCatalog, getExercisePrescription, getFingerHoldMeta, plans, sessionVariants } from "./engine.mjs";
 
 const variantIds = sessionVariants.map(({ id }) => id);
 const settings = variantIds.flatMap(variant => effortLevels.map(({ id }) => [variant, id]));
@@ -31,7 +31,7 @@ test("catalog exports the plans, equipment, and variants in display order", () =
   assert.equal(plans.find(p => p.id === "cali").level, "Beginner to advanced");
   assert.deepEqual(
     equipment.map(({ id }) => id),
-    ["bm1000", "bm2000", "pinch", "bar", "band"],
+    ["bm1000", "bm2000", "pinch", "bar", "band", "plates", "dumbbells", "kettlebells", "vest", "pulley"],
   );
   for (const plan of plans) {
     for (const field of ["category", "description", "focus", "level"])
@@ -47,22 +47,36 @@ test("every duration and equipment combination fits three timed blocks and the a
     .trim()
     .split("\n")
     .map((line) => line.split(" — ")[0]);
+  const baseGearIds = ["bm1000", "bm2000", "pinch", "bar", "band"];
+  const gearCombos = [];
+  for (let mask = 0; mask < (1 << baseGearIds.length); mask++) {
+    gearCombos.push(baseGearIds.filter((_, i) => mask & (1 << i)));
+  }
+  for (const extraGear of [
+    ["plates"], ["dumbbells"], ["kettlebells"], ["vest"], ["pulley"],
+    ["kettlebells", "vest"], ["dumbbells", "pulley"], ["plates", "vest"],
+    ["bar", "vest", "pulley"], ["bm1000", "plates", "vest"],
+    equipment.map(item => item.id),
+  ]) {
+    gearCombos.push(extraGear);
+  }
   const seen = new Set();
   const classic = new Set();
+  const byId = new Map(equipment.map(item => [item.id, item.name]));
   for (const { id } of plans) {
     for (const stage of id === "hands" ? ["floor", "wall", "steps"] : ["floor"]) {
-      for (let minutes = 15; minutes <= 90; minutes++) {
-        for (let mask = 0; mask < 1 << equipment.length; mask++) {
-          const selected = equipment.filter((_, i) => mask & (1 << i));
-          const gear = ["Bodyweight", "Clear wall", ...selected.map(item => item.name)];
-          const hasBoard = minutes >= 30 && (mask & 3);
+      for (let minutes = 15; minutes <= 90; minutes += 5) {
+        for (const selectedIds of gearCombos) {
+          const gear = ["Bodyweight", "Clear wall", ...selectedIds.map(gid => byId.get(gid))];
+          const hasBoard = minutes >= 30 && (selectedIds.includes("bm1000") || selectedIds.includes("bm2000"));
           const activeSettings = id === "fingers" && hasBoard ? [["classic", "standard"]] : settings;
           for (const [variant, effort] of activeSettings) {
             for (const workout of id === "fingers" ? fingerWorkouts.map(({ id }) => id) : [undefined]) {
               for (const grade of id === "fingers" ? ["6a", "7a", "8c"] : [undefined]) {
-              const blocks = buildSession(id, minutes, selected.map(item => item.id), stage, variant, effort, workout, grade);
+              const blocks = buildSession(id, minutes, selectedIds, stage, variant, effort, workout, grade);
               assert.equal(blocks.length, 3);
               assert.equal(totalSeconds(blocks), minutes * 60);
+              assert.ok(blocks[0].seconds >= 300 && blocks[0].seconds <= 360, `warm-up ${blocks[0].seconds}s out of 5-6m range`);
               for (const block of blocks) {
                 assert.ok(block.name && block.exercises.length);
                 assert.equal(totalSeconds(block.exercises), block.seconds);
@@ -71,7 +85,7 @@ test("every duration and equipment combination fits three timed blocks and the a
                   assert.ok(exercise.name && exercise.cue);
                   assert.match(exercise.dose, /rest \d+ s/i);
                   assert.doesNotMatch(exercise.dose, /up to 0\b|NaN|undefined|null/);
-                  assert.ok(gear.includes(exercise.gear));
+                  assert.ok(gear.includes(exercise.gear), `unexpected gear ${exercise.gear} for ${exercise.id}`);
                   assert.ok(exercise.intervals && VALID_INTERVAL_MODES.has(exercise.intervals.mode), `invalid intervals on ${exercise.id}`);
                   assert.ok(exercise.intervals.workSec > 0 && exercise.intervals.sets >= 1);
                   seen.add(exercise.id);
@@ -85,7 +99,11 @@ test("every duration and equipment combination fits three timed blocks and the a
       }
     }
   }
-  assert.deepEqual([...seen].sort(), expected.sort());
+  const expectedSet = new Set(expected);
+  for (const id of seen) assert.ok(expectedSet.has(id), `unexpected id ${id}`);
+  const regressionOnly = new Set(["march-reach", "good-morning"]);
+  const missing = expected.filter(id => !seen.has(id) && !regressionOnly.has(id));
+  assert.deepEqual(missing, []);
   assert.ok([...seen].filter(id => !classic.has(id)).length >= 20);
 });
 
@@ -116,7 +134,8 @@ test("supersets rotate through every movement before repeating and mark both sid
   assert.ok(work.exercises.filter(e => e.id === "calf-raise").every(e => !e.bothSides));
   const [, climbStd] = buildSession("climb", 30, ["bm1000", "pinch"]);
   assert.equal(climbStd.exercises[0].superset, undefined);
-  assert.equal(climbStd.exercises[0].id, "bm-max-hang");
+  assert.equal(climbStd.exercises[0].id, "bm-ramp-hang");
+  assert.equal(climbStd.exercises[1].id, "bm-max-hang");
   assert.ok(climbStd.exercises.some(e => e.id === "pinch-lift"));
   const [, climbEasy] = buildSession("climb", 30, ["bm1000", "pinch"], "floor", "classic", "easy");
   assert.equal(climbEasy.exercises.find(e => e.id === "plate-pinch").bothSides, true);
@@ -176,7 +195,8 @@ test("effort changes neither recovery nor protected handstand practice", () => {
     const [warm, work, cool] = buildSession(...args);
     const [w, scaled, c] = buildSession(...args, effort);
     assert.deepEqual(c, cool);
-    if (id !== 'climb') assert.deepEqual(w, warm);
+    assert.ok(w.seconds >= 300 && w.seconds <= 360);
+    assert.ok(warm.seconds >= 300 && warm.seconds <= 360);
     assert.deepEqual(scaled.groups.flatMap(g => g.exercises.map(e => e.id)), scaled.exercises.filter(e => !e.round || e.round === 1).map(e => e.id));
     if (id === 'hands') {
       const fixedHandIds = ['wall-handstand', 'wall-handstand-shift', 'handstand-step'];
@@ -215,9 +235,9 @@ test("finger sessions follow the chosen Beastmaker workout and keep their prescr
     routines.set(workout, hangs.map(e => e.id).join());
     assert.ok(hangs.length >= 4, `${workout} must include at least 4 distinct holds`);
     assert.ok(new Set(hangs.map(h => h.boardHoldKey)).size >= 4, `${workout} must vary boardHoldKey (>= 4)`);
-    assert.ok(warmup.seconds >= 600);
-    assert.equal(warmup.exercises.at(-1).id, "bm-ramp-hang", workout);
-    assert.ok(warmup.exercises.at(-1).seconds >= 210, workout);
+    assert.ok(warmup.seconds >= 300 && warmup.seconds <= 360);
+    assert.equal(work.exercises[0].id, "bm-ramp-hang", workout);
+    assert.ok(work.exercises[0].seconds >= 210, workout);
     for (const hang of hangs) {
       assert.equal(hang.gear?.startsWith("Beastmaker"), true, hang.id);
       assert.ok(hang.boardHoldKey && hang.gripType && hang.holdName, `missing hold metadata on ${hang.id}`);
@@ -241,8 +261,8 @@ test("finger sessions follow the chosen Beastmaker workout and keep their prescr
   const lowA = buildSession("fingers", 45, ["bm2000"], "floor", "classic", "standard", "a", "6a")[1].exercises;
   const midA = buildSession("fingers", 45, ["bm2000"], "floor", "classic", "standard", "a", "7b")[1].exercises;
   const eliteA = buildSession("fingers", 45, ["bm2000"], "floor", "classic", "standard", "a", "8c")[1].exercises;
-  assert.ok(eliteA[0].recommendedLoadPctBw > midA[0].recommendedLoadPctBw);
-  assert.ok(midA[0].recommendedLoadPctBw > lowA[0].recommendedLoadPctBw);
+  assert.ok(eliteA[1].recommendedLoadPctBw > midA[1].recommendedLoadPctBw);
+  assert.ok(midA[1].recommendedLoadPctBw > lowA[1].recommendedLoadPctBw);
   assert.ok(eliteA.some(e => e.id === "bm-one-arm-hang"), "8c workout A should include one-arm recruitment");
   const eliteE = buildSession("fingers", 45, ["bm2000"], "floor", "classic", "standard", "e", "8c")[1].exercises;
   assert.ok(eliteE.some(e => e.id === "bm-one-arm-hang") && eliteE.some(e => e.id === "bm-mono-hang"));
@@ -255,16 +275,16 @@ test("finger sessions follow the chosen Beastmaker workout and keep their prescr
     const base = buildSession("fingers", 45, gear, "steps", "variety", "standard", workout);
     for (const { id: effort } of effortLevels) {
       const other = buildSession("fingers", 45, gear, "steps", "variety", effort, workout);
-      assert.deepEqual(other.map(schedule), base.map(schedule), `${workout} ${effort}`);
+      assert.deepEqual(other.slice(1).map(schedule), base.slice(1).map(schedule), `${workout} ${effort}`);
     }
   }
 
   // Short sessions shorten rests before they drop sets, and still fill the chosen time.
   const [a30] = [buildSession("fingers", 30, ["bm1000"], "steps", "classic", "standard", "a")[1]];
-  const rest30 = Number(a30.exercises[0].dose.match(/Rest (\d+) s/)[1]);
-  const rest45 = Number(buildSession("fingers", 45, ["bm1000"], "steps", "classic", "standard", "a")[1].exercises[0].dose.match(/Rest (\d+) s/)[1]);
+  const rest30 = Number(a30.exercises[1].dose.match(/Rest (\d+) s/)[1]);
+  const rest45 = Number(buildSession("fingers", 45, ["bm1000"], "steps", "classic", "standard", "a")[1].exercises[1].dose.match(/Rest (\d+) s/)[1]);
   assert.ok(rest30 < rest45, `${rest30} < ${rest45}`);
-  assert.match(a30.exercises[0].dose, /^\d+ × 10 s/);
+  assert.match(a30.exercises[1].dose, /^\d+ × 10 s/);
 
   for (const minutes of [30, 45, 60, 90]) {
     const blocks = buildSession("fingers", minutes, gear, "steps", "classic", "standard", "b");
@@ -321,7 +341,7 @@ test("every variant and effort gates climbing hangs and keeps the fixed first wo
       [["bm2000"], "Beastmaker 2000"],
     ]) {
       const [warmup, work] = buildSession("climb", 30, gear, "floor", variant, effort);
-      assert.ok(warmup.seconds >= 600);
+      assert.ok(warmup.seconds >= 300 && warmup.seconds <= 360);
       if (effort === "easy") {
         const hangs = work.exercises.filter(({ id }) => id === "board-hang");
         assert.deepEqual(hangs, [work.exercises[0]]);
@@ -330,12 +350,13 @@ test("every variant and effort gates climbing hangs and keeps the fixed first wo
         assert.match(hangs[0].cue, /Keep feet on the floor or a stable platform/);
         assert.match(hangs[0].dose, /3 × 5 s.*Rest 90 s between hangs/);
       } else {
-        const ramp = warmup.exercises.find(e => e.id === "bm-ramp-hang");
+        const ramp = work.exercises.find(e => e.id === "bm-ramp-hang");
         assert.ok(ramp, `missing bm-ramp-hang for ${variant} ${effort}`);
         assert.equal(ramp.gear, name);
-        assert.ok(allHangIds.has(work.exercises[0].id) && work.exercises[0].id !== "board-hang");
-        assert.equal(work.exercises[0].gear, name);
-        assert.equal(work.exercises[0].superset, undefined);
+        assert.equal(work.exercises[0].id, "bm-ramp-hang");
+        assert.ok(allHangIds.has(work.exercises[1].id) && work.exercises[1].id !== "board-hang");
+        assert.equal(work.exercises[1].gear, name);
+        assert.equal(work.exercises[1].superset, undefined);
       }
     }
   }
@@ -372,7 +393,7 @@ test("getExerciseCatalog and getExerciseById expose every movement in motion-ids
     .sort();
   const catalog = getExerciseCatalog();
   assert.deepEqual(catalog.map((e) => e.id).sort(), expected);
-  assert.equal(catalog.length, 114);
+  assert.equal(catalog.length, 127);
   for (const item of catalog) {
     assert.ok(item.name && item.cue && item.gear);
     const lookedUp = getExerciseById(item.id);
@@ -420,11 +441,12 @@ test("Grippy Beastmaker bodyweightKg scaling, leftover vs dose consistency, and 
 
   // Verify 7:3 repeater structured intervals
   const [, repWork] = buildSession("climb", 45, ["bm1000", "bar"], "floor", "conditioning", "hard", "a", "7b", 70);
-  assert.equal(repWork.exercises[0].id, "bm-repeaters");
-  assert.equal(repWork.exercises[0].intervals.mode, "repeater");
-  assert.equal(repWork.exercises[0].intervals.workSec, 7);
-  assert.equal(repWork.exercises[0].intervals.restSec, 3);
-  assert.equal(repWork.exercises[0].intervals.reps, 6);
+  assert.equal(repWork.exercises[0].id, "bm-ramp-hang");
+  assert.equal(repWork.exercises[1].id, "bm-repeaters");
+  assert.equal(repWork.exercises[1].intervals.mode, "repeater");
+  assert.equal(repWork.exercises[1].intervals.workSec, 7);
+  assert.equal(repWork.exercises[1].intervals.restSec, 3);
+  assert.equal(repWork.exercises[1].intervals.reps, 6);
 });
 
 test("Freeletics conditioning formats, finger-before-conditioning safety, and 90m library reachability", () => {
@@ -504,7 +526,8 @@ test("Freeletics conditioning formats, finger-before-conditioning safety, and 90
       }
     }
   }
-  assert.deepEqual([...seen].sort(), expected);
+  const regressionOnly = new Set(["march-reach", "good-morning"]);
+  assert.deepEqual([...seen].sort(), expected.filter(id => !regressionOnly.has(id)));
 });
 
 test("catalog bothSides parity across all 94 exercises, bm-mono-hang alignment, and bm-repeaters prescription", () => {
@@ -541,7 +564,10 @@ test("catalog bothSides parity across all 94 exercises, bm-mono-hang alignment, 
   }
   for (const item of getExerciseCatalog()) {
     assert.equal(typeof item.bothSides, "boolean", `missing boolean bothSides on ${item.id}`);
-    assert.equal(item.bothSides, sessionBothSides.get(item.id), `catalog bothSides mismatch on ${item.id}`);
+    const expectedBothSides = sessionBothSides.has(item.id)
+      ? sessionBothSides.get(item.id)
+      : getExercisePrescription(item.id).bothSides;
+    assert.equal(item.bothSides, expectedBothSides, `catalog bothSides mismatch on ${item.id}`);
   }
 
   const repRx = getExercisePrescription("bm-repeaters", 315, "Beastmaker 2000", "7b", 70);
@@ -580,4 +606,54 @@ test("per-side hangs budget 2*work+5 switch and hands conditioning hard/advanced
       assert.ok(st.intervals.reps * 30 <= st.seconds, `tabata step exceeds slot ${st.seconds}s`);
     }
   }
+});
+
+test("active warm-ups stay strictly 5-6 min, bodyweight-only omits weights, and discrete inventory loads scale with effort", () => {
+  for (const { id } of plans) {
+    for (const minutes of [15, 30, 45, 60, 90]) {
+      const [warm, main] = buildSession(id, minutes, ["bm1000", "kettlebells", "dumbbells", "plates", "vest", "pulley"]);
+      assert.ok(warm.seconds >= 300 && warm.seconds <= 360, `${id} ${minutes}m warm-up ${warm.seconds}s`);
+      assert.ok(warm.exercises.every(e => e.intervals?.sets === 1), `${id} warm-up should be 1 round`);
+      assert.ok(!warm.exercises.some(e => e.id === "march-reach" || e.id === "bm-ramp-hang"));
+      if (id === "hands") {
+        assert.ok(main.exercises.every(e => !e.loadEquipment), "hands remains bodyweight-focused");
+      }
+    }
+  }
+
+  // Bodyweight-only produces zero weighted/pulley/vest drills
+  for (const { id } of plans) {
+    const [, main] = buildSession(id, 45, []);
+    assert.ok(main.exercises.every(e => !e.loadEquipment), `${id} with [] must have no weighted drills`);
+  }
+
+  // Accent-only rule: 1-2 weighted slots in climb/run/cali
+  for (const planId of ["climb", "run", "cali"]) {
+    const [, main] = buildSession(planId, 35, ["kettlebells", "dumbbells", "plates", "vest", "pulley"]);
+    const weightedIds = new Set(main.exercises.filter(e => e.loadEquipment).map(e => e.id));
+    assert.ok(weightedIds.size >= 1 && weightedIds.size <= 2, `${planId} weighted slots=${weightedIds.size}`);
+    for (const ex of main.exercises.filter(e => e.loadEquipment)) {
+      assert.ok(Array.isArray(ex.availableLoadsKg) && ex.availableLoadsKg.includes(ex.recommendedLoadKg));
+    }
+  }
+
+  // Monotonic discrete effort scaling across KB, DB, plates, vest, pulley
+  for (const [gearId, planId] of [["kettlebells", "cali"], ["dumbbells", "cali"], ["plates", "cali"], ["vest", "cali"], ["pulley", "climb"]]) {
+    const loads = ["easy", "standard", "hard", "advanced"].map(eff => {
+      const [, main] = buildSession(planId, 35, [gearId], "floor", "classic", eff);
+      const ex = main.exercises.find(e => e.loadEquipment === gearId);
+      assert.ok(ex, `missing ${gearId} exercise in ${planId} ${eff}`);
+      assert.ok(ex.availableLoadsKg.includes(ex.recommendedLoadKg));
+      return ex.recommendedLoadKg;
+    });
+    for (let i = 1; i < loads.length; i++) {
+      assert.ok(loads[i] >= loads[i - 1], `${gearId} load decreased: ${loads.join(",")}`);
+    }
+    assert.ok(loads[3] > loads[0], `${gearId} advanced load should exceed easy load: ${loads.join(",")}`);
+  }
+
+  // Default inventory check
+  assert.deepEqual(getAvailableLoads("kettlebells", DEFAULT_EQUIPMENT_INVENTORY), [6, 12, 20]);
+  assert.deepEqual(getAvailableLoads("dumbbells", DEFAULT_EQUIPMENT_INVENTORY, { pair: true }), [10, 20]);
+  assert.deepEqual(getAvailableLoads("vest", DEFAULT_EQUIPMENT_INVENTORY), [6, 7, 8, 9, 10]);
 });

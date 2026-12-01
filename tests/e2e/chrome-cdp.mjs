@@ -691,8 +691,9 @@ export async function runBrowserInteractiveWorkflowAudit({
       throw new Error(`Board hold click failed: ${JSON.stringify(report.boardHoldClick)}`);
     }
 
-    // 3. [data-action="start"] -> #player-3d & #player-board across player-next
+    // 3. [data-action="start"] -> #equip-prompt -> #player-3d & #player-board across player-next
     await desktop.evalExpr(`document.querySelector('[data-action="start"]')?.click()`);
+    await desktop.evalExpr(`document.querySelector('#equip-prompt[open] [data-action="confirm-start"]')?.click()`);
     await desktop.waitForCondition(
       `Boolean(document.querySelector('#player[open] #player-3d canvas.demo3d-canvas'))`,
       5000,

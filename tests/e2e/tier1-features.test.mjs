@@ -152,7 +152,8 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
     const { ids } = loadMotionIds();
     const { seen, invalidIds } = collectReachableSessionIds();
     assert.deepEqual(invalidIds, [], 'buildSession emitted unknown IDs');
-    const unreachable = ids.filter((id) => !seen.has(id));
+    const regressionOnly = new Set(['march-reach', 'good-morning']);
+    const unreachable = ids.filter((id) => !seen.has(id) && !regressionOnly.has(id));
     assert.deepEqual(unreachable, [], `orphaned/unreachable exercises: ${unreachable.join(', ')}`);
   });
 
@@ -173,7 +174,7 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
     assert.ok(fingerWorkouts.length >= 5);
     assert.equal(sessionVariants.length, 3);
     assert.equal(effortLevels.length, 4);
-    assert.equal(equipment.length, 5);
+    assert.equal(equipment.length, 10);
     assert.ok(TRAINING_GOALS.length >= 3);
     assert.ok(EXPERIENCE_TIERS.length >= 3);
     assert.ok(BODY_ZONES.length >= 8);
@@ -290,7 +291,7 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
     const s7b = buildSession('fingers', 45, ['bm2000'], 'floor', 'classic', 'standard', 'a', '7b', 70);
     const s8c = buildSession('fingers', 45, ['bm2000'], 'floor', 'classic', 'standard', 'a', '8c', 70);
 
-    const maxHang = (s) => s[1].exercises.find((e) => e.boardHoldKey && e.recommendedLoadPctBw !== undefined);
+    const maxHang = (s) => s[1].exercises.find((e) => e.id !== 'bm-ramp-hang' && e.boardHoldKey && e.recommendedLoadPctBw !== undefined);
     const h6a = maxHang(s6a);
     const h7b = maxHang(s7b);
     const h8c = maxHang(s8c);
@@ -305,17 +306,14 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
     assert.ok(e6aIds.length >= 2);
   });
 
-  it('F2.T1.5 — enforces >=10 min warm-up ramp and finger-before-conditioning order in climb', () => {
+  it('F2.T1.5 — enforces 5-6 min active warm-up and ramp hang + finger-before-conditioning order', () => {
     const fingers = buildSession('fingers', 45, ['bm1000'], 'floor', 'classic', 'standard', 'a', '7a');
-    assert.ok(fingers[0].seconds >= 600, 'fingers warm-up must be >= 600s');
-    const lastWarm = fingers[0].exercises.at(-1);
-    assert.ok(
-      getExerciseById(lastWarm.id)?.isHang && lastWarm.gear?.startsWith('Beastmaker'),
-      `fingers warm-up must conclude with a Beastmaker ramp hang, got ${lastWarm.id}`,
-    );
+    assert.ok(fingers[0].seconds >= 300 && fingers[0].seconds <= 360, 'fingers warm-up must be 300-360s');
+    const firstMain = fingers[1].exercises[0];
+    assert.equal(firstMain.id, 'bm-ramp-hang', `fingers main block must start with bm-ramp-hang, got ${firstMain.id}`);
 
     const climb = buildSession('climb', 45, ['bm2000', 'bar', 'pinch'], 'floor', 'conditioning', 'hard', 'a', '7a');
-    assert.ok(climb[0].seconds >= 600, 'climb board warm-up must be >= 600s');
+    assert.ok(climb[0].seconds >= 300 && climb[0].seconds <= 360, 'climb board warm-up must be 300-360s');
     const main = climb[1].exercises;
     const firstHangIdx = main.findIndex((e) => getExerciseById(e.id)?.isHang);
     assert.ok(firstHangIdx >= 0, 'climb >=30m with board must include board hang');
@@ -725,8 +723,8 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
     try {
       app.click('[data-action="start"]');
       app.click('[data-action="skip-prep"]');
-      // Advance through warm-up stations quickly (< 600s total accumulated)
-      for (let i = 0; i < 6; i++) {
+      // Advance through warm-up stations quickly (< 300s total accumulated)
+      for (let i = 0; i < 8; i++) {
         app.advanceMs(5000);
         app.click('[data-action="player-next"]');
         if (/Board hangs skipped/i.test(app.playerDialog.innerHTML)) break;
@@ -920,7 +918,7 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
         .exercises.filter((e) => getExerciseById(e.id)?.isHang)
         .map((e) => e.id),
     );
-    const assisted = new Set([...warmupHangIds, ...easyHangIds]);
+    const assisted = new Set(['bm-ramp-hang', 'board-hang', ...warmupHangIds, ...easyHangIds]);
     const bmTrueHangs = ids.filter((id) => id.startsWith('bm-') && !assisted.has(id));
     assert.ok(bmTrueHangs.length >= 10);
 
@@ -1148,7 +1146,7 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
 
   it('F5.T1.9 — Full-Catalog 3-Point Rubric (94 exercises): joint ranges, apparatus/floor contact, and exercise cue fidelity', () => {
     const { ids } = loadMotionIds();
-    assert.equal(ids.length, 94);
+    assert.equal(ids.length, 127);
     const failures = [];
 
     const headClearIds = new Set([
