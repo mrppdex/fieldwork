@@ -20,6 +20,7 @@ const mime = {
   ".css": "text/css",
   ".webmanifest": "application/manifest+json",
   ".png": "image/png",
+  ".glb": "model/gltf-binary",
   ".txt": "text/plain",
 };
 const files = new Set([
@@ -32,6 +33,11 @@ const files = new Set([
   "demos.mjs",
   "viewer3d.mjs",
   "motions3d.mjs",
+  "vendor/three/three.module.min.js",
+  "vendor/three/GLTFLoader.js",
+  "vendor/three/SkeletonUtils.js",
+  "vendor/three/BufferGeometryUtils.js",
+  "assets/human_rig.glb",
   "coach/deepseek.mjs",
   "coach/skills.mjs",
   "coach/validator.mjs",
@@ -51,6 +57,11 @@ const files = new Set([
 http
   .createServer(async (req, res) => {
     try {
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        res.writeHead(405, { Allow: "GET, HEAD" });
+        res.end("Method not allowed");
+        return;
+      }
       if (!req.url || req.url.startsWith("//")) throw Error();
       const name =
         new URL(req.url, "http://localhost").pathname.slice(1) || "index.html";
@@ -60,7 +71,7 @@ http
         "Content-Type": mime[extname(name)],
         "Cache-Control": "no-cache",
       });
-      res.end(data);
+      res.end(req.method === "HEAD" ? undefined : data);
     } catch {
       res.writeHead(404);
       res.end("Not found");

@@ -32,7 +32,7 @@ const motionIds = readFileSync(new URL('./motion-ids.txt', import.meta.url), 'ut
 test('every motion-ids.txt exercise is profiled and all swap/regression/progression targets are valid and non-aggravating', () => {
   const catalogIds = getExerciseCatalog().map(e => e.id).sort();
   assert.deepEqual(catalogIds, [...motionIds].sort());
-  assert.equal(catalogIds.length, 127);
+  assert.equal(catalogIds.length, 149);
 
   const profileIds = Object.keys(EXERCISE_PROFILES).sort();
   assert.deepEqual(profileIds, [...motionIds].sort());
@@ -526,6 +526,7 @@ test('bodyweightKg propagation, guardrail non-bypass, stale-field clearing, inte
     profile: profile60,
     mesocycle: deloadMeso,
     planId: 'climb',
+    climbFocus: 'full',
     variantId: 'conditioning',
     effortId: 'hard',
     minutes: 45,
@@ -541,6 +542,7 @@ test('bodyweightKg propagation, guardrail non-bypass, stale-field clearing, inte
   const postSwapOrder = buildAdaptiveSession({
     profile: profile60,
     planId: 'climb',
+    climbFocus: 'full',
     variantId: 'conditioning',
     effortId: 'standard',
     minutes: 45,
@@ -1605,4 +1607,277 @@ test('profile inventory defaults/roundtrip, sessionEquipment BW-only override, a
   const nextKbEx = nextKbSess.blocks[1].exercises.find(e => e.id === 'kb-goblet-squat');
   assert.equal(nextKbEx.recommendedLoadKg, 20);
   assert.equal(nextKbEx.loadDisplay, '20 kg KB');
+});
+
+test('RPE 1-10 warm-up/cooldown non-escalation, unified climbFocus + legacy fingers migration, and weighted finish-adapt regression', () => {
+  const now = Date.now();
+  // 1. Legacy plan: 'fingers' migrates cleanly to primaryPlan: 'climb' + climbFocus: 'fingers'
+  const legacyProfile = createDefaultProfile({ plan: 'fingers', equipment: ['bm1000'] });
+  assert.equal(legacyProfile.primaryPlan, 'climb');
+  assert.equal(legacyProfile.climbFocus, 'fingers');
+
+  // 2. Warm-up / cooldown sets with low RPE (1-5) never trigger progressive overload bumps
+  const warmupAuto = evaluateSetAutoregulation(
+    { id: 'wall-slides', idx: 0, targetRpe: 3, targetReps: 8 },
+    [{ reps: 8, rpe: 2, quality: 'clean' }],
+  );
+  assert.equal(warmupAuto.status, 'on_track');
+
+  // 3. Weighted recordCompletedSession with dumbbells/bench + warm-up RPE 2 does not throw (regression for nextProfile.inventory)
+  const state = migrateState({
+    setup: {
+      plan: 'climb',
+      climbFocus: 'full',
+      gear: ['dumbbells', 'bench'],
+      inventory: { dumbbells: [8, 12, 16], kettlebells: [12], plates: [5, 10], pulley: [10, 20] },
+    },
+    sessions: [],
+  }, now);
+  const res = recordCompletedSession(state, {
+    date: now,
+    plan: 'climb',
+    climbFocus: 'full',
+    seconds: 1800,
+    minutes: 30,
+    effort: 'standard',
+    soreness: {},
+    exercises: [
+      {
+        id: 'wall-slides',
+        blockIdx: 0,
+        blockName: 'Warm-up',
+        pattern: 'mobility',
+        sets: [{ reps: 10, rpe: 2, quality: 'clean', logged: true }],
+      },
+      {
+        id: 'db-bench-press',
+        blockIdx: 1,
+        blockName: 'Main work',
+        pattern: 'push',
+        loadEquipment: 'dumbbells',
+        availableLoadsKg: [8, 12, 16],
+        targetLoadKg: 12,
+        sets: [
+          { reps: 10, loadKg: 12, rpe: 5, quality: 'clean', logged: true },
+          { reps: 10, loadKg: 12, rpe: 6, quality: 'clean', logged: true },
+        ],
+      },
+    ],
+  });
+  assert.ok(res.state.sessions.length === 1);
+  assert.equal(res.state.exerciseState['wall-slides']?.loadAdjustmentKg ?? 0, 0);
+  assert.equal(res.state.exerciseState['db-bench-press'].loadAdjustmentKg, 4);
+});
+
+test('hasEquipmentFor gates box and bench exercises cleanly across buildAdaptiveSession and swap candidates', () => {
+  const boxIds = new Set([
+    'box-squat',
+    'box-step-up',
+    'box-bulgarian-split-squat',
+    'box-incline-push-up',
+    'box-decline-push-up',
+    'box-dip',
+    'box-jump',
+    'box-depth-drop',
+    'box-lateral-step-over',
+  ]);
+
+  const noBoxSess = buildAdaptiveSession({
+    profile: createDefaultProfile({ primaryPlan: 'cali', equipment: ['bar', 'bench'] }),
+    planId: 'cali',
+    minutes: 40,
+    checkIn: { sleep: 4, energy: 4, motivation: 4, soreness: { knees: 2 } },
+  });
+  for (const ex of noBoxSess.blocks.flatMap(b => b.exercises)) {
+    assert.equal(boxIds.has(ex.id), false, `box exercise ${ex.id} leaked when box was disabled`);
+    if (ex.alternatives) {
+      for (const alt of [...(ex.alternatives.regressions || []), ...(ex.alternatives.progressions || []), ...(ex.alternatives.swaps || [])]) {
+        assert.equal(boxIds.has(alt.id), false, `box alternative ${alt.id} leaked when box was disabled`);
+      }
+    }
+  }
+
+  const noBenchSess = buildAdaptiveSession({
+    profile: createDefaultProfile({ primaryPlan: 'cali', equipment: ['box'] }),
+    planId: 'cali',
+    minutes: 40,
+    checkIn: { sleep: 4, energy: 4, motivation: 4, soreness: {} },
+  });
+  for (const ex of noBenchSess.blocks.flatMap(b => b.exercises)) {
+    assert.notEqual(ex.gear, 'Training bench', `bench exercise ${ex.id} leaked when bench was disabled`);
+  }
+  assert.ok(
+    noBenchSess.blocks[1].exercises.some(e => boxIds.has(e.id)),
+    'adaptive session with box gear should include box exercise(s)',
+  );
+});
+
+test('applySwappedExerciseMeta clears stale kb/vest load metadata on bodyweight swaps and attaches WEIGHTED_EXERCISE_SPECS on weighted swaps', () => {
+  // 1. Knee soreness swaps kb-goblet-squat -> single-leg-bridge (bodyweight): zero stale KB load fields
+  const kbToBwSess = buildAdaptiveSession({
+    profile: createDefaultProfile({ primaryPlan: 'cali', equipment: ['kettlebells'], experience: 'advanced' }),
+    planId: 'cali',
+    minutes: 35,
+    effortId: 'hard',
+    checkIn: { sleep: 4, energy: 4, motivation: 4, soreness: { knees: 2 } },
+  });
+  const swappedBridge = kbToBwSess.blocks[1].exercises.find(e => e.originalId === 'kb-goblet-squat' && e.id === 'single-leg-bridge');
+  assert.ok(swappedBridge, 'expected kb-goblet-squat to swap to single-leg-bridge on knee soreness');
+  assert.equal(swappedBridge.gear, 'Bodyweight');
+  assert.equal(swappedBridge.loadEquipment, undefined);
+  assert.equal(swappedBridge.recommendedLoadKg, undefined);
+  assert.equal(swappedBridge.availableLoadsKg, undefined);
+  assert.equal(swappedBridge.loadDisplay, undefined);
+  assert.equal(swappedBridge.loadPair, undefined);
+  assert.equal(swappedBridge.loadSinglePlate, undefined);
+  assert.equal(swappedBridge.vestLoaded, undefined);
+  assert.equal(swappedBridge.loadRecipe, undefined);
+  assert.equal(swappedBridge.targetLoadKg, null);
+  assert.doesNotMatch(swappedBridge.dose, /kg\s*KB/i);
+
+  // 2. Wrist soreness swaps vest-loaded tempo-push-up -> forearm-plank (bodyweight): zero stale vest metadata
+  const vestToBwSess = buildAdaptiveSession({
+    profile: createDefaultProfile({ primaryPlan: 'cali', equipment: ['vest'], experience: 'advanced' }),
+    planId: 'cali',
+    minutes: 35,
+    effortId: 'hard',
+    checkIn: { sleep: 4, energy: 4, motivation: 4, soreness: { wrists: 2 } },
+  });
+  const swappedPlank = vestToBwSess.blocks[1].exercises.find(e => e.originalId === 'tempo-push-up' && e.id === 'forearm-plank');
+  assert.ok(swappedPlank, 'expected vest-loaded tempo-push-up to swap to forearm-plank on wrist soreness');
+  assert.equal(swappedPlank.gear, 'Bodyweight');
+  assert.equal(swappedPlank.vestLoaded, undefined);
+  assert.equal(swappedPlank.loadEquipment, undefined);
+  assert.equal(swappedPlank.recommendedLoadKg, undefined);
+  assert.equal(swappedPlank.availableLoadsKg, undefined);
+  assert.equal(swappedPlank.loadDisplay, undefined);
+  assert.doesNotMatch(swappedPlank.dose, /Weighted vest/i);
+
+  // 3. Manual swap kb-goblet-squat -> db-split-squat attaches dumbbell WEIGHTED_EXERCISE_SPECS metadata
+  const kbToDbSess = buildAdaptiveSession({
+    profile: createDefaultProfile({
+      primaryPlan: 'cali',
+      equipment: ['kettlebells', 'dumbbells'],
+      inventory: { kettlebells: [6, 12, 20], dumbbells: [4, 8, 12], plates: [5, 10], pulley: [10, 20], vest: [6, 8, 10] },
+    }),
+    planId: 'cali',
+    minutes: 35,
+    effortId: 'standard',
+    manualSwaps: { 'kb-goblet-squat': 'db-split-squat' },
+  });
+  const swappedDb = kbToDbSess.blocks[1].exercises.find(e => e.originalId === 'kb-goblet-squat' && e.id === 'db-split-squat');
+  assert.ok(swappedDb, 'expected manual swap to db-split-squat');
+  assert.equal(swappedDb.gear, 'Dumbbells');
+  assert.equal(swappedDb.loadEquipment, 'dumbbells');
+  assert.equal(swappedDb.loadPair, true);
+  assert.equal(swappedDb.loadSinglePlate, false);
+  assert.equal(swappedDb.vestLoaded, false);
+  assert.deepEqual(swappedDb.availableLoadsKg, [8, 16, 24]);
+  assert.equal(swappedDb.recommendedLoadKg, 8);
+  assert.equal(swappedDb.targetLoadKg, 8);
+  assert.equal(swappedDb.loadDisplay, '2×4 kg DB');
+  assert.match(swappedDb.dose, /^2×4 kg DB: /);
+  assert.doesNotMatch(swappedDb.dose, /kg\s*KB/i);
+
+  // 4. Swapping vest-loaded tempo-push-up -> vest-eligible push-up keeps vest ONLY when vest is active
+  const vestKeepSess = buildAdaptiveSession({
+    profile: createDefaultProfile({ primaryPlan: 'cali', equipment: ['vest'], experience: 'advanced' }),
+    planId: 'cali',
+    minutes: 35,
+    effortId: 'hard',
+    manualSwaps: { 'tempo-push-up': 'push-up' },
+  });
+  const swappedPush = vestKeepSess.blocks[1].exercises.find(e => e.originalId === 'tempo-push-up' && e.id === 'push-up');
+  assert.ok(swappedPush);
+  assert.equal(swappedPush.vestLoaded, true);
+  assert.equal(swappedPush.loadEquipment, 'vest');
+  assert.equal(swappedPush.gear, 'Weighted vest');
+  assert.match(swappedPush.dose, /^Weighted vest \(\+\d+ kg vest\): /);
+});
+
+test('buildAdaptiveSession and applySwappedExerciseMeta recompute loadRecipe on positively loaded hangboard swaps', () => {
+  // 1. bm-max-hang -> bm-min-edge at 8a with ['bm1000', 'plates'] populates loadRecipe
+  const minEdgeSess = buildAdaptiveSession({
+    profile: createDefaultProfile({
+      primaryPlan: 'climb',
+      climbingGrade: '8a',
+      equipment: ['bm1000', 'plates'],
+    }),
+    planId: 'climb',
+    climbFocus: 'full',
+    fingerWorkoutId: 'a',
+    minutes: 45,
+    effortId: 'standard',
+    manualSwaps: { 'bm-max-hang': 'bm-min-edge' },
+  });
+  const swappedMinEdge = minEdgeSess.blocks[1].exercises.find(
+    e => e.originalId === 'bm-max-hang' && e.id === 'bm-min-edge',
+  );
+  assert.ok(swappedMinEdge, 'expected manual swap bm-max-hang -> bm-min-edge');
+  assert.equal(swappedMinEdge.recommendedLoadKg, 19.5);
+  assert.equal(swappedMinEdge.loadRecipe, '20 kg plate');
+
+  // 1b. Fractional custom plate inventory propagates through buildAdaptiveSession -> applySwappedExerciseMeta
+  const fractionalSess = buildAdaptiveSession({
+    profile: createDefaultProfile({
+      primaryPlan: 'climb',
+      climbingGrade: '8a',
+      equipment: ['bm1000', 'plates'],
+      inventory: { plates: [2, 2.5, 5, 10, 20], dumbbells: [5, 10], kettlebells: [6, 12, 20], vest: [6, 8, 10] },
+    }),
+    planId: 'climb',
+    climbFocus: 'full',
+    fingerWorkoutId: 'a',
+    minutes: 45,
+    effortId: 'standard',
+    manualSwaps: { 'bm-max-hang': 'bm-min-edge' },
+  });
+  const fractionalMinEdge = fractionalSess.blocks[1].exercises.find(
+    e => e.originalId === 'bm-max-hang' && e.id === 'bm-min-edge',
+  );
+  assert.ok(fractionalMinEdge);
+  assert.equal(fractionalMinEdge.recommendedLoadKg, 19.5);
+  assert.equal(fractionalMinEdge.loadRecipe, '10 + 5 + 2.5 + 2 kg plates');
+
+  // 2. bm-density-hang -> bm-max-hang at 7a with ['bm1000', 'plates'] populates loadRecipe
+  const maxHangSess = buildAdaptiveSession({
+    profile: createDefaultProfile({
+      primaryPlan: 'climb',
+      climbingGrade: '7a',
+      equipment: ['bm1000', 'plates'],
+    }),
+    planId: 'climb',
+    climbFocus: 'fingers',
+    fingerWorkoutId: 'f',
+    minutes: 45,
+    effortId: 'standard',
+    manualSwaps: { 'bm-density-hang': 'bm-max-hang' },
+  });
+  const swappedMaxHang = maxHangSess.blocks[1].exercises.find(
+    e => e.originalId === 'bm-density-hang' && e.id === 'bm-max-hang',
+  );
+  assert.ok(swappedMaxHang, 'expected manual swap bm-density-hang -> bm-max-hang');
+  assert.equal(swappedMaxHang.recommendedLoadKg, 14);
+  assert.equal(swappedMaxHang.loadRecipe, '10 + 5 kg plates');
+
+  // 3. Without plates/vest, or on bodyweight/assisted hangboard target, loadRecipe remains undefined
+  const noPlatesSess = buildAdaptiveSession({
+    profile: createDefaultProfile({
+      primaryPlan: 'climb',
+      climbingGrade: '8a',
+      equipment: ['bm1000'],
+    }),
+    planId: 'climb',
+    climbFocus: 'full',
+    fingerWorkoutId: 'a',
+    minutes: 45,
+    effortId: 'standard',
+    manualSwaps: { 'bm-max-hang': 'bm-min-edge' },
+  });
+  const noPlatesMinEdge = noPlatesSess.blocks[1].exercises.find(
+    e => e.originalId === 'bm-max-hang' && e.id === 'bm-min-edge',
+  );
+  assert.ok(noPlatesMinEdge);
+  assert.equal(noPlatesMinEdge.recommendedLoadKg, 19.5);
+  assert.equal(noPlatesMinEdge.loadRecipe, undefined);
 });

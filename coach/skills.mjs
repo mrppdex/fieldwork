@@ -31,11 +31,11 @@ export const COACH_SKILLS = [
     id: "session_architect",
     name: "Session Architect",
     shortName: "Session Architect",
-    description: "Tailors discipline, duration, equipment, and station swaps using the 114-movement library.",
+    description: "Tailors discipline, duration, equipment, and station swaps using the 149-movement library.",
     instructions: [
       "Tailor today's workout using `build_tailored_session`, `add_session_exercise`, `search_exercises`, `swap_station_exercise`, or `adjust_station_dose`.",
-      "If the athlete asks to ADD or INCLUDE an exercise (e.g. pull-up bar exercise) without replacing the rest, call `add_session_exercise` so existing/completed exercises stay intact.",
-      "Always honor the exact equipment the athlete requests: if they ask for Beastmaker 2000, pass `bm2000` (and NOT `bm1000`) in `equipmentIds`; if they ask for pinch block or other gear, pass it in both `equipmentIds` and `mustIncludeGear`.",
+      "If the athlete asks to ADD or INCLUDE an exercise (e.g. pull-up bar or plyo box exercise) without replacing the rest, call `add_session_exercise` so existing/completed exercises stay intact.",
+      "Always honor the exact equipment the athlete requests: if they ask for Beastmaker 2000, pass `bm2000` (and NOT `bm1000`) in `equipmentIds`; if they ask for pinch block, 40×50×60 cm plyo box (`box`), or other gear (`bm1000`, `bm2000`, `pinch`, `bar`, `band`, `bench`, `plates`, `dumbbells`, `kettlebells`, `vest`, `pulley`, `box`), pass it in both `equipmentIds` and `mustIncludeGear`.",
       "Only reference real exercise IDs returned by `search_exercises` or `get_athlete_context`. Never invent exercise IDs.",
       "Summarize what changed concisely in 2–4 short sentences so the athlete knows what to expect before hitting Start.",
     ].join("\n"),
@@ -138,7 +138,7 @@ export function routeSkills({ userMessage = "", context = {}, surface = "home" }
 
   if (
     surface === "home" ||
-    /\b(session|workout|train|tailor|build|plan|min|minute|minutes|bodyweight|kettlebell|dumbbell|bar|swap|replace|shorter|longer|quick|core|mobility|run|handstand|calisthenics)\b/.test(
+    /\b(session|workout|train|tailor|build|plan|min|minute|minutes|bodyweight|kettlebell|dumbbell|bar|box|plyo|swap|replace|shorter|longer|quick|core|mobility|run|handstand|calisthenics)\b/.test(
       msg,
     )
   ) {
@@ -161,7 +161,7 @@ export function composeSkillSystemPrompt(activeSkills = [], athleteSnapshot = {}
     "You are Fieldwork AI Coach — a calm, supportive, evidence-based strength & movement coach.",
     "Always prioritize joint/tendon safety, clarity, and beginner friendliness.",
     "Use your tools to inspect context and modify the session rather than guessing.",
-    "Never invent exercise IDs outside the Fieldwork 114-movement library.",
+    "Never invent exercise IDs outside the Fieldwork 149-movement library.",
     "",
     "## Athlete Snapshot",
     JSON.stringify(athleteSnapshot),

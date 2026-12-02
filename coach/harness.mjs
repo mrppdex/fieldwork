@@ -9,20 +9,117 @@
 
 import { callDeepSeekChat, normalizeCoachSettings, resolveActiveModel } from "./deepseek.mjs";
 import { routeSkills, composeSkillSystemPrompt } from "./skills.mjs";
-import { COACH_TOOL_DEFINITIONS, executeCoachTool, rebuildWorkingSession } from "./tools.mjs";
+import {
+  COACH_TOOL_DEFINITIONS,
+  executeCoachTool,
+  rebuildWorkingSession,
+  collectNegatedSpans,
+  analyzeAllEquipmentIntents,
+} from "./tools.mjs";
 import { BODY_ZONES, computeAnalytics } from "../adaptive.mjs";
+import { getExerciseCatalog } from "../engine.mjs";
 
 const ZONE_KEYWORDS = {
-  fingers: ["finger", "fingers", "pulley", "crimp", "knuckle"],
+  fingers: ["finger", "fingers", "pulley", "pulleys", "crimp", "knuckle", "knuckles"],
   wrists: ["wrist", "wrists"],
-  elbows: ["elbow", "elbows", "forearm", "tendonitis"],
+  elbows: ["elbow", "elbows", "forearm", "forearms", "tendonitis", "tendinitis"],
   shoulders: ["shoulder", "shoulders", "rotator"],
-  upper_back: ["upper back", "scapula", "neck", "trap"],
+  upper_back: ["upper back", "scapula", "neck", "trap", "traps"],
   lower_back: ["lower back", "lumbar"],
   hips: ["hip", "hips", "groin"],
   knees: ["knee", "knees"],
   ankles_calves: ["ankle", "ankles", "calf", "calves", "achilles"],
 };
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+const ZONE_KEYWORD_REGEXES = Object.fromEntries(
+  Object.entries(ZONE_KEYWORDS).map(([zone, words]) => [
+    zone,
+    words.map((w) => new RegExp(`\\b${escapeRegExp(w).replace(/[-\s]+/g, "[-\\s]+")}\\b`, "i")),
+  ]),
+);
+
+let cachedExerciseNameStripRe = null;
+function getExerciseNameStripRe() {
+  if (cachedExerciseNameStripRe) return cachedExerciseNameStripRe;
+  const phrases = new Set([
+    "forearm plank",
+    "forearm planks",
+    "forearm release",
+    "forearm stretch",
+    "forearm stretches",
+    "forearm roll",
+    "forearm wall slides",
+    "wrist rock",
+    "wrist rocks",
+    "ankle rock",
+    "ankle rocks",
+    "calf raise",
+    "calf raises",
+    "bent-knee calf raises",
+    "calf roll",
+    "calf rolls",
+    "hip thrust",
+    "hip thrusts",
+    "hip switch",
+    "hip switches",
+    "hip flexor stretch",
+    "hip abduction",
+    "hip compression",
+    "pulley row",
+    "pulley rows",
+    "knee hug",
+    "knee hugs",
+    "knee-to-bar",
+    "knees-to-bar",
+    "knee to bar",
+    "high knee",
+    "high knees",
+    "high-knee sprint",
+    "high-knee sprints",
+    "shoulder tap",
+    "shoulder taps",
+    "pike shoulder taps",
+    "scapula push-up",
+    "scapula push-ups",
+    "scapular push-up",
+    "scapular push-ups",
+    "scapula pushup",
+    "scapular pushup",
+    "scapula pull-up",
+    "scapula pull-ups",
+    "scapular pull-up",
+    "scapular pull-ups",
+    "scapula pullup",
+    "scapular pullup",
+    "fingerboard hang",
+    "fingerboard hangs",
+    "hangboard hang",
+    "hangboard hangs",
+    "finger hang",
+    "finger hangs",
+    "3-finger drag",
+    "2-finger pocket",
+  ]);
+  for (const ex of getExerciseCatalog()) {
+    if (ex?.name) phrases.add(ex.name.toLowerCase());
+    if (ex?.id) phrases.add(ex.id.toLowerCase());
+  }
+  const patterns = [...phrases]
+    .filter((p) => p.length >= 4)
+    .sort((a, b) => b.length - a.length)
+    .map((p) => {
+      const escaped = escapeRegExp(p)
+        .replace(/[’']/g, "[’']?")
+        .replace(/[-\s]+/g, "[-\\s]+");
+      return /(?:ch|sh|[sxz])$/i.test(p) ? `${escaped}(?:es)?` : `${escaped}s?`;
+    });
+  cachedExerciseNameStripRe = new RegExp(`\\b(?:${patterns.join("|")})\\b`, "gi");
+  return cachedExerciseNameStripRe;
+}
 
 function parseLocalIntent(userMessage = "", surface = "home", ctx, explicitConfig = null) {
   const msg = String(userMessage || "").toLowerCase();
@@ -43,10 +140,13 @@ function parseLocalIntent(userMessage = "", surface = "home", ctx, explicitConfi
     return calls;
   }
 
+  const negCtx = collectNegatedSpans(msg);
+  const sorenessText = negCtx.stripped.replace(getExerciseNameStripRe(), " ");
+
   // 1. Detect soreness / fatigue mentions
   const sorenessPatch = {};
-  for (const [zone, words] of Object.entries(ZONE_KEYWORDS)) {
-    if (words.some((w) => msg.includes(w))) {
+  for (const [zone, regexes] of Object.entries(ZONE_KEYWORD_REGEXES)) {
+    if (regexes.some((re) => re.test(sorenessText))) {
       sorenessPatch[zone] = /\b(pain|hurt|sharp|bad|injured)\b/.test(msg) ? 3 : 2;
     }
   }
@@ -61,23 +161,66 @@ function parseLocalIntent(userMessage = "", surface = "home", ctx, explicitConfi
     });
   }
 
+  const allEqIntents = analyzeAllEquipmentIntents(negCtx);
+  const {
+    bm2000: bm2000Intent,
+    bm1000: bm1000Intent,
+    bench: benchIntent,
+    box: { wants: wantsBox },
+    entries: eqIntents,
+  } = allEqIntents;
+
   // 2. Add-exercise intent (both Home and Action Mode)
-  if (/\b(add|append|include)\b/.test(msg) && !/\b(swap|replace)\b/.test(msg)) {
+  if (/\b(add|append|include)\b/.test(negCtx.stripped) && !/\b(swap|replace)\b/.test(negCtx.stripped)) {
+    let nextEq = [...(ctx.equipmentIds || [])];
+    let removedAny = false;
+    const excludedEqIds = [];
+    for (const [id, intent] of eqIntents) {
+      if (intent.negates && !intent.wants) {
+        excludedEqIds.push(id);
+        if (nextEq.includes(id)) {
+          nextEq = nextEq.filter((x) => x !== id);
+          removedAny = true;
+        }
+      }
+    }
+    if (removedAny) {
+      calls.push({
+        name: "build_tailored_session",
+        args: {
+          gearMode: nextEq.length > 0 ? "equipment" : "bodyweight",
+          equipmentIds: nextEq,
+          reason: "Removed excluded equipment",
+        },
+      });
+    }
+
+    const excludedSet = new Set(excludedEqIds);
     let equipmentId = null;
-    if (/\b(pull-?up|pullup|chin-?up|frenchies|bar|dip|hanging)\b/.test(msg)) equipmentId = "bar";
-    else if (/\b(pinch)\b/.test(msg)) equipmentId = "pinch";
-    else if (/\b(kettlebell|kettlebells|kb)\b/.test(msg)) equipmentId = "kettlebells";
-    else if (/\b(dumbbell|dumbbells|db)\b/.test(msg)) equipmentId = "dumbbells";
-    else if (/\b(band)\b/.test(msg)) equipmentId = "band";
-    else if (/\b(bm\s*2000|beastmaker\s*2000)\b/.test(msg)) equipmentId = "bm2000";
-    else if (/\b(bm\s*1000|beastmaker\s*1000)\b/.test(msg)) equipmentId = "bm1000";
+    if (wantsBox && !excludedSet.has("box")) equipmentId = "box";
+    else if (benchIntent.wants && !excludedSet.has("bench")) equipmentId = "bench";
+    else if (/\b(pulley|cable)\b/.test(negCtx.stripped) && !excludedSet.has("pulley")) equipmentId = "pulley";
+    else if (/\b(weighted\s*vest|vest)\b/.test(negCtx.stripped) && !excludedSet.has("vest")) equipmentId = "vest";
+    else if (/\b(pull-?up|pullup|chin-?up|frenchies|bar|dip|hanging)\b/.test(negCtx.stripped) && !excludedSet.has("bar")) equipmentId = "bar";
+    else if (/\b(pinch)\b/.test(negCtx.stripped) && !excludedSet.has("pinch")) equipmentId = "pinch";
+    else if (/\b(plates?|weight\s*plates?)\b/.test(negCtx.stripped) && !excludedSet.has("plates")) equipmentId = "plates";
+    else if (/\b(kettlebell|kettlebells|kb)\b/.test(negCtx.stripped) && !excludedSet.has("kettlebells")) equipmentId = "kettlebells";
+    else if (/\b(dumbbell|dumbbells|db)\b/.test(negCtx.stripped) && !excludedSet.has("dumbbells")) equipmentId = "dumbbells";
+    else if (/\b(band)\b/.test(negCtx.stripped) && !excludedSet.has("band")) equipmentId = "band";
+    else if (/\b(bm\s*2000|beastmaker\s*2000)\b/.test(negCtx.stripped) && !excludedSet.has("bm2000")) equipmentId = "bm2000";
+    else if (/\b(bm\s*1000|beastmaker\s*1000)\b/.test(negCtx.stripped) && !excludedSet.has("bm1000")) equipmentId = "bm1000";
 
     calls.push({
       name: "add_session_exercise",
       args: {
-        query: userMessage,
+        query: negCtx.stripped,
         ...(equipmentId ? { equipmentId } : {}),
-        block: /\bwarm-?up\b/.test(msg) ? "warmup" : /\bcool-?down\b/.test(msg) ? "cooldown" : "main",
+        ...(excludedEqIds.length ? { excludeEquipmentIds: excludedEqIds } : {}),
+        block: /\bwarm-?up\b/.test(negCtx.stripped)
+          ? "warmup"
+          : /\bcool-?down\b/.test(negCtx.stripped)
+            ? "cooldown"
+            : "main",
         reason: "Added as requested",
       },
     });
@@ -96,11 +239,15 @@ function parseLocalIntent(userMessage = "", surface = "home", ctx, explicitConfi
         },
       });
     } else if (/\b(hard|easier|lighter|scale down|drop|reduce)\b/.test(msg)) {
+      const sessionForStation = ctx.session || (ctx.state ? rebuildWorkingSession(ctx).session : null);
+      const flatStations = (sessionForStation?.blocks || []).flatMap((b) => b?.exercises || []);
+      const activeStation = flatStations[idx] || null;
+      const curSets = Number(activeStation?.targetSets ?? activeStation?.intervals?.sets) || 1;
       calls.push({
         name: "adjust_station_dose",
         args: {
           stationIndex: idx,
-          sets: Math.max(1, (ctx.session?.blocks?.[1]?.exercises?.[0]?.targetSets || 3) - 1),
+          ...(curSets > 1 ? { sets: Math.max(1, curSets - 1) } : {}),
           targetRpe: 6.5,
           reason: "Scaled down for smoother completion",
         },
@@ -129,9 +276,9 @@ function parseLocalIntent(userMessage = "", surface = "home", ctx, explicitConfi
   const minMatch = msg.match(/\b(\d{2})\s*(?:min|mins|minutes|m)\b/);
   if (minMatch) {
     sessionPatch.minutes = Math.max(15, Math.min(90, Number(minMatch[1])));
-  } else if (/\b(short|quick|fast|express)\b/.test(msg)) {
+  } else if (/\b(short|quick|fast|express)\b/.test(negCtx.stripped)) {
     sessionPatch.minutes = 20;
-  } else if (/\b(long|full)\b/.test(msg)) {
+  } else if (/\b(long|full)\b/.test(negCtx.stripped)) {
     sessionPatch.minutes = 45;
   }
 
@@ -140,63 +287,62 @@ function parseLocalIntent(userMessage = "", surface = "home", ctx, explicitConfi
     sessionPatch.climbingGrade = gradeMatch[1];
   }
 
-  if (/\b(climb|climbing|boulder)\b/.test(msg)) sessionPatch.planId = "climb";
-  else if (/\b(finger|beastmaker|hangboard|crimp|pinch)\b/.test(msg)) sessionPatch.planId = "fingers";
-  else if (/\b(run|running|legs|cardio)\b/.test(msg)) sessionPatch.planId = "run";
-  else if (/\b(handstand|inversion|balance)\b/.test(msg)) sessionPatch.planId = "hands";
-  else if (/\b(calisthenics|strength|upper|push|pull|core|bodyweight)\b/.test(msg)) sessionPatch.planId = "cali";
+  if (/\b(climb|climbing|boulder)\b/.test(negCtx.stripped)) sessionPatch.planId = "climb";
+  else if (/\b(finger|beastmaker|hangboard|crimp|pinch)\b/.test(negCtx.stripped)) {
+    sessionPatch.planId = "climb";
+    sessionPatch.climbFocus = "fingers";
+  }
+  else if (/\b(run|running|legs|cardio)\b/.test(negCtx.stripped)) sessionPatch.planId = "run";
+  else if (/\b(handstand|inversion|balance)\b/.test(negCtx.stripped)) sessionPatch.planId = "hands";
+  else if (/\b(calisthenics|strength|upper|push|pull|core|bodyweight)\b/.test(negCtx.stripped)) sessionPatch.planId = "cali";
 
-  const wantsBm2000 = /\b(bm\s*2000|beastmaker\s*2000)\b/.test(msg);
-  const wantsBm1000 = /\b(bm\s*1000|beastmaker\s*1000)\b/.test(msg);
-  const wantsPinch = /\b(pinch(?:\s*block)?)\b/.test(msg);
-  const wantsKb = /\b(kettlebell|kettlebells|kb)\b/.test(msg);
-  const wantsDb = /\b(dumbbell|dumbbells|db)\b/.test(msg);
-  const wantsBar = /\b(pull-?up\s*bar|\bbar\b)\b/.test(msg);
-  const wantsBand = /\b(resistance\s*band|\bband\b)\b/.test(msg);
-  const wantsPlates = /\b(weight\s*plates?|plates)\b/.test(msg);
-  const wantsVest = /\b(weighted\s*vest|vest)\b/.test(msg);
-  const wantsPulley = /\b(pulley)\b/.test(msg);
+  const anyPositiveEq = eqIntents.some(([, intent]) => intent.wants);
   const requestedEq = [];
 
-  if (/\b(bodyweight|no gear|no equipment|travel|hotel)\b/.test(msg) && !wantsBm2000 && !wantsBm1000 && !wantsPinch) {
+  if (/\b(bodyweight|no gear|no equipment|travel|hotel)\b/.test(msg) && !anyPositiveEq) {
     sessionPatch.gearMode = "bodyweight";
     sessionPatch.equipmentIds = [];
   } else {
     let nextEq = [...(ctx.equipmentIds || [])];
-    if (wantsBm2000) {
-      if (!wantsBm1000) nextEq = nextEq.filter((id) => id !== "bm1000");
+    let removedAny = false;
+    for (const [id, intent] of eqIntents) {
+      if (intent.negates && !intent.wants && nextEq.includes(id)) {
+        nextEq = nextEq.filter((x) => x !== id);
+        removedAny = true;
+      }
+    }
+    if (bm2000Intent.wants) {
+      if (!bm1000Intent.wants) nextEq = nextEq.filter((id) => id !== "bm1000");
       nextEq = ["bm2000", ...nextEq.filter((id) => id !== "bm2000")];
       requestedEq.push("bm2000");
-    } else if (wantsBm1000) {
-      if (!wantsBm2000) nextEq = nextEq.filter((id) => id !== "bm2000");
+    } else if (bm1000Intent.wants) {
+      if (!bm2000Intent.wants) nextEq = nextEq.filter((id) => id !== "bm2000");
       nextEq = ["bm1000", ...nextEq.filter((id) => id !== "bm1000")];
       requestedEq.push("bm1000");
     }
-    if (wantsPinch) requestedEq.push("pinch");
-    if (wantsKb) requestedEq.push("kettlebells");
-    if (wantsDb) requestedEq.push("dumbbells");
-    if (wantsBar) requestedEq.push("bar");
-    if (wantsBand) requestedEq.push("band");
-    if (wantsPlates) requestedEq.push("plates");
-    if (wantsVest) requestedEq.push("vest");
-    if (wantsPulley) requestedEq.push("pulley");
+    for (const [id, intent] of eqIntents) {
+      if (id === "bm2000" || id === "bm1000") continue;
+      if (intent.wants) requestedEq.push(id);
+    }
 
-    if (requestedEq.length > 0) {
+    if (requestedEq.length > 0 || removedAny) {
       for (const id of requestedEq) {
         if (!nextEq.includes(id)) nextEq.push(id);
       }
-      sessionPatch.gearMode = "equipment";
+      sessionPatch.gearMode = nextEq.length > 0 ? "equipment" : "bodyweight";
       sessionPatch.equipmentIds = nextEq;
-      sessionPatch.mustIncludeGear = requestedEq;
+      if (requestedEq.length > 0) {
+        sessionPatch.mustIncludeGear = requestedEq;
+      }
     }
   }
 
-  if (/\b(easy|gentle|light|recovery|chill)\b/.test(msg)) {
+  if (/\b(easy|gentle|light|recovery|chill)\b/.test(negCtx.stripped)) {
     sessionPatch.effortId = "easy";
     sessionPatch.variantId = "classic";
-  } else if (/\b(hard|intense|push|heavy|beast)\b/.test(msg)) {
+  } else if (/\b(hard|intense|push|heavy|beast)\b/.test(negCtx.stripped)) {
     sessionPatch.effortId = "hard";
-  } else if (/\b(sweat|conditioning|circuit|hiit)\b/.test(msg)) {
+  } else if (/\b(sweat|conditioning|circuit|hiit)\b/.test(negCtx.stripped)) {
     sessionPatch.variantId = "conditioning";
   }
 
@@ -230,12 +376,15 @@ export function runLocalCoachFallback({
 
   // Compose friendly plain-English reply
   let reply = "";
+  const failedAddCall = toolCalls.find((t) => t.name === "add_session_exercise" && t.result?.ok === false);
   if (surface === "player") {
     const addCall = toolCalls.find((t) => t.name === "add_session_exercise" && t.result?.ok);
     const swapCall = toolCalls.find((t) => t.name === "swap_station_exercise" && t.result?.ok);
     const doseCall = toolCalls.find((t) => t.name === "adjust_station_dose" && t.result?.ok);
     if (addCall) {
       reply = `Added ${addCall.result.name} to your Main block without changing your completed stations.`;
+    } else if (failedAddCall) {
+      reply = failedAddCall.result.error || "Could not find a safe matching exercise for your active equipment.";
     } else if (swapCall) {
       reply = `Swapped to ${swapCall.result.newName} so you can keep moving safely without irritating that joint.`;
     } else if (doseCall) {
@@ -246,9 +395,14 @@ export function runLocalCoachFallback({
   } else if (ctx.changes.length > 0) {
     const summaryBits = ctx.changes.map((c) => `${c.title} (${c.detail})`).slice(0, 3);
     reply = `Updated your plan: ${summaryBits.join(" · ")}.`;
+    if (failedAddCall) {
+      reply += ` Note: ${failedAddCall.result.error}`;
+    }
     if (ctx.guardrailsApplied.length > 0) {
       reply += ` Safety check: ${ctx.guardrailsApplied[0]}`;
     }
+  } else if (failedAddCall) {
+    reply = failedAddCall.result.error || "Could not find a safe matching exercise for your active equipment.";
   } else {
     const prog = toolCalls.find((t) => t.name === "get_progress_insights");
     if (prog?.result?.summary) {
@@ -301,7 +455,13 @@ export async function runCoachTurn({
     session: runtimeCtx.currentSession || null,
     now,
     changes: [],
-    addedExercises: [],
+    addedExercises: Array.isArray(runtimeCtx.addedExercises)
+      ? runtimeCtx.addedExercises.map((item) => ({
+          ...item,
+          exercise: item?.exercise ? { ...item.exercise } : item?.exercise,
+        }))
+      : [],
+    newlyAddedExercises: [],
     guardrailsApplied: [],
     sessionConfigChanged: false,
     checkinChanged: false,
@@ -331,7 +491,8 @@ export async function runCoachTurn({
       checkIn: ctx.checkIn,
       profile: ctx.state.profile,
       changes: ctx.changes,
-      addedExercises: ctx.addedExercises,
+      addedExercises: ctx.newlyAddedExercises,
+      allAddedExercises: ctx.addedExercises,
       sessionConfigChanged: ctx.sessionConfigChanged,
       checkinChanged: ctx.checkinChanged,
       profileChanged: ctx.profileChanged,
@@ -428,7 +589,8 @@ export async function runCoachTurn({
       checkIn: ctx.checkIn,
       profile: ctx.state.profile,
       changes: ctx.changes,
-      addedExercises: ctx.addedExercises,
+      addedExercises: ctx.newlyAddedExercises,
+      allAddedExercises: ctx.addedExercises,
       sessionConfigChanged: ctx.sessionConfigChanged,
       checkinChanged: ctx.checkinChanged,
       profileChanged: ctx.profileChanged,
@@ -461,7 +623,8 @@ export async function runCoachTurn({
       checkIn: ctx.checkIn,
       profile: ctx.state.profile,
       changes: ctx.changes,
-      addedExercises: ctx.addedExercises,
+      addedExercises: ctx.newlyAddedExercises,
+      allAddedExercises: ctx.addedExercises,
       sessionConfigChanged: ctx.sessionConfigChanged,
       checkinChanged: ctx.checkinChanged,
       profileChanged: ctx.profileChanged,

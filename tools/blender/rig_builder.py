@@ -359,15 +359,17 @@ def build_props():
     crossbar.location = v2b(0, 145, 9)
     props['pull_bar'] = col_bar
 
-    # Dip bar variant
+    # Dip bar variant (parallel bars at x=±22, y=100, running along Z)
     col_dip = group('Prop_dip_bar')
-    for sx in [-57, 57]:
-        up_d = link_only(_make_box_mesh(f'dip_upright_{sx}', 2.7 / SCALE, 2.7 / SCALE, 50.0 / SCALE, mats['rail']), col_dip)
-        up_d.location = v2b(sx, 50.0, 9)
-        ft_d = link_only(_make_box_mesh(f'dip_foot_{sx}', 4.0 / SCALE, 17.0 / SCALE, 2.0 / SCALE, mats['rail']), col_dip)
-        ft_d.location = v2b(sx, 2.0, 9)
-    dip_cross = link_only(_make_box_mesh('dip_crossbar', 57 / SCALE, 2.8 / SCALE, 2.8 / SCALE, mats['ink']), col_dip)
-    dip_cross.location = v2b(0, 100, 9)
+    for sx in [-22, 22]:
+        dip_rail = link_only(_make_box_mesh(f'dip_rail_{sx}', 2.5 / SCALE, 28.0 / SCALE, 2.5 / SCALE, mats['ink']), col_dip)
+        dip_rail.location = v2b(sx, 100.0, 0)
+        up_d = link_only(_make_box_mesh(f'dip_upright_{sx}', 2.5 / SCALE, 2.5 / SCALE, 50.0 / SCALE, mats['rail']), col_dip)
+        up_d.location = v2b(sx, 50.0, -26)
+        ft_d = link_only(_make_box_mesh(f'dip_foot_{sx}', 3.5 / SCALE, 28.0 / SCALE, 2.0 / SCALE, mats['rail']), col_dip)
+        ft_d.location = v2b(sx, 2.0, 0)
+    dip_tie = link_only(_make_box_mesh('dip_rear_tie', 22.0 / SCALE, 2.5 / SCALE, 2.0 / SCALE, mats['rail']), col_dip)
+    dip_tie.location = v2b(0, 2.0, -26)
     props['dip_bar'] = col_dip
 
     # 4: pinch_block (parent object so we can move & rotate it cleanly per frame)
@@ -447,6 +449,35 @@ def build_props():
     db_r.location = Vector((0.0, 10 / SCALE, 0.0))
     props['dumbbell'] = col_db
 
+    # 13: adjustable training bench (flat, incline 35 deg, decline -20 deg)
+    col_bench_flat = group('Prop_bench_flat')
+    bf_pad = link_only(_make_box_mesh('bench_flat_pad', 48 / SCALE, 14 / SCALE, 3.5 / SCALE, mats['ink']), col_bench_flat)
+    bf_pad.location = v2b(-14, 34, 0)
+    for lx in (-52, 24):
+        leg = link_only(_make_box_mesh(f'bench_flat_leg_{lx}', 3 / SCALE, 12 / SCALE, 16 / SCALE, mats['rail']), col_bench_flat)
+        leg.location = v2b(lx, 16, 0)
+    props['bench_flat'] = col_bench_flat
+
+    col_bench_inc = group('Prop_bench_incline')
+    bi_seat = link_only(_make_box_mesh('bench_inc_seat', 18 / SCALE, 14 / SCALE, 3.5 / SCALE, mats['ink']), col_bench_inc)
+    bi_seat.location = v2b(16, 32, 0)
+    bi_back = link_only(_make_box_mesh('bench_inc_back', 32 / SCALE, 14 / SCALE, 3.5 / SCALE, mats['ink']), col_bench_inc)
+    bi_back.location = v2b(-28, 50, 0)
+    bi_back.rotation_euler = (0.0, math.radians(35.0), 0.0)
+    for lx, ly, hy in ((-44, 29, 29), (24, 15, 15)):
+        leg = link_only(_make_box_mesh(f'bench_inc_leg_{lx}', 3 / SCALE, 12 / SCALE, hy / SCALE, mats['rail']), col_bench_inc)
+        leg.location = v2b(lx, ly, 0)
+    props['bench_incline'] = col_bench_inc
+
+    col_bench_dec = group('Prop_bench_decline')
+    bd_pad = link_only(_make_box_mesh('bench_dec_pad', 48 / SCALE, 14 / SCALE, 3.5 / SCALE, mats['ink']), col_bench_dec)
+    bd_pad.location = v2b(-12, 34, 0)
+    bd_pad.rotation_euler = (0.0, math.radians(-18.0), 0.0)
+    for lx, ly, hy in ((-48, 10, 10), (22, 21.5, 21.5)):
+        leg = link_only(_make_box_mesh(f'bench_dec_leg_{lx}', 3 / SCALE, 12 / SCALE, hy / SCALE, mats['rail']), col_bench_dec)
+        leg.location = v2b(lx, ly, 0)
+    props['bench_decline'] = col_bench_dec
+
     # Studio floor disc (always visible under athlete)
     col_floor = group('Prop_floor')
     floor_obj = link_only(_make_sphere_mesh('floor_disc', 127 / SCALE, 70 / SCALE, 5 / SCALE, mats['floor']), col_floor)
@@ -482,7 +513,21 @@ def set_props_visibility(props, exercise_id, surface, pose_extra=None):
     show_dumbbell = exercise_id == 'dumbbell-crunch'
     show_mat = (surface == 'floor')
     show_band = exercise_id == 'band-row'
-    show_box = exercise_id in {'scapular-pull-up', 'bulgarian-split-squat', 'copenhagen-plank'}
+    box_9_specs = {
+        'box-squat': ((-24, 16, 0), (20, 16, 24)),
+        'box-step-up': ((28, 20, 0), (16, 20, 24)),
+        'box-bulgarian-split-squat': ((-48, 16, 0), (20, 16, 24)),
+        'box-incline-push-up': ((40, 24, 0), (16, 24, 20)),
+        'box-decline-push-up': ((-66, 16, 0), (20, 16, 24)),
+        'box-dip': ((0, 20, 0), (16, 20, 24)),
+        'box-jump': ((28, 24, 0), (16, 24, 20)),
+        'box-depth-drop': ((-28, 20, 0), (16, 20, 24)),
+        'box-lateral-step-over': ((0, 16, 0), (20, 16, 24)),
+    }
+    show_box = exercise_id in {'scapular-pull-up', 'bulgarian-split-squat', 'copenhagen-plank', 'high-step-up'} or exercise_id in box_9_specs
+    show_bench_flat = exercise_id in {'db-bench-press', 'bench-dip', 'bench-hip-thrust', 'bench-dragon-flag'}
+    show_bench_incline = exercise_id in {'db-incline-press', 'db-chest-supported-row', 'bench-reverse-crunch'}
+    show_bench_decline = exercise_id == 'decline-bench-crunch'
 
     mapping = [
         ('bm1000', show_bm1000),
@@ -499,6 +544,9 @@ def set_props_visibility(props, exercise_id, surface, pose_extra=None):
         ('mat', show_mat),
         ('band', show_band),
         ('step_box', show_box),
+        ('bench_flat', show_bench_flat),
+        ('bench_incline', show_bench_incline),
+        ('bench_decline', show_bench_decline),
         ('floor', exercise_id != 'forearm-release'),
     ]
     for key, vis in mapping:
@@ -518,6 +566,13 @@ def set_props_visibility(props, exercise_id, surface, pose_extra=None):
         elif exercise_id == 'copenhagen-plank':
             sb.location = v2b(-66, 14, 0)
             sb.scale = (16 / SCALE, 18 / SCALE, 14 / SCALE)
+        elif exercise_id == 'high-step-up':
+            sb.location = v2b(28, 18, 0)
+            sb.scale = (16 / SCALE, 18 / SCALE, 18 / SCALE)
+        elif exercise_id in box_9_specs:
+            (cx, cy, cz), (rx, ry, rz) = box_9_specs[exercise_id]
+            sb.location = v2b(cx, cy, cz)
+            sb.scale = (rx / SCALE, rz / SCALE, ry / SCALE)
 
     if (show_pinch or show_plate or show_dumbbell) and pose_extra and 'prop' in pose_extra:
         pr = props['pinch_root']

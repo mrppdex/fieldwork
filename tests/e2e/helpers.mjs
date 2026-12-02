@@ -23,7 +23,19 @@ import {
   EXERCISE_PROFILES,
   MOVEMENT_PATTERNS,
 } from '../../adaptive.mjs';
-import { demoMotion3D, mountDemo3D } from '../../viewer3d.mjs';
+import * as THREE from '../../vendor/three/three.module.min.js';
+import { GLTFLoader } from '../../vendor/three/GLTFLoader.js';
+import { clone as cloneSkinned } from '../../vendor/three/SkeletonUtils.js';
+import {
+  BOARD_HOLD_SPECS,
+  captureMixamoRest,
+  curlMixamoFingers,
+  demoMotion3D,
+  getBenchPadSpecs,
+  getExerciseGripProfile,
+  mountDemo3D,
+  poseMixamoHumanoid,
+} from '../../viewer3d.mjs';
 import { MOTIONS_3D } from '../../motions3d.mjs';
 
 export const PROJECT_ROOT = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
@@ -241,7 +253,7 @@ function cleanupScratchUserDataDir(userDataDir) {
   }
 }
 
-export function probeChrome({ executablePath = findChromeExecutable(), timeoutMs = 5000 } = {}) {
+export function probeChrome({ executablePath = findChromeExecutable(), timeoutMs = 10000 } = {}) {
   if (!executablePath) {
     return { available: false, executablePath: null, reason: 'Chrome/Chromium binary not found' };
   }
@@ -542,6 +554,7 @@ class MiniElement extends EventTarget {
     this.scrollTop = 0;
     this.tabIndex = 0;
     this._open = false;
+    this._checked = undefined;
     this._value = undefined;
     this._files = [];
 
@@ -630,6 +643,21 @@ class MiniElement extends EventTarget {
     if (this._open) this.setAttribute('open', '');
     else this.removeAttribute('open');
   }
+  get hidden() {
+    return this.hasAttribute('hidden');
+  }
+  set hidden(val) {
+    if (val) this.setAttribute('hidden', '');
+    else this.removeAttribute('hidden');
+  }
+  get checked() {
+    return this._checked !== undefined ? this._checked : this.hasAttribute('checked');
+  }
+  set checked(val) {
+    this._checked = Boolean(val);
+    if (this._checked) this.setAttribute('checked', '');
+    else this.removeAttribute('checked');
+  }
   get value() {
     if (this._value !== undefined) return this._value;
     if (this.tag === 'textarea') return this.textContent;
@@ -678,6 +706,19 @@ class MiniElement extends EventTarget {
         node.parentNode = this;
         this.childNodes.push(node);
       }
+    }
+  }
+  removeChild(child) {
+    const idx = this.childNodes.indexOf(child);
+    if (idx >= 0) {
+      this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+  remove() {
+    if (this.parentNode && typeof this.parentNode.removeChild === 'function') {
+      this.parentNode.removeChild(this);
     }
   }
   replaceChildren(...nodes) {
@@ -854,6 +895,9 @@ export async function createAppHarness({
   reducedMotion = false,
   withServiceWorker = false,
   virtualTime = true,
+  withEquipPrompt = false,
+  width = 1280,
+  innerWidth,
 } = {}) {
   const savedGlobals = {
     window: Object.getOwnPropertyDescriptor(globalThis, 'window'),
@@ -869,6 +913,7 @@ export async function createAppHarness({
     setInterval: Object.getOwnPropertyDescriptor(globalThis, 'setInterval'),
     clearInterval: Object.getOwnPropertyDescriptor(globalThis, 'clearInterval'),
     navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator'),
+    FormData: Object.getOwnPropertyDescriptor(globalThis, 'FormData'),
   };
   const realPerf = globalThis.performance;
   const savedPerfNowDesc = Object.getOwnPropertyDescriptor(realPerf, 'now') ||
@@ -975,6 +1020,7 @@ export async function createAppHarness({
       <button type="button" data-action="open-cmdk"></button>
       <a href="#program" id="header-phase" data-phase="accumulation"><span class="pill-label"></span></a>
       <button type="button" id="header-readiness" data-action="focus-readiness" data-band="ready"><span class="pill-score">--</span></button>
+      <button type="button" id="header-coach-status" data-action="open-coach-settings"></button>
       <button type="button" data-action="open-profile"></button>
       <button type="button" data-action="toggle-theme"></button>
     </div>`;
@@ -992,14 +1038,28 @@ export async function createAppHarness({
 
   const playerDialog = doc.createElement('dialog');
   playerDialog.id = 'player';
+  const equipPromptDialog = withEquipPrompt ? doc.createElement('dialog') : null;
+  if (equipPromptDialog) equipPromptDialog.id = 'equip-prompt';
   const viewerDialog = doc.createElement('dialog');
   viewerDialog.id = 'viewer';
   const cmdkDialog = doc.createElement('dialog');
   cmdkDialog.id = 'cmdk';
+  const coachSettingsDialog = doc.createElement('dialog');
+  coachSettingsDialog.id = 'coach-settings';
   const noticeEl = doc.createElement('div');
   noticeEl.id = 'notice';
 
-  bodyEl.append(headerEl, mainEl, navEl, playerDialog, viewerDialog, cmdkDialog, noticeEl);
+  bodyEl.append(
+    headerEl,
+    mainEl,
+    navEl,
+    playerDialog,
+    ...(equipPromptDialog ? [equipPromptDialog] : []),
+    viewerDialog,
+    cmdkDialog,
+    coachSettingsDialog,
+    noticeEl,
+  );
   htmlEl.append(headEl, bodyEl);
   doc.documentElement = htmlEl;
   doc.head = headEl;
@@ -1032,6 +1092,7 @@ export async function createAppHarness({
     localStorage: localStorageMock,
     location: locationMock,
     AudioContext: MockAudioContext,
+    innerWidth: innerWidth ?? width,
     matchMedia: () => preference,
     scrollTo: () => {},
     requestAnimationFrame: (fn) => {
@@ -1084,22 +1145,103 @@ export async function createAppHarness({
   globalThis.requestAnimationFrame = win.requestAnimationFrame;
   globalThis.cancelAnimationFrame = win.cancelAnimationFrame;
 
+  const RealFormData = savedGlobals.FormData?.value;
+  class MiniFormData {
+    constructor(formEl) {
+      this._entries = [];
+      if (formEl && typeof formEl.querySelectorAll === 'function') {
+        for (const el of formEl.querySelectorAll('input, select, textarea')) {
+          const name = el.getAttribute('name');
+          if (!name || el.hasAttribute('disabled')) continue;
+          const type = (el.getAttribute('type') || '').toLowerCase();
+          if (el.tag === 'input' && (type === 'checkbox' || type === 'radio')) {
+            if (!el.checked) continue;
+            this._entries.push([name, el.value || 'on']);
+          } else {
+            this._entries.push([name, el.value ?? '']);
+          }
+        }
+      } else if (RealFormData && formEl) {
+        return new RealFormData(formEl);
+      }
+    }
+    has(name) {
+      const key = String(name);
+      return this._entries.some(([k]) => k === key);
+    }
+    get(name) {
+      const key = String(name);
+      const hit = this._entries.find(([k]) => k === key);
+      return hit ? hit[1] : null;
+    }
+    getAll(name) {
+      const key = String(name);
+      return this._entries.filter(([k]) => k === key).map(([, v]) => v);
+    }
+    append(name, value) {
+      this._entries.push([String(name), String(value)]);
+    }
+    delete(name) {
+      const key = String(name);
+      this._entries = this._entries.filter(([k]) => k !== key);
+    }
+    set(name, value) {
+      const key = String(name);
+      const val = String(value);
+      let replaced = false;
+      const next = [];
+      for (const [k, v] of this._entries) {
+        if (k === key) {
+          if (!replaced) {
+            next.push([key, val]);
+            replaced = true;
+          }
+        } else {
+          next.push([k, v]);
+        }
+      }
+      if (!replaced) next.push([key, val]);
+      this._entries = next;
+    }
+    entries() {
+      return this._entries[Symbol.iterator]();
+    }
+    keys() {
+      return this._entries.map(([k]) => k)[Symbol.iterator]();
+    }
+    values() {
+      return this._entries.map(([, v]) => v)[Symbol.iterator]();
+    }
+    forEach(cb, thisArg) {
+      for (const [k, v] of this._entries) cb.call(thisArg, v, k, this);
+    }
+    [Symbol.iterator]() {
+      return this.entries();
+    }
+  }
+  globalThis.FormData = MiniFormData;
+
   if (virtualTime) installTimerGlobals();
 
-  if (withServiceWorker) {
-    Object.defineProperty(globalThis, 'navigator', {
-      configurable: true,
-      enumerable: true,
-      value: {
-        serviceWorker: {
-          register: async (scriptUrl) => {
-            swRegistrations.push(scriptUrl);
-            return { scope: 'http://127.0.0.1:5173/' };
+  const navMock = {
+    locks: { request: async (_n, fn) => fn() },
+    ...(withServiceWorker
+      ? {
+          serviceWorker: {
+            register: async (scriptUrl) => {
+              swRegistrations.push(scriptUrl);
+              return { scope: 'http://127.0.0.1:5173/' };
+            },
           },
-        },
-      },
-    });
-  }
+        }
+      : {}),
+  };
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    enumerable: true,
+    value: navMock,
+  });
+  win.navigator = navMock;
 
   const caseToken = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const appUrl = `${pathToFileURL(path.join(PROJECT_ROOT, 'app.mjs')).href}?case=${caseToken}`;
@@ -1169,8 +1311,10 @@ export async function createAppHarness({
     win,
     main: mainEl,
     playerDialog,
+    equipPromptDialog,
     viewerDialog,
     cmdkDialog,
+    coachSettingsDialog,
     noticeEl,
     headerEl,
     localStorage: localStorageMock,
@@ -1237,8 +1381,25 @@ export function createWebGLHarness({ webgl = true, reduce = false } = {}) {
         if (name === 'uColor') color = [...values];
         if (name === 'uTarget') target = [...values];
       },
-      uniformMatrix3fv: (name, _, values) => {
-        if (name === 'uBasis') basis = [...values];
+      uniformMatrix3fv: (name, transpose, values) => {
+        if (name === 'uBasis') {
+          const arr = [...values];
+          if (arr.length === 9) {
+            basis = transpose
+              ? [
+                  [arr[0], arr[3], arr[6]],
+                  [arr[1], arr[4], arr[7]],
+                  [arr[2], arr[5], arr[8]],
+                ]
+              : [
+                  [arr[0], arr[1], arr[2]],
+                  [arr[3], arr[4], arr[5]],
+                  [arr[6], arr[7], arr[8]],
+                ];
+          } else {
+            basis = null;
+          }
+        }
       },
       drawArrays: (_, __, vertexCount) =>
         draws.push({
@@ -1471,13 +1632,18 @@ export function collectReachableSessionIds() {
     ['pinch'],
     ['bar'],
     ['band'],
+    ['bench'],
+    ['box'],
     ['bm1000', 'pinch', 'bar', 'band'],
     ['bm2000', 'pinch', 'bar', 'band'],
     ['plates'],
     ['dumbbells'],
+    ['bench', 'dumbbells'],
+    ['box', 'dumbbells'],
     ['kettlebells'],
     ['vest'],
     ['pulley'],
+    ['bm2000', 'pinch', 'bar', 'band', 'bench', 'box'],
   ];
   const sampleGrades = ['6a', '7a', '7b+', '8a+', '8c'];
   const seen = new Set();
@@ -1486,20 +1652,37 @@ export function collectReachableSessionIds() {
 
   for (const plan of plans) {
     const stages = plan.id === 'hands' ? ['floor', 'wall', 'steps'] : ['floor'];
-    for (const stage of stages) {
-      for (const minutes of durations) {
-        for (const gear of gearSets) {
-          for (const variant of sessionVariants) {
-            for (const effort of effortLevels) {
-              const workouts = plan.id === 'fingers' ? fingerWorkouts.map((w) => w.id) : ['a'];
-              const grades = plan.id === 'fingers' || plan.id === 'climb' ? sampleGrades : ['7a'];
-              for (const fw of workouts) {
-                for (const grade of grades) {
-                  const blocks = buildSession(plan.id, minutes, gear, stage, variant.id, effort.id, fw, grade);
-                  for (const blk of blocks) {
-                    for (const ex of blk.exercises) {
-                      seen.add(ex.id);
-                      if (!catalogIds.has(ex.id)) invalidIds.push(ex.id);
+    const focuses = plan.id === 'climb' ? ['full', 'fingers'] : ['full'];
+    for (const climbFocus of focuses) {
+      for (const stage of stages) {
+        for (const minutes of durations) {
+          for (const gear of gearSets) {
+            for (const variant of sessionVariants) {
+              for (const effort of effortLevels) {
+                const workouts = plan.id === 'climb' && climbFocus === 'fingers'
+                  ? fingerWorkouts.map((w) => w.id)
+                  : ['a'];
+                const grades = plan.id === 'climb' ? sampleGrades : ['7a'];
+                for (const fw of workouts) {
+                  for (const grade of grades) {
+                    const blocks = buildSession(
+                      plan.id,
+                      minutes,
+                      gear,
+                      stage,
+                      variant.id,
+                      effort.id,
+                      fw,
+                      grade,
+                      70,
+                      undefined,
+                      climbFocus,
+                    );
+                    for (const blk of blocks) {
+                      for (const ex of blk.exercises) {
+                        seen.add(ex.id);
+                        if (!catalogIds.has(ex.id)) invalidIds.push(ex.id);
+                      }
                     }
                   }
                 }
@@ -1517,7 +1700,10 @@ export function readRepeaterUiState(playerDialog) {
   const phase = playerDialog.querySelector('.timer-phase')?.textContent?.trim() || '';
   const ringMode = playerDialog.querySelector('.timer-ring-svg')?.getAttribute('data-mode') || '';
   const liveStatus = playerDialog.querySelector('#player-timer-status')?.textContent?.trim() || '';
-  const timerCard = playerDialog.querySelector('.timer-card');
+  const hudEl = playerDialog.querySelector('#player-interval-hud');
+  const hudText = hudEl?.textContent?.trim() || '';
+  const subphase = hudEl?.dataset?.subphase || '';
+  const timerCard = playerDialog.querySelector('.timer-card') || playerDialog.querySelector('.player-stage-wrap');
   const cardTexts = [];
   if (timerCard) {
     const walk = (node) => {
@@ -1527,16 +1713,58 @@ export function readRepeaterUiState(playerDialog) {
         return;
       }
       if (node.nodeType === 1) {
-        if (node.matches('.timer-digits, .timer-controls')) return;
+        if (node.matches('.timer-digits, .timer-controls, .stage-target-overlay')) return;
         for (const child of node.childNodes) walk(child);
       }
     };
     walk(timerCard);
   }
-  const statusText = [phase, ...cardTexts.filter((t) => t !== phase), liveStatus, ringMode]
+  const statusText = [phase, hudText, ...cardTexts.filter((t) => t !== phase && t !== hudText), liveStatus, ringMode]
     .filter(Boolean)
     .join(' | ');
-  return { phase, ringMode, liveStatus, cardTexts, statusText };
+  return { phase, ringMode, liveStatus, hudText, subphase, cardTexts, statusText };
+}
+
+export function skipPrepIfPresent(app) {
+  if (app?.playerDialog?.dataset?.phase === 'prep') {
+    const btn = app.playerDialog.querySelector('[data-action="skip-prep"]');
+    if (btn) {
+      btn.click();
+      return true;
+    }
+  }
+  return false;
+}
+
+export function advanceToTimedStation(app, maxSteps = 20) {
+  const pd = app?.playerDialog;
+  if (!pd) return { reached: false, phase: null, title: '' };
+  for (let step = 0; step < maxSteps; step++) {
+    const phase = pd.dataset?.phase || '';
+    const title = pd.querySelector('#player-title')?.textContent?.trim() || '';
+    if (phase === 'prep' || phase === 'work') {
+      return { reached: true, phase, title, steps: step };
+    }
+    if (phase === 'ready') {
+      const startBtn = pd.querySelector('[data-action="start-station"]');
+      if (startBtn) {
+        startBtn.click();
+        return { reached: true, phase: pd.dataset?.phase || '', title, steps: step };
+      }
+    }
+    if (pd.querySelector('[data-action="save-debrief"]')) {
+      return { reached: false, phase: 'debrief', title, steps: step };
+    }
+    const nextBtn = pd.querySelector('[data-action="player-next"]');
+    if (!nextBtn) break;
+    nextBtn.click();
+  }
+  return {
+    reached: pd.dataset?.phase === 'prep' || pd.dataset?.phase === 'work',
+    phase: pd.dataset?.phase || '',
+    title: pd.querySelector('#player-title')?.textContent?.trim() || '',
+    steps: maxSteps,
+  };
 }
 
 const CONTRACT3_JOINT_NAMES = [
@@ -1874,6 +2102,17 @@ export function extractStaticImportGraph(entryFile = 'index.html') {
   const queue = [entryFile];
   const assets = new Set([entryFile]);
 
+  const resolveRel = (baseFile, spec) => {
+    const cleanSpec = String(spec || '').split('?')[0].split('#')[0];
+    if (!cleanSpec || cleanSpec.startsWith('http:') || cleanSpec.startsWith('https:') || cleanSpec.startsWith('data:')) {
+      return null;
+    }
+    if (cleanSpec.startsWith('/')) return cleanSpec.replace(/^\/+/, '');
+    const baseDir = path.posix.dirname(baseFile);
+    const joined = baseDir === '.' ? cleanSpec : path.posix.join(baseDir, cleanSpec);
+    return path.posix.normalize(joined).replace(/^\.\//, '');
+  };
+
   while (queue.length) {
     const rel = queue.shift();
     if (visited.has(rel)) continue;
@@ -1884,8 +2123,8 @@ export function extractStaticImportGraph(entryFile = 'index.html') {
 
     if (rel.endsWith('.html')) {
       for (const m of text.matchAll(/(?:href|src)=["']([^"']+)["']/g)) {
-        const target = m[1].replace(/^\.\//, '');
-        if (!target.startsWith('#') && !target.startsWith('http')) {
+        const target = resolveRel(rel, m[1]);
+        if (target && !m[1].startsWith('#')) {
           assets.add(target);
           queue.push(target);
         }
@@ -1894,18 +2133,21 @@ export function extractStaticImportGraph(entryFile = 'index.html') {
       try {
         const mf = JSON.parse(text);
         for (const ic of mf.icons || []) {
-          if (ic.src) assets.add(ic.src.replace(/^\.\//, ''));
+          const target = resolveRel(rel, ic.src);
+          if (target) assets.add(target);
         }
       } catch {
         // ignore
       }
     } else if (rel.endsWith('.mjs') || rel.endsWith('.js')) {
-      for (const m of text.matchAll(/import\s+(?:[\s\S]*?\s+from\s+)?["']\.\/([^"']+)["']/g)) {
-        const target = m[1];
-        assets.add(target);
-        queue.push(target);
+      for (const m of text.matchAll(/(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["'](\.\.?\/[^"']+)["']/g)) {
+        const target = resolveRel(rel, m[1]);
+        if (target) {
+          assets.add(target);
+          queue.push(target);
+        }
       }
-      for (const m of text.matchAll(/["'](art\/[^"']+\.(?:svg|txt|png))["']/g)) {
+      for (const m of text.matchAll(/["'](?:\.\/)?((?:art|assets)\/[^"']+\.(?:svg|txt|png|glb))["']/g)) {
         assets.add(m[1]);
       }
     }
@@ -1936,7 +2178,7 @@ const rubricUnit = (v) => {
 function evaluateRubricTrack(frames, times, motion, halfOffsetSec) {
   const samples = [];
   for (let i = 0; i < frames.length; i++) {
-    samples.push({ t: times[i], j: frames[i].j, cf: frames[i].cf });
+    samples.push({ t: times[i], j: frames[i].j, cf: frames[i].cf, prop: frames[i].prop ?? null });
   }
   for (let i = 0; i < frames.length - 1; i++) {
     const a = frames[i];
@@ -1945,6 +2187,7 @@ function evaluateRubricTrack(frames, times, motion, halfOffsetSec) {
       t: (times[i] + times[i + 1]) / 2,
       j: a.j.map((pt, idx) => rubricMix(pt, b.j[idx], 0.5)),
       cf: rubricUnit(rubricMix(a.cf, b.cf, 0.5)),
+      prop: a.prop && b.prop ? rubricMix(a.prop, b.prop, 0.5) : (a.prop ?? b.prop ?? null),
     });
   }
 
@@ -1991,6 +2234,12 @@ function evaluateRubricTrack(frames, times, motion, halfOffsetSec) {
   let maxShoulderToWristL = 0;
   let maxShoulderToWristR = 0;
 
+  let minPelvisX = Infinity;
+  let maxPelvisX = -Infinity;
+  let minChestX = Infinity;
+  let maxChestX = -Infinity;
+  let minWristX = Infinity;
+  let maxWristX = -Infinity;
   let minPelvisZ = Infinity;
   let maxPelvisZ = -Infinity;
   let minChestZ = Infinity;
@@ -2036,6 +2285,18 @@ function evaluateRubricTrack(frames, times, motion, halfOffsetSec) {
   let openBookKneeDeltaZ = Infinity;
   let openBookAnkleDeltaZ = -Infinity;
 
+  let minAnkleDeg = Infinity;
+  let maxAnkleSin = -Infinity;
+  let maxElbowSinLat = -Infinity;
+  let maxElbowBendUp = -Infinity;
+  let minTorsoLen = Infinity;
+  let maxTorsoLen = 0;
+  let maxWristToPropDist = 0;
+  let midWristZMin = Infinity;
+  let midWristZMax = -Infinity;
+  let minWristDistFromBar145 = Infinity;
+  let minWristDistFromDip100 = Infinity;
+
   for (const s of samples) {
     const j = s.j;
     const cf = s.cf;
@@ -2043,6 +2304,10 @@ function evaluateRubricTrack(frames, times, motion, halfOffsetSec) {
     const shLat = rubricUnit(rubricSub(j[3], j[0]));
     const up = rubricUnit(rubricSub(j[15], j[14]));
     const expectedLat = rubricUnit(rubricCross(up, cf));
+
+    const torsoLen = rubricDist(j[14], j[15]);
+    minTorsoLen = Math.min(minTorsoLen, torsoLen);
+    maxTorsoLen = Math.max(maxTorsoLen, torsoLen);
 
     minShoulderChirality = Math.min(minShoulderChirality, rubricDot(shLat, expectedLat));
     minHipChirality = Math.min(minHipChirality, rubricDot(hipLat, expectedLat));
@@ -2107,6 +2372,64 @@ function evaluateRubricTrack(frames, times, motion, halfOffsetSec) {
     const FR = rubricUnit(rubricSub(j[5], j[4]));
     const elbR = (Math.acos(rubricClamp(rubricDot(UR, FR), -1, 1)) * 180) / Math.PI;
 
+    for (const [shIdx, elIdx, wrIdx, deg, U, F] of [
+      [0, 1, 2, elbL, UL, FL],
+      [3, 4, 5, elbR, UR, FR],
+    ]) {
+      if (deg >= 15) {
+        maxElbowSinLat = Math.max(maxElbowSinLat, rubricDot(rubricCross(U, F), shLat));
+        const swVec = rubricSub(j[wrIdx], j[shIdx]);
+        const swLen = Math.hypot(swVec[0], swVec[1], swVec[2]);
+        if (swLen > 1e-4) {
+          const sw = rubricScale(swVec, 1 / swLen);
+          const se = rubricSub(j[elIdx], j[shIdx]);
+          const perp = rubricSub(se, rubricScale(sw, rubricDot(se, sw)));
+          const perpLen = Math.hypot(perp[0], perp[1], perp[2]);
+          if (perpLen > 1e-4) {
+            const bendDir = rubricScale(perp, 1 / perpLen);
+            maxElbowBendUp = Math.max(maxElbowBendUp, rubricDot(bendDir, up));
+          }
+        }
+      }
+    }
+
+    for (const [kIdx, aIdx, tIdx] of [
+      [7, 8, 9],
+      [11, 12, 13],
+    ]) {
+      const shinToKnee = rubricUnit(rubricSub(j[kIdx], j[aIdx]));
+      const ankleToToe = rubricUnit(rubricSub(j[tIdx], j[aIdx]));
+      const ankDeg = (Math.acos(rubricClamp(rubricDot(shinToKnee, ankleToToe), -1, 1)) * 180) / Math.PI;
+      minAnkleDeg = Math.min(minAnkleDeg, ankDeg);
+      if (ankDeg <= 130) {
+        const kneeToAnkle = rubricUnit(rubricSub(j[aIdx], j[kIdx]));
+        const ankSin = rubricDot(rubricCross(kneeToAnkle, ankleToToe), hipLat);
+        maxAnkleSin = Math.max(maxAnkleSin, ankSin);
+      }
+    }
+
+    if (s.prop) {
+      const dProp = Math.min(
+        rubricDist(j[2], s.prop),
+        rubricDist(j[5], s.prop),
+        rubricDist(rubricMix(j[2], j[5], 0.5), s.prop),
+      );
+      maxWristToPropDist = Math.max(maxWristToPropDist, dProp);
+    }
+    const midWrZ = (j[2][2] + j[5][2]) * 0.5;
+    midWristZMin = Math.min(midWristZMin, midWrZ);
+    midWristZMax = Math.max(midWristZMax, midWrZ);
+    minWristDistFromBar145 = Math.min(
+      minWristDistFromBar145,
+      Math.hypot(j[2][1] - 145, j[2][2] - 9),
+      Math.hypot(j[5][1] - 145, j[5][2] - 9),
+    );
+    minWristDistFromDip100 = Math.min(
+      minWristDistFromDip100,
+      Math.hypot(j[2][1] - 100, j[2][2] - 9),
+      Math.hypot(j[5][1] - 100, j[5][2] - 9),
+    );
+
     minElbowL = Math.min(minElbowL, elbL);
     maxElbowL = Math.max(maxElbowL, elbL);
     minElbowR = Math.min(minElbowR, elbR);
@@ -2117,6 +2440,12 @@ function evaluateRubricTrack(frames, times, motion, halfOffsetSec) {
       minOffArmElbowAtPeak = Math.min(minOffArmElbowAtPeak, Math.min(elbL, elbR));
     }
 
+    minPelvisX = Math.min(minPelvisX, j[14][0]);
+    maxPelvisX = Math.max(maxPelvisX, j[14][0]);
+    minChestX = Math.min(minChestX, j[15][0]);
+    maxChestX = Math.max(maxChestX, j[15][0]);
+    minWristX = Math.min(minWristX, j[2][0], j[5][0]);
+    maxWristX = Math.max(maxWristX, j[2][0], j[5][0]);
     minPelvisZ = Math.min(minPelvisZ, j[14][2]);
     maxPelvisZ = Math.max(maxPelvisZ, j[14][2]);
     minChestZ = Math.min(minChestZ, j[15][2]);
@@ -2211,6 +2540,12 @@ function evaluateRubricTrack(frames, times, motion, halfOffsetSec) {
     minShoulderGap,
     maxShoulderToWristL,
     maxShoulderToWristR,
+    minPelvisX,
+    maxPelvisX,
+    minChestX,
+    maxChestX,
+    minWristX,
+    maxWristX,
     minPelvisZ,
     maxPelvisZ,
     minChestZ,
@@ -2255,6 +2590,17 @@ function evaluateRubricTrack(frames, times, motion, halfOffsetSec) {
     minPeakWristToToeDist,
     openBookKneeDeltaZ,
     openBookAnkleDeltaZ,
+    minAnkleDeg,
+    maxAnkleSin,
+    maxElbowSinLat,
+    maxElbowBendUp,
+    minTorsoLen,
+    maxTorsoLen,
+    maxWristToPropDist,
+    midWristZMin,
+    midWristZMax,
+    minWristDistFromBar145,
+    minWristDistFromDip100,
   };
 }
 
@@ -2320,6 +2666,12 @@ export function measureAnatomicalRubric(id) {
     minShoulderGap: minOf('minShoulderGap'),
     maxShoulderToWristL: maxOf('maxShoulderToWristL'),
     maxShoulderToWristR: maxOf('maxShoulderToWristR'),
+    minPelvisX: minOf('minPelvisX'),
+    maxPelvisX: maxOf('maxPelvisX'),
+    minChestX: minOf('minChestX'),
+    maxChestX: maxOf('maxChestX'),
+    minWristX: minOf('minWristX'),
+    maxWristX: maxOf('maxWristX'),
     minPelvisZ: minOf('minPelvisZ'),
     maxPelvisZ: maxOf('maxPelvisZ'),
     minChestZ: minOf('minChestZ'),
@@ -2364,6 +2716,17 @@ export function measureAnatomicalRubric(id) {
     minPeakWristToToeDist: minOf('minPeakWristToToeDist'),
     openBookKneeDeltaZ: minOf('openBookKneeDeltaZ'),
     openBookAnkleDeltaZ: maxOf('openBookAnkleDeltaZ'),
+    minAnkleDeg: minOf('minAnkleDeg'),
+    maxAnkleSin: maxOf('maxAnkleSin'),
+    maxElbowSinLat: maxOf('maxElbowSinLat'),
+    maxElbowBendUp: maxOf('maxElbowBendUp'),
+    minTorsoLen: minOf('minTorsoLen'),
+    maxTorsoLen: maxOf('maxTorsoLen'),
+    maxWristToPropDist: maxOf('maxWristToPropDist'),
+    midWristZMin: minOf('midWristZMin'),
+    midWristZMax: maxOf('midWristZMax'),
+    minWristDistFromBar145: minOf('minWristDistFromBar145'),
+    minWristDistFromDip100: minOf('minWristDistFromDip100'),
   };
 }
 
@@ -2406,4 +2769,491 @@ export function inspectBoardProps(id) {
     cleanup();
     gl.cleanup();
   }
+}
+
+function unpackBasis(rawBasis) {
+  if (Array.isArray(rawBasis) && rawBasis.length === 3 && Array.isArray(rawBasis[0])) {
+    return rawBasis;
+  }
+  if (Array.isArray(rawBasis) && rawBasis.length === 9) {
+    return [rawBasis.slice(0, 3), rawBasis.slice(3, 6), rawBasis.slice(6, 9)];
+  }
+  return [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ];
+}
+
+function boxWorldHalfExtents(d) {
+  const b = unpackBasis(d.basis);
+  const [rx, ry, rz] = d.radii;
+  return [
+    Math.abs(b[0][0]) * rx + Math.abs(b[1][0]) * ry + Math.abs(b[2][0]) * rz,
+    Math.abs(b[0][1]) * rx + Math.abs(b[1][1]) * ry + Math.abs(b[2][1]) * rz,
+    Math.abs(b[0][2]) * rx + Math.abs(b[1][2]) * ry + Math.abs(b[2][2]) * rz,
+  ];
+}
+
+export function inspectBoxProps(id) {
+  const gl = createWebGLHarness({ reduce: true });
+  const cleanup = mountDemo3D(gl.container, id);
+  if (typeof cleanup !== 'function') {
+    gl.cleanup();
+    return null;
+  }
+  try {
+    const boxes = gl.draws
+      .filter((d) => {
+        if (d.mesh !== 'box') return false;
+        const [wx, wy, wz] = boxWorldHalfExtents(d);
+        return (
+          d.center[1] + wy > 0 &&
+          d.center[1] < 80 &&
+          wy >= 8 &&
+          wy <= 30 &&
+          Math.min(wx, wz) >= 10
+        );
+      })
+      .map((d) => {
+        const [wx, wy, wz] = boxWorldHalfExtents(d);
+        const yMin = d.center[1] - wy;
+        const yMax = d.center[1] + wy;
+        const dimsU = [wx * 2, wy * 2, wz * 2].map((v) => Number(v.toFixed(2)));
+        const dimsCm = dimsU.map((u) => Number((u / 0.8).toFixed(2)));
+        return {
+          center: d.center,
+          radii: d.radii,
+          basis: unpackBasis(d.basis),
+          color: d.color,
+          yMin,
+          yMax,
+          dimsU,
+          dimsCm,
+          heightU: dimsU[1],
+          heightCm: dimsCm[1],
+        };
+      });
+    const primaryBox = boxes[0] || null;
+    return { id, boxes, primaryBox, allDraws: gl.draws };
+  } finally {
+    cleanup();
+    gl.cleanup();
+  }
+}
+
+export function measureApparatusClearance(id) {
+  const raw = typeof id === 'string' && Object.hasOwn(MOTIONS_3D, id) ? MOTIONS_3D[id] : null;
+  if (!raw || raw.fingers) return null;
+  const hasAlt = Array.isArray(raw.alternate) && raw.alternate.length === raw.frames.length;
+  const gl = createWebGLHarness({ reduce: !hasAlt });
+  const cleanup = mountDemo3D(gl.container, id);
+  if (typeof cleanup !== 'function') {
+    gl.cleanup();
+    return null;
+  }
+  try {
+    let primaryDraws = [];
+    let altDraws = [];
+    if (hasAlt) {
+      gl.tick(0);
+      primaryDraws = gl.draws.splice(0);
+      const targetMs = Math.ceil((raw.seconds + Math.min(0.25, raw.seconds * 0.5)) * 1000);
+      for (let t = 80; t <= targetMs; t += 80) {
+        gl.draws.length = 0;
+        gl.tick(t);
+        if (gl.draws.length > 0) altDraws = gl.draws.slice();
+      }
+    } else {
+      primaryDraws = gl.draws.slice();
+    }
+
+    const filterPadBoxes = (draws) =>
+      draws.filter(
+        (d) =>
+          d.mesh === 'box' &&
+          d.center[1] > 20 &&
+          d.center[1] < 80 &&
+          d.radii[1] >= 2.5 &&
+          d.radii[1] <= 5.0 &&
+          d.radii[2] >= 10 &&
+          d.color[0] < 0.25 &&
+          d.color[1] < 0.35,
+      );
+    const filterStepBoxes = (draws) =>
+      draws.filter((d) => {
+        if (d.mesh !== 'box') return false;
+        const [wx, wy, wz] = boxWorldHalfExtents(d);
+        return (
+          d.center[1] + wy > 0 &&
+          d.center[1] < 80 &&
+          wy >= 8 &&
+          wy <= 30 &&
+          Math.min(wx, wz) >= 10
+        );
+      });
+
+    const primaryPads = filterPadBoxes(primaryDraws);
+    const primaryStepBoxes = filterStepBoxes(primaryDraws);
+
+    const buildSamples = (frames) => {
+      const out = [];
+      for (let i = 0; i < frames.length; i++) {
+        out.push(frames[i].j);
+        if (i < frames.length - 1) {
+          const a = frames[i].j;
+          const b = frames[i + 1].j;
+          out.push(a.map((pt, idx) => rubricMix(pt, b[idx], 0.5)));
+        }
+      }
+      return out;
+    };
+
+    const trackRuns = [[buildSamples(raw.frames), primaryDraws]];
+    if (hasAlt) {
+      trackRuns.push([buildSamples(raw.alternate), altDraws]);
+    }
+
+    const toPadLocal = (pt, box) => {
+      const b = unpackBasis(box.basis);
+      const d = rubricSub(pt, box.center);
+      return [rubricDot(d, b[0]), rubricDot(d, b[1]), rubricDot(d, b[2])];
+    };
+
+    const padBasisFinite = primaryPads.every((p) =>
+      unpackBasis(p.basis).flat().every(Number.isFinite),
+    );
+
+    let pelvisPadSamples = 0;
+    let chestPadSamples = 0;
+    let wristPadSamples = 0;
+    let padSampleCount = 0;
+    let minPelvisClearance = Infinity;
+    let minChestClearance = Infinity;
+    let minWristOverPad = Infinity;
+    let maxWristOverPad = -Infinity;
+    let maxPadSpineSlopeCos = -Infinity;
+
+    let boxFootPadSamples = 0;
+    let boxHandPadSamples = 0;
+    let boxPelvisPadSamples = 0;
+    let minBoxFootClearance = Infinity;
+    let minBoxHandClearance = Infinity;
+    let minBoxPelvisClearance = Infinity;
+    let boxInteriorHits = 0;
+
+    for (const [samples, draws] of trackRuns) {
+      const padBoxes = filterPadBoxes(draws);
+      const stepBoxes = filterStepBoxes(draws);
+
+      for (const j of samples) {
+        const spineDir = rubricUnit(rubricSub(j[15], j[14]));
+        for (const pad of padBoxes) {
+          padSampleCount += 1;
+          const b = unpackBasis(pad.basis);
+          maxPadSpineSlopeCos = Math.max(maxPadSpineSlopeCos, Math.abs(rubricDot(spineDir, b[0])));
+
+          const pLoc = toPadLocal(j[14], pad);
+          if (Math.abs(pLoc[0]) <= pad.radii[0] + 4 && Math.abs(pLoc[2]) <= pad.radii[2] + 4) {
+            pelvisPadSamples += 1;
+            minPelvisClearance = Math.min(minPelvisClearance, pLoc[1] - pad.radii[1]);
+          }
+          const cLoc = toPadLocal(j[15], pad);
+          if (Math.abs(cLoc[0]) <= pad.radii[0] + 4 && Math.abs(cLoc[2]) <= pad.radii[2] + 4) {
+            chestPadSamples += 1;
+            minChestClearance = Math.min(minChestClearance, cLoc[1] - pad.radii[1]);
+          }
+          for (const wIdx of [2, 5]) {
+            const wLoc = toPadLocal(j[wIdx], pad);
+            if (Math.abs(wLoc[0]) <= pad.radii[0] + 4 && Math.abs(wLoc[2]) <= pad.radii[2] + 4) {
+              wristPadSamples += 1;
+              const cl = wLoc[1] - pad.radii[1];
+              minWristOverPad = Math.min(minWristOverPad, cl);
+              maxWristOverPad = Math.max(maxWristOverPad, cl);
+            }
+          }
+        }
+
+        for (const bx of stepBoxes) {
+          for (let ji = 0; ji < j.length; ji++) {
+            const bxLoc = toPadLocal(j[ji], bx);
+            if (
+              Math.abs(bxLoc[0]) < bx.radii[0] - 1.5 &&
+              Math.abs(bxLoc[2]) < bx.radii[2] - 1.5 &&
+              bxLoc[1] < bx.radii[1] - 1.5 &&
+              bxLoc[1] > -bx.radii[1] + 1.5
+            ) {
+              boxInteriorHits += 1;
+            }
+          }
+          const [wx, wy, wz] = boxWorldHalfExtents(bx);
+          const boxTopY = bx.center[1] + wy;
+          for (const fIdx of [8, 9, 12, 13]) {
+            const pt = j[fIdx];
+            if (Math.abs(pt[0] - bx.center[0]) <= wx + 4 && Math.abs(pt[2] - bx.center[2]) <= wz + 4) {
+              boxFootPadSamples += 1;
+              minBoxFootClearance = Math.min(minBoxFootClearance, pt[1] - boxTopY);
+            }
+          }
+          for (const hIdx of [2, 5]) {
+            const pt = j[hIdx];
+            if (Math.abs(pt[0] - bx.center[0]) <= wx + 4 && Math.abs(pt[2] - bx.center[2]) <= wz + 4) {
+              boxHandPadSamples += 1;
+              minBoxHandClearance = Math.min(minBoxHandClearance, pt[1] - boxTopY);
+            }
+          }
+          const pPt = j[14];
+          if (Math.abs(pPt[0] - bx.center[0]) <= wx + 4 && Math.abs(pPt[2] - bx.center[2]) <= wz + 4) {
+            boxPelvisPadSamples += 1;
+            minBoxPelvisClearance = Math.min(minBoxPelvisClearance, pPt[1] - boxTopY);
+          }
+        }
+      }
+    }
+
+    return {
+      id,
+      padCount: primaryPads.length,
+      stepBoxCount: primaryStepBoxes.length,
+      padBoxes: primaryPads.map((p) => ({
+        center: p.center,
+        radii: p.radii,
+        basis: unpackBasis(p.basis),
+      })),
+      padBasisFinite,
+      padSampleCount,
+      pelvisPadSamples,
+      chestPadSamples,
+      wristPadSamples,
+      minPelvisClearance,
+      minChestClearance,
+      minWristOverPad,
+      maxWristOverPad,
+      maxPadSpineSlopeCos,
+      boxFootPadSamples,
+      boxHandPadSamples,
+      boxPelvisPadSamples,
+      minBoxFootClearance,
+      minBoxHandClearance,
+      minBoxPelvisClearance,
+      boxInteriorHits,
+    };
+  } finally {
+    cleanup();
+    gl.cleanup();
+  }
+}
+
+let cachedGlbPromise = null;
+function loadHumanRigGlb() {
+  if (!cachedGlbPromise) {
+    const glb = readFileSync(path.join(PROJECT_ROOT, 'assets', 'human_rig.glb'));
+    const buf = glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength);
+    cachedGlbPromise = new GLTFLoader().parseAsync(buf, '');
+  }
+  return cachedGlbPromise;
+}
+
+export async function verifyMixamoRigCatalog(ids = loadMotionIds().ids) {
+  const gltf = await loadHumanRigGlb();
+  const root = cloneSkinned(gltf.scene);
+  const rigData = captureMixamoRest(root);
+  const { bones, fingerRest } = rigData;
+  const S = 1 / 80;
+  const q = new THREE.Quaternion();
+  const va = new THREE.Vector3();
+  const vb = new THREE.Vector3();
+  const v = new THREE.Vector3();
+  const tip = new THREE.Vector3();
+  const barSet = new Set([
+    'strict-pull-up',
+    'scapular-pull-up',
+    'recruitment-pull',
+    'lock-off-pull-up',
+    'frenchies',
+    'hanging-knee-to-bar',
+    'archer-pull-up',
+    'explosive-pull-up',
+    'chin-up',
+    'alternating-one-arm-hang',
+  ]);
+  const padPen = (ux, uy, uz, pad) => {
+    const dx = ux - pad.pos[0];
+    const dy = uy - pad.pos[1];
+    const dz = uz - pad.pos[2];
+    const c = Math.cos(-(pad.rotZ || 0));
+    const s = Math.sin(-(pad.rotZ || 0));
+    const lx = dx * c - dy * s;
+    const ly = dx * s + dy * c;
+    if (Math.abs(lx) < pad.radii[0] && Math.abs(ly) < pad.radii[1] && Math.abs(dz) < pad.radii[2]) {
+      return Math.min(pad.radii[0] - Math.abs(lx), pad.radii[1] - Math.abs(ly), pad.radii[2] - Math.abs(dz));
+    }
+    return 0;
+  };
+
+  const failures = [];
+  for (const id of ids) {
+    const mot = demoMotion3D(id);
+    if (!mot) {
+      failures.push(`${id}: demoMotion3D returned null`);
+      continue;
+    }
+    const prof = getExerciseGripProfile(id, mot.still, null, false);
+    if (!Array.isArray(prof.Left?.fingerCurl) || prof.Left.fingerCurl.length !== 4) {
+      failures.push(`${id}: missing Left gripProfile`);
+    }
+    if (!Array.isArray(prof.Right?.fingerCurl) || prof.Right.fingerCurl.length !== 4) {
+      failures.push(`${id}: missing Right gripProfile`);
+    }
+    if (mot.fingers) continue;
+
+    const benchPads = getBenchPadSpecs(id);
+    const halves = mot.alternate ? [0, 1] : [0];
+    for (const half of halves) {
+      for (let k = 0; k < 5; k++) {
+        const alt = Boolean(half);
+        const pose = mot.at(half * mot.seconds + (mot.seconds * k) / 4);
+        poseMixamoHumanoid(root, rigData, pose, null, id, mot, alt);
+        curlMixamoFingers(bones, fingerRest, mot.gripDetail, id, pose, null, alt);
+        root.updateMatrixWorld(true);
+
+        for (const side of ['Left', 'Right']) {
+          bones[`mixamorig:${side}Arm`].getWorldQuaternion(q);
+          const armY = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+          bones[`mixamorig:${side}ForeArm`].getWorldQuaternion(q);
+          const foreY = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+          const armDot = armY.dot(foreY);
+          if (armDot < 0.7) {
+            failures.push(`${id} half=${half} k=${k} ${side} elbow twist armY.foreY=${armDot.toFixed(3)} < 0.7`);
+          }
+
+          bones[`mixamorig:${side}UpLeg`].getWorldQuaternion(q);
+          const upX = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+          bones[`mixamorig:${side}Leg`].getWorldQuaternion(q);
+          const legX = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+          const legY = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+          const legDot = upX.dot(legX);
+          if (legDot < 0.7) {
+            failures.push(`${id} half=${half} k=${k} ${side} knee twist upX.legX=${legDot.toFixed(3)} < 0.7`);
+          }
+
+          bones[`mixamorig:${side}Foot`].getWorldQuaternion(q);
+          const footX = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+          const footZ = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+          const footDot = legX.dot(footX);
+          const dorsumDot = footZ.dot(legY);
+          if (!(footDot >= 0.4 || (id === 'wall-lat-stretch' && dorsumDot >= 0.35))) {
+            failures.push(`${id} half=${half} k=${k} ${side} ankle twist legX.footX=${footDot.toFixed(3)} footZ.legY=${dorsumDot.toFixed(3)}`);
+          }
+        }
+
+        const p = getExerciseGripProfile(id, pose, null, alt);
+        for (const side of ['Left', 'Right']) {
+          if (Math.max(...p[side].fingerCurl) > 0.45 && rigData.lastGrips?.[side]) {
+            bones[`mixamorig:${side}HandMiddle1`].getWorldPosition(va);
+            bones[`mixamorig:${side}HandMiddle4`].getWorldPosition(vb);
+            const curlDot = vb.sub(va).dot(rigData.lastGrips[side].palmNormal);
+            if (curlDot <= 0.015) {
+              failures.push(`${id} half=${half} k=${k} ${side} finger not curled toward palm dot=${curlDot.toFixed(4)}`);
+            }
+          }
+        }
+
+        let maxBenchPen = 0;
+        let maxBoardPen = 0;
+        let maxBoxPen = 0;
+        let minFloorY = Infinity;
+        root.traverse((o) => {
+          if (!o.isSkinnedMesh) return;
+          o.skeleton.update();
+          const pos = o.geometry.attributes.position;
+          for (let i = 0; i < pos.count; i += 6) {
+            v.fromBufferAttribute(pos, i);
+            o.applyBoneTransform(i, v);
+            v.applyMatrix4(o.matrixWorld);
+            const ux = v.x / S;
+            const uy = v.y / S;
+            const uz = v.z / S;
+            for (const pad of benchPads) maxBenchPen = Math.max(maxBenchPen, padPen(ux, uy, uz, pad));
+            if (Object.hasOwn(BOARD_HOLD_SPECS, id)) {
+              maxBoardPen = Math.max(maxBoardPen, padPen(ux, uy, uz, { pos: [0, 144, 9], radii: [49, 11, 5.2], rotZ: 0 }));
+            }
+            if (id === 'bulgarian-split-squat') {
+              maxBoxPen = Math.max(maxBoxPen, padPen(ux, uy, uz, { pos: [-44, 14.5, 0], radii: [16, 14.5, 18], rotZ: 0 }));
+            }
+            if (id === 'copenhagen-plank') {
+              const bx = pose[1][2][0] > 0 ? 66 : -66;
+              maxBoxPen = Math.max(maxBoxPen, padPen(ux, uy, uz, { pos: [bx, 14.5, 0], radii: [16, 14.5, 18], rotZ: 0 }));
+            }
+            if ((mot.surface === 'floor' || mot.surface === 'none') && !benchPads.length) {
+              minFloorY = Math.min(minFloorY, uy);
+            }
+          }
+        });
+
+        if (maxBenchPen > 1.0) failures.push(`${id} half=${half} k=${k} bench pad penetration ${maxBenchPen.toFixed(2)}u > 1.0u`);
+        if (maxBoardPen > 1.0) failures.push(`${id} half=${half} k=${k} board slab penetration ${maxBoardPen.toFixed(2)}u > 1.0u`);
+        if (maxBoxPen > 1.0) failures.push(`${id} half=${half} k=${k} step box penetration ${maxBoxPen.toFixed(2)}u > 1.0u`);
+        const minAllowedY = id === 'l-sit-hold' ? -0.5 : -1.8;
+        if (minFloorY < minAllowedY) failures.push(`${id} half=${half} k=${k} floor penetration minY=${minFloorY.toFixed(2)}u < ${minAllowedY}`);
+
+        const gripR = rigData.lastGrips?.Right?.pos;
+        const gripL = rigData.lastGrips?.Left?.pos;
+        if (barSet.has(id) && gripR && gripL) {
+          const checkBar = (gp) => Math.hypot(gp.y / S - 145, gp.z / S - 9);
+          if (id === 'alternating-one-arm-hang') {
+            const activeGp = pose[0][2][1] > 120 ? gripR : gripL;
+            if (checkBar(activeGp) > 4.5) failures.push(`${id} half=${half} k=${k} active grip missed y=145 bar`);
+          } else if (checkBar(gripR) > 4.5 || checkBar(gripL) > 4.5) {
+            failures.push(`${id} half=${half} k=${k} grip missed y=145 bar`);
+          }
+        } else if (id === 'bar-dip' && gripR && gripL) {
+          if (Math.hypot(gripR.x / S + 22, gripR.y / S - 100) > 4.5 || Math.hypot(gripL.x / S - 22, gripL.y / S - 100) > 4.5) {
+            failures.push(`${id} half=${half} k=${k} grip missed x=±22,y=100 parallel dip bars`);
+          }
+        } else if (Object.hasOwn(BOARD_HOLD_SPECS, id) && gripR && gripL) {
+          const rawHolds = BOARD_HOLD_SPECS[id];
+          const holds = alt && id === 'bm-offset-hang'
+            ? rawHolds.map(([hx, ...rest]) => [-hx, ...rest])
+            : rawHolds;
+          const activeSides = id === 'bm-one-arm-hang'
+            ? [pose[0][2][1] >= pose[2][2][1] ? ['Right', gripR] : ['Left', gripL]]
+            : [['Right', gripR], ['Left', gripL]];
+          for (const [side, gp] of activeSides) {
+            bones[`mixamorig:${side}HandMiddle4`].getWorldPosition(tip);
+            const tx = tip.x / S;
+            const ty = tip.y / S;
+            const tz = tip.z / S;
+            const minTipDist = Math.min(...holds.map(([hx, hy, hz, rx, ry, rz]) => {
+              const dx = Math.max(0, Math.abs(tx - hx) - rx);
+              const dy = Math.max(0, Math.abs(ty - hy) - ry);
+              const dz = Math.max(0, Math.abs(tz - hz) - rz);
+              return Math.hypot(dx, dy, dz);
+            }));
+            if (minTipDist > 3.5) failures.push(`${id} half=${half} k=${k} ${side} fingertip dist=${minTipDist.toFixed(2)}u > 3.5u`);
+            if (gp.z / S < 14.2) failures.push(`${id} half=${half} k=${k} ${side} MCP behind board z=${(gp.z / S).toFixed(2)}`);
+          }
+        }
+      }
+    }
+  }
+  return { checked: ids.length, failures };
+}
+
+export function findBoxSetupForExercise(targetId) {
+  for (const plan of ['run', 'cali', 'climb']) {
+    for (const variant of ['conditioning', 'variety', 'classic']) {
+      for (const effort of ['hard', 'standard', 'easy', 'advanced']) {
+        for (const minutes of [45, 60, 30]) {
+          const blocks = buildSession(plan, minutes, ['box'], 'steps', variant, effort);
+          for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+            if (blocks[bIdx].exercises.some((ex) => ex.id === targetId)) {
+              return { plan, minutes, sessionVariant: variant, effort, bIdx };
+            }
+          }
+        }
+      }
+    }
+  }
+  return null;
 }

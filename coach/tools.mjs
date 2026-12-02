@@ -9,9 +9,19 @@ import {
   sessionVariants,
   effortLevels,
   fingerWorkouts,
+  VEST_UPPER_IDS,
+  VEST_LOWER_IDS,
+  VEST_EFFORT_UPPER,
+  VEST_EFFORT_LOWER,
+  WEIGHTED_EXERCISE_SPECS,
+  decorateExerciseWithLoad,
   getExerciseCatalog,
   getExerciseById,
   getExercisePrescription,
+  getAvailableLoads,
+  snapLoadToInventory,
+  formatLoadDisplay,
+  formatPlateRecipe,
 } from "../engine.mjs";
 import {
   TRAINING_GOALS,
@@ -21,6 +31,7 @@ import {
   computeReadiness,
   buildAdaptiveSession,
   computeAnalytics,
+  parseSetsAndTargetsFromDose,
 } from "../adaptive.mjs";
 import {
   sanitizeSessionPatch,
@@ -32,6 +43,220 @@ import {
   inferRequiredEquip,
   isFingerHangExercise,
 } from "./validator.mjs";
+
+export const BOX_MENTION_RE =
+  /\b(?:plyo\s*box(?:es)?|40\s*[x×]\s*50\s*[x×]\s*60(?:\s*cm)?(?:\s*(?:plyo\s*)?box(?:es)?)?|box-(?:squat|step-up|bulgarian-split-squat|incline-push-up|decline-push-up|dip|jump|depth-drop|lateral-step-over)s?|box\s+(?:squat|step|bulgarian|incline|decline|push|dip|jump|depth|lateral)[a-z-]*|\bbox(?:es)?\b)/;
+
+const NEGATION_COMPOUND_RE = /\b(?:no-[a-z0-9-]+|[a-z0-9-]+-free)\b/gi;
+
+const NEG_AUX_VERB = "(?:have|got|own|use|using|want|wanting|need|needing|include|including|add|adding|with)";
+const NEG_NEVER_VERB = "(?:use|using|include|including|add|adding|have|having|want|wanting|need|needing|with)";
+const NEG_GERUND_VERB = "(?:use|using|include|including|add|adding|have|having)";
+
+const NEGATION_TRIGGER_SRC =
+  "(?:" +
+    `\\bno\\s+longer\\s+(?:${NEG_AUX_VERB}(?:\\s+(?:or|and)\\s+${NEG_AUX_VERB})?\\s+)?|` +
+    "\\b(?:no|neither|minus)\\s+|" +
+    `\\b(?:without|exclude|excluding|skip|skipping|omit|omitting|drop|dropping|remove|removing|avoid|avoiding)\\s+(?:${NEG_GERUND_VERB}(?:\\s+(?:or|and)\\s+${NEG_GERUND_VERB})?\\s+)?|` +
+    "\\bleave\\s+out\\s+|" +
+    `\\bnever\\s+(?:${NEG_NEVER_VERB}(?:\\s+(?:or|and)\\s+${NEG_NEVER_VERB})?\\s+)?|` +
+    `\\b(?:don['’]t|do\\s+not|doesn['’]t|does\\s+not|didn['’]t|did\\s+not|haven['’]t|have\\s+not|hasn['’]t|has\\s+not|can['’]t|cannot|won['’]t|will\\s+not|aren['’]t|are\\s+not|isn['’]t|is\\s+not|not)\\s+(?:${NEG_AUX_VERB}(?:\\s+(?:or|and)\\s+${NEG_AUX_VERB})?\\s+)?` +
+  ")(?:access\\s+to\\s+)?";
+
+const NEGATION_TRIGGER_START_RE = new RegExp(`^${NEGATION_TRIGGER_SRC}`, "i");
+
+const NEGATION_DETERMINER_RE = /^(?:a|an|the|my|your|our|their|any)\s+/;
+const NEGATION_TOKEN_RE = /^[a-z0-9×/-]+/;
+const NEGATION_CONNECTOR_RE = /^(?:,\s*(?:(?:or|nor|and)\s+)?|\s+(?:or|nor|and|\/)\s+)/;
+const NEGATION_STOP_WORDS = new Set([
+  "i", "me", "we", "us", "you", "they", "them", "he", "she", "it",
+  "there", "here", "this", "that", "these", "those", "which", "who", "where", "when",
+  "if", "whether", "because", "since", "so", "then", "than", "while", "whereas", "although", "though",
+  "am", "is", "are", "was", "were", "be", "been", "being",
+  "have", "has", "had", "got", "own",
+  "use", "using", "used", "want", "wanting", "wanted", "need", "needing", "needed",
+  "include", "including", "included", "add", "adding", "added",
+  "keep", "keeping", "kept", "do", "does", "did", "doing",
+  "can", "could", "will", "would", "should", "may", "might", "must",
+  "try", "trying", "build", "make", "give", "let", "prefer", "like", "love",
+  "feel", "feeling", "think", "know", "guess", "work", "working",
+  "but", "only", "just", "except", "instead", "however", "also", "plus", "still", "yet",
+  "today", "tonight", "tomorrow", "now", "please", "maybe", "perhaps",
+  "sure", "ready", "able", "bad", "good", "great",
+  "pain", "sore", "soreness", "injury", "injured", "time", "problem", "problems", "worries", "worry", "issue", "issues", "doubt", "hesitation",
+  "for", "to", "at", "from", "into", "during", "after", "before", "with", "without",
+  "or", "nor", "and",
+]);
+
+function isNegationTriggerStart(slice) {
+  return NEGATION_TRIGGER_START_RE.test(slice);
+}
+
+function readNegatedItem(msg, startPos) {
+  let pos = startPos;
+  const det = msg.slice(pos).match(NEGATION_DETERMINER_RE);
+  if (det) pos += det[0].length;
+  let tokens = 0;
+  let itemEnd = pos;
+  while (tokens < 8 && pos < msg.length) {
+    const rest = msg.slice(pos);
+    if (tokens > 0) {
+      const ws = rest.match(/^\s+/);
+      if (!ws) break;
+      const afterWs = rest.slice(ws[0].length);
+      if (isNegationTriggerStart(afterWs)) break;
+      const tokMatch = afterWs.match(NEGATION_TOKEN_RE);
+      if (!tokMatch) break;
+      const tok = tokMatch[0];
+      if (NEGATION_STOP_WORDS.has(tok)) break;
+      pos += ws[0].length + tok.length;
+      itemEnd = pos;
+      tokens += 1;
+    } else {
+      if (isNegationTriggerStart(rest)) break;
+      const tokMatch = rest.match(NEGATION_TOKEN_RE);
+      if (!tokMatch) break;
+      const tok = tokMatch[0];
+      if (NEGATION_STOP_WORDS.has(tok)) break;
+      pos += tok.length;
+      itemEnd = pos;
+      tokens += 1;
+    }
+  }
+  return tokens > 0 ? itemEnd : -1;
+}
+
+export function collectNegatedSpans(text = "") {
+  const msg = String(text || "").toLowerCase();
+  const spans = [];
+
+  const triggerRe = new RegExp(NEGATION_TRIGGER_SRC, "gi");
+  let match;
+  while ((match = triggerRe.exec(msg)) !== null) {
+    let itemEnd = readNegatedItem(msg, match.index + match[0].length);
+    if (itemEnd === -1) continue;
+
+    while (itemEnd < msg.length) {
+      const conn = msg.slice(itemEnd).match(NEGATION_CONNECTOR_RE);
+      if (!conn) break;
+      const afterConnPos = itemEnd + conn[0].length;
+      const isBareComma = conn[0].startsWith(",") && !/\b(?:or|nor|and)\b/.test(conn[0]);
+      const nextEnd = readNegatedItem(msg, afterConnPos);
+      if (nextEnd === -1) break;
+      if (isBareComma && !/^(?:,|\s+(?:or|nor|and|\/)\b)/.test(msg.slice(nextEnd))) {
+        break;
+      }
+      itemEnd = nextEnd;
+    }
+
+    spans.push({ start: match.index, end: itemEnd, text: msg.slice(match.index, itemEnd) });
+    triggerRe.lastIndex = itemEnd;
+  }
+
+  const triggerSpanCount = spans.length;
+  let spanIdx = 0;
+  const compoundRe = new RegExp(NEGATION_COMPOUND_RE.source, "gi");
+  while ((match = compoundRe.exec(msg)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    while (spanIdx < triggerSpanCount && spans[spanIdx].end <= start) {
+      spanIdx += 1;
+    }
+    const insideTriggerSpan =
+      spanIdx < triggerSpanCount && start >= spans[spanIdx].start && end <= spans[spanIdx].end;
+    if (!insideTriggerSpan) {
+      spans.push({ start, end, text: match[0] });
+    }
+  }
+
+  spans.sort((a, b) => a.start - b.start);
+  let stripped = "";
+  let cursor = 0;
+  for (const s of spans) {
+    if (s.start > cursor) stripped += msg.slice(cursor, s.start);
+    stripped += " ";
+    cursor = Math.max(cursor, s.end);
+  }
+  if (cursor < msg.length) stripped += msg.slice(cursor);
+
+  return { msg, spans, stripped };
+}
+
+export function analyzeEquipmentIntent(textOrCtx = "", targetRe, { maskRe = null } = {}) {
+  const ctx =
+    typeof textOrCtx === "object" && textOrCtx !== null && "msg" in textOrCtx
+      ? textOrCtx
+      : collectNegatedSpans(textOrCtx);
+  const applyMask = (s) => (maskRe ? s.replace(maskRe, " ") : s);
+  const negates = ctx.spans.some((s) => targetRe.test(applyMask(s.text)));
+  const wants = targetRe.test(applyMask(ctx.stripped));
+  return { negates, wants };
+}
+
+export function analyzeBoxIntent(textOrCtx = "") {
+  const { negates, wants } = analyzeEquipmentIntent(textOrCtx, BOX_MENTION_RE);
+  return { negatesBox: negates, wantsBox: wants };
+}
+
+const BOX_PUSHUP_MASK_RE = /(?:\bbox[-\s]+)?\b(?:incline|decline)(?:[-\s]+box)?[-\s]+push-?ups?\b/g;
+
+export function analyzeAllEquipmentIntents(textOrCtx = "") {
+  const negCtx =
+    typeof textOrCtx === "object" && textOrCtx !== null && "msg" in textOrCtx
+      ? textOrCtx
+      : collectNegatedSpans(textOrCtx);
+  const bm2000 = analyzeEquipmentIntent(negCtx, /\b(?:bm\s*2000|beastmaker\s*2000)\b/);
+  const bm1000 = analyzeEquipmentIntent(negCtx, /\b(?:bm\s*1000|beastmaker\s*1000)\b/);
+  if (analyzeEquipmentIntent(negCtx, /\bbeastmaker\b(?!\s*(?:1000|2000)\b)/).negates) {
+    if (!bm2000.wants) bm2000.negates = true;
+    if (!bm1000.wants) bm1000.negates = true;
+  }
+  const pinch = analyzeEquipmentIntent(negCtx, /\bpinch(?:\s*block)?\b/);
+  const bench = analyzeEquipmentIntent(
+    negCtx,
+    /\b(?:bench|incline|decline|chest-?supported|hip\s*thrust|dragon\s*flag)\b/,
+    { maskRe: BOX_PUSHUP_MASK_RE },
+  );
+  const kettlebells = analyzeEquipmentIntent(negCtx, /\b(?:kettlebells?|kb)\b/);
+  const dumbbells = analyzeEquipmentIntent(negCtx, /\b(?:dumbbells?|db)\b/);
+  const bar = analyzeEquipmentIntent(negCtx, /\b(?:pull-?up\s*bar|bar)\b/);
+  const band = analyzeEquipmentIntent(negCtx, /\b(?:resistance\s*band|band)\b/);
+  const plates = analyzeEquipmentIntent(negCtx, /\b(?:weight\s*plates?|plates)\b/);
+  const vest = analyzeEquipmentIntent(negCtx, /\b(?:weighted\s*vest|vest)\b/);
+  const pulley = analyzeEquipmentIntent(negCtx, /\bpulley\b/);
+  const { negatesBox, wantsBox } = analyzeBoxIntent(negCtx);
+  const box = { negates: negatesBox, wants: wantsBox };
+
+  return {
+    negCtx,
+    bm2000,
+    bm1000,
+    pinch,
+    bench,
+    kettlebells,
+    dumbbells,
+    bar,
+    band,
+    plates,
+    vest,
+    pulley,
+    box,
+    entries: [
+      ["bm2000", bm2000],
+      ["bm1000", bm1000],
+      ["pinch", pinch],
+      ["bench", bench],
+      ["kettlebells", kettlebells],
+      ["dumbbells", dumbbells],
+      ["bar", bar],
+      ["band", band],
+      ["plates", plates],
+      ["vest", vest],
+      ["pulley", pulley],
+      ["box", box],
+    ],
+  };
+}
 
 export const COACH_TOOL_DEFINITIONS = [
   {
@@ -69,7 +294,7 @@ export const COACH_TOOL_DEFINITIONS = [
     function: {
       name: "search_exercises",
       description:
-        "Search the 114-movement 3D library for safe exercises matching a keyword, movement pattern, or available equipment.",
+        "Search the 149-movement 3D library for safe exercises matching a keyword, movement pattern, or available equipment.",
       parameters: {
         type: "object",
         properties: {
@@ -94,6 +319,7 @@ export const COACH_TOOL_DEFINITIONS = [
         type: "object",
         properties: {
           planId: { type: "string", enum: plans.map((p) => p.id) },
+          climbFocus: { type: "string", enum: ["full", "fingers"] },
           minutes: { type: "integer", minimum: 15, maximum: 90 },
           effortId: { type: "string", enum: effortLevels.map((l) => l.id) },
           variantId: { type: "string", enum: sessionVariants.map((v) => v.id) },
@@ -125,7 +351,7 @@ export const COACH_TOOL_DEFINITIONS = [
         properties: {
           stationIndex: { type: "integer", minimum: 0, description: "0-based flat station index across warm-up, main, cool-down." },
           fromExerciseId: { type: "string", description: "Optional current exercise ID to match." },
-          toExerciseId: { type: "string", description: "Target exercise ID from the 114-movement library." },
+          toExerciseId: { type: "string", description: "Target exercise ID from the 149-movement library." },
           reason: { type: "string", description: "Brief explanation shown on the station card." },
         },
       },
@@ -214,26 +440,48 @@ function flattenSessionStations(session) {
   return flat;
 }
 
-export function rebuildWorkingSession(ctx) {
+export function rebuildWorkingSession(ctx, { preserveLayout = false } = {}) {
   const effectiveGear = ctx.gearMode === "bodyweight" ? [] : ctx.equipmentIds;
-  const raw = buildAdaptiveSession({
-    profile: ctx.state.profile,
-    mesocycle: ctx.state.mesocycle,
-    checkIn: ctx.checkIn,
-    history: ctx.state.sessions,
-    exerciseState: ctx.state.exerciseState,
-    planId: ctx.sessionConfig.planId,
-    minutes: ctx.sessionConfig.minutes,
-    variantId: ctx.sessionConfig.variantId,
-    effortId: ctx.sessionConfig.effortId,
-    fingerWorkoutId: ctx.sessionConfig.fingerWorkoutId,
-    climbingGrade: ctx.sessionConfig.climbingGrade,
-    sessionEquipment: effectiveGear,
-    now: ctx.now,
-  });
+  let sessionWithExtras;
+  if (preserveLayout && ctx.session && Array.isArray(ctx.session.blocks)) {
+    sessionWithExtras = ctx.session;
+  } else {
+    const raw = buildAdaptiveSession({
+      profile: ctx.state.profile,
+      mesocycle: ctx.state.mesocycle,
+      checkIn: ctx.checkIn,
+      history: ctx.state.sessions,
+      exerciseState: ctx.state.exerciseState,
+      planId: ctx.sessionConfig.planId,
+      climbFocus: ctx.sessionConfig.climbFocus,
+      minutes: ctx.sessionConfig.minutes,
+      variantId: ctx.sessionConfig.variantId,
+      effortId: ctx.sessionConfig.effortId,
+      fingerWorkoutId: ctx.sessionConfig.fingerWorkoutId,
+      climbingGrade: ctx.sessionConfig.climbingGrade,
+      sessionEquipment: effectiveGear,
+      now: ctx.now,
+    });
+
+    sessionWithExtras = raw;
+    if (Array.isArray(ctx.addedExercises) && ctx.addedExercises.length > 0) {
+      const activeGearSet = new Set(effectiveGear);
+      sessionWithExtras = {
+        ...raw,
+        blocks: raw.blocks.map((b, bIdx) => {
+          const extras = ctx.addedExercises
+            .filter((item) => item.blockIdx === bIdx)
+            .map((item) => item.exercise)
+            .filter((ex) => isExerciseCompatibleWithGear(ex, activeGearSet))
+            .filter((ex) => !(b.exercises || []).some((e) => e.id === ex.id));
+          return extras.length ? { ...b, exercises: [...(b.exercises || []), ...extras] } : b;
+        }),
+      };
+    }
+  }
 
   const validated = validateAndRepairTailoring({
-    session: raw,
+    session: sessionWithExtras,
     stationOverrides: ctx.stationOverrides,
     state: ctx.state,
     sessionGear: effectiveGear,
@@ -359,6 +607,7 @@ export function executeCoachTool(name, args = {}, ctx) {
   if (name === "build_tailored_session") {
     const patch = sanitizeSessionPatch(safeArgs);
     if (patch.planId) ctx.sessionConfig.planId = patch.planId;
+    if (patch.climbFocus) ctx.sessionConfig.climbFocus = patch.climbFocus;
     if (patch.minutes) ctx.sessionConfig.minutes = patch.minutes;
     if (patch.effortId) ctx.sessionConfig.effortId = patch.effortId;
     if (patch.variantId) ctx.sessionConfig.variantId = patch.variantId;
@@ -385,14 +634,16 @@ export function executeCoachTool(name, args = {}, ctx) {
       }
     }
     ctx.sessionConfigChanged = true;
-    // Clear manual station overrides when rebuilding entire session
+    // Clear manual station overrides and prior added exercises when rebuilding entire session
     ctx.stationOverrides = {};
+    ctx.addedExercises = [];
+    ctx.newlyAddedExercises = [];
     let validated = rebuildWorkingSession(ctx);
 
     const mustInclude = Array.isArray(safeArgs.mustIncludeGear)
       ? safeArgs.mustIncludeGear
       : ctx.gearMode === "equipment"
-        ? ctx.equipmentIds.filter((id) => id === "pinch" || id === "bm2000" || id === "bm1000")
+        ? ctx.equipmentIds.filter((id) => id === "pinch" || id === "bm2000" || id === "bm1000" || id === "box")
         : [];
     if (ctx.gearMode === "equipment" && mustInclude.length > 0) {
       const ensured = ensureRequestedEquipmentInSession({
@@ -473,9 +724,17 @@ export function executeCoachTool(name, args = {}, ctx) {
       replaceId: nextId,
       reason: safeArgs.reason || `Coach swap from ${targetSt.name}`,
     };
-    const validated = rebuildWorkingSession(ctx);
+    const validated = rebuildWorkingSession(ctx, { preserveLayout: true });
     const updatedFlat = flattenSessionStations(validated.session);
     const updatedSt = updatedFlat[targetSt.flatIdx];
+    if (updatedSt && Array.isArray(ctx.addedExercises)) {
+      const addedIdx = ctx.addedExercises.findIndex(
+        (item) => item?.blockIdx === targetSt.bIdx && item?.exercise?.id === targetSt.id,
+      );
+      if (addedIdx >= 0) {
+        ctx.addedExercises[addedIdx] = { ...ctx.addedExercises[addedIdx], exercise: { ...updatedSt } };
+      }
+    }
     ctx.changes.push({
       kind: "swap",
       title: `Swapped ${targetSt.name}`,
@@ -508,8 +767,18 @@ export function executeCoachTool(name, args = {}, ctx) {
       ...(safeArgs.targetLoadKg != null ? { targetLoadKg: safeArgs.targetLoadKg } : {}),
       reason: safeArgs.reason || "Coach dose adjustment",
     };
-    const validated = rebuildWorkingSession(ctx);
-    const updatedSt = flattenSessionStations(validated.session)[idx];
+    const validated = rebuildWorkingSession(ctx, { preserveLayout: true });
+    const updatedSt =
+      validated.session?.blocks?.[targetSt.bIdx]?.exercises?.[targetSt.eIdx] ||
+      flattenSessionStations(validated.session)[idx];
+    if (updatedSt && Array.isArray(ctx.addedExercises)) {
+      const addedIdx = ctx.addedExercises.findIndex(
+        (item) => item?.blockIdx === targetSt.bIdx && item?.exercise?.id === targetSt.id,
+      );
+      if (addedIdx >= 0) {
+        ctx.addedExercises[addedIdx] = { ...ctx.addedExercises[addedIdx], exercise: { ...updatedSt } };
+      }
+    }
     ctx.changes.push({
       kind: "dose",
       title: `Adjusted ${updatedSt?.name || targetSt.name}`,
@@ -518,10 +787,18 @@ export function executeCoachTool(name, args = {}, ctx) {
     return {
       ok: true,
       stationIndex: idx,
+      blockIdx: targetSt.bIdx,
+      inBlockIdx: targetSt.eIdx,
+      id: updatedSt?.id,
       name: updatedSt?.name,
       targetSets: updatedSt?.targetSets,
       targetRpe: updatedSt?.targetRpe,
       targetLoadKg: updatedSt?.targetLoadKg,
+      recommendedLoadKg: updatedSt?.recommendedLoadKg,
+      recommendedLoadPctBw: updatedSt?.recommendedLoadPctBw,
+      loadDisplay: updatedSt?.loadDisplay,
+      loadRecipe: updatedSt?.loadRecipe,
+      dose: updatedSt?.dose,
     };
   }
 
@@ -529,16 +806,34 @@ export function executeCoachTool(name, args = {}, ctx) {
     const session = ctx.session || rebuildWorkingSession(ctx).session;
     const blockIdx = safeArgs.block === "warmup" ? 0 : safeArgs.block === "cooldown" ? 2 : 1;
     const rawQuery = String(safeArgs.query || "").trim().toLowerCase();
+    const queryNegCtx = collectNegatedSpans(rawQuery);
+    const positiveQuery = queryNegCtx.stripped;
+    const queryIntents = analyzeAllEquipmentIntents(queryNegCtx);
+
+    const excludedEqSet = new Set(Array.isArray(safeArgs.excludeEquipmentIds) ? safeArgs.excludeEquipmentIds : []);
+    for (const [id, intent] of queryIntents.entries) {
+      if (intent.negates && !intent.wants) {
+        excludedEqSet.add(id);
+      }
+    }
 
     let inferredEq = safeArgs.equipmentId || null;
+    if (inferredEq && excludedEqSet.has(inferredEq)) {
+      inferredEq = null;
+    }
     if (!inferredEq && rawQuery) {
-      if (/\b(pull-?up|pullup|chin-?up|frenchies|bar|dip|hanging)\b/.test(rawQuery)) inferredEq = "bar";
-      else if (/\b(pinch)\b/.test(rawQuery)) inferredEq = "pinch";
-      else if (/\b(kettlebell|kb)\b/.test(rawQuery)) inferredEq = "kettlebells";
-      else if (/\b(dumbbell|db)\b/.test(rawQuery)) inferredEq = "dumbbells";
-      else if (/\b(band)\b/.test(rawQuery)) inferredEq = "band";
-      else if (/\b(bm\s*2000|beastmaker\s*2000)\b/.test(rawQuery)) inferredEq = "bm2000";
-      else if (/\b(bm\s*1000|beastmaker\s*1000)\b/.test(rawQuery)) inferredEq = "bm1000";
+      if (queryIntents.box.wants && !excludedEqSet.has("box")) inferredEq = "box";
+      else if (queryIntents.bench.wants && !excludedEqSet.has("bench")) inferredEq = "bench";
+      else if (/\b(pulley|cable)\b/.test(positiveQuery) && !excludedEqSet.has("pulley")) inferredEq = "pulley";
+      else if (/\b(weighted\s*vest|vest)\b/.test(positiveQuery) && !excludedEqSet.has("vest")) inferredEq = "vest";
+      else if (/\b(pull-?up|pullup|chin-?up|frenchies|bar|dip|hanging)\b/.test(positiveQuery) && !excludedEqSet.has("bar")) inferredEq = "bar";
+      else if (/\b(pinch)\b/.test(positiveQuery) && !excludedEqSet.has("pinch")) inferredEq = "pinch";
+      else if (/\b(plates?|weight\s*plates?)\b/.test(positiveQuery) && !excludedEqSet.has("plates")) inferredEq = "plates";
+      else if (/\b(kettlebells?|kb)\b/.test(positiveQuery) && !excludedEqSet.has("kettlebells")) inferredEq = "kettlebells";
+      else if (/\b(dumbbells?|db)\b/.test(positiveQuery) && !excludedEqSet.has("dumbbells")) inferredEq = "dumbbells";
+      else if (/\b(band)\b/.test(positiveQuery) && !excludedEqSet.has("band")) inferredEq = "band";
+      else if (/\b(bm\s*2000|beastmaker\s*2000)\b/.test(positiveQuery) && !excludedEqSet.has("bm2000")) inferredEq = "bm2000";
+      else if (/\b(bm\s*1000|beastmaker\s*1000)\b/.test(positiveQuery) && !excludedEqSet.has("bm1000")) inferredEq = "bm1000";
     }
 
     if (inferredEq) {
@@ -546,9 +841,28 @@ export function executeCoachTool(name, args = {}, ctx) {
       if (!ctx.equipmentIds.includes(inferredEq)) {
         ctx.equipmentIds = [...ctx.equipmentIds, inferredEq];
       }
+      const barNegatedInQuery = queryIntents.bar.negates && !queryIntents.bar.wants;
+      if (
+        inferredEq === "vest" &&
+        !excludedEqSet.has("bar") &&
+        !barNegatedInQuery &&
+        /\b(pull-?up|pullup|chin-?up|frenchies|bar|dip|hanging)\b/.test(positiveQuery) &&
+        !ctx.equipmentIds.includes("bar")
+      ) {
+        ctx.equipmentIds = [...ctx.equipmentIds, "bar"];
+      }
+      if (
+        inferredEq === "bench" &&
+        !excludedEqSet.has("dumbbells") &&
+        queryIntents.dumbbells.wants &&
+        !ctx.equipmentIds.includes("dumbbells")
+      ) {
+        ctx.equipmentIds = [...ctx.equipmentIds, "dumbbells"];
+      }
       ctx.sessionConfigChanged = true;
     }
 
+    const activeGearSet = new Set(ctx.gearMode === "bodyweight" ? [] : ctx.equipmentIds);
     const readiness = computeReadiness(ctx.checkIn, ctx.state.profile, ctx.state.sessions, ctx.now);
     const fingerSore = Number(ctx.checkIn?.soreness?.fingers || 0) >= 2;
     const tendonBlocked = Boolean(readiness.tendonGuardrail?.blocked || fingerSore);
@@ -559,27 +873,154 @@ export function executeCoachTool(name, args = {}, ctx) {
     );
     const existingIds = new Set(flattenSessionStations(session).map((s) => s.id));
 
+    const isSafeAndMatch = (ex) => {
+      if (!ex) return false;
+      if (tendonBlocked && isFingerHangExercise(ex.id)) return false;
+      const prof = EXERCISE_PROFILES[ex.id];
+      if (prof?.stressZones?.some((z) => soreZones.has(z))) return false;
+      const req = inferRequiredEquip(ex);
+      const loadEq = ex.loadEquipment || prof?.loadEquipment || null;
+      if (loadEq && excludedEqSet.has(loadEq)) return false;
+      if (loadEq && loadEq !== "vest" && !activeGearSet.has(loadEq)) return false;
+      if (req.some((r) => r !== "bm1000" && r !== "bm2000" && excludedEqSet.has(r))) return false;
+      if (isFingerHangExercise(ex.id) || req.includes("bm1000") || req.includes("bm2000")) {
+        const hasNonExcludedBoard =
+          (activeGearSet.has("bm1000") && !excludedEqSet.has("bm1000")) ||
+          (activeGearSet.has("bm2000") && !excludedEqSet.has("bm2000"));
+        if (!hasNonExcludedBoard) return false;
+      }
+      if (!isExerciseCompatibleWithGear(ex, activeGearSet)) return false;
+      if (inferredEq === "vest") {
+        return VEST_UPPER_IDS.has(ex.id) || VEST_LOWER_IDS.has(ex.id);
+      }
+      if (inferredEq === "bm1000" || inferredEq === "bm2000") {
+        return isFingerHangExercise(ex.id) || req.includes("bm1000") || req.includes("bm2000");
+      }
+      if (inferredEq && !req.includes(inferredEq)) return false;
+      return true;
+    };
+
     let chosen = safeArgs.exerciseId ? getExerciseById(safeArgs.exerciseId) : null;
-    if (chosen && tendonBlocked && isFingerHangExercise(chosen.id)) chosen = null;
+    if (chosen && !isSafeAndMatch(chosen)) {
+      if (safeArgs.exerciseId && !safeArgs.query) {
+        return { ok: false, error: `${chosen.name} is not compatible with your active equipment or safety constraints.` };
+      }
+      chosen = null;
+    }
 
     if (!chosen) {
       const catalog = getExerciseCatalog();
       const PREFERRED_BY_EQ = {
+        bm1000: ["bm-max-hang", "board-hang", "bm-density-hang", "bm-sloper-hang"],
+        bm2000: ["bm-max-hang", "board-hang", "bm-density-hang", "bm-sloper-hang"],
         bar: ["strict-pull-up", "scapular-pull-up", "lock-off-pull-up", "chin-up", "hanging-knee-to-bar", "bar-dip"],
         pinch: ["pinch-lift", "pinch-hold", "plate-pinch"],
+        bench: ["bench-dip", "bench-hip-thrust", "bench-reverse-crunch", "bench-dragon-flag", "decline-bench-crunch"],
+        box: ["box-squat", "box-step-up", "box-dip", "box-jump", "box-incline-push-up", "box-lateral-step-over"],
+        plates: ["plate-goblet-squat", "plate-sit-up", "plate-halo"],
+        pulley: ["pulley-lat-pulldown", "pulley-cable-row"],
+        vest: ["push-up", "bulgarian-split-squat", "split-squat", "reverse-lunge", "bodyweight-squat", "tempo-push-up"],
       };
 
-      const isSafeAndMatch = (ex) => {
-        if (!ex) return false;
-        if (tendonBlocked && isFingerHangExercise(ex.id)) return false;
-        const prof = EXERCISE_PROFILES[ex.id];
-        if (prof?.stressZones?.some((z) => soreZones.has(z))) return false;
-        if (inferredEq && !inferRequiredEquip(ex).includes(inferredEq)) return false;
-        return true;
+      const STOP_WORDS = new Set([
+        "add", "append", "include", "to", "this", "the", "a", "an", "my", "for",
+        "with", "into", "on", "in", "of", "at", "by", "or", "is", "it", "please",
+        "can", "you", "exercise", "exercises", "drill", "drills", "movement",
+        "movements", "session", "workout", "today", "some", "another", "new", "one",
+      ]);
+      const EQ_PHRASE_BY_ID = {
+        box: [/\b40\s*[x×]\s*50\s*[x×]\s*60(?:\s*cm)?\b/g, /\b(?:40|50|60)\s*cm\b/g, /\bplyo\s*box(?:es)?\b/g, /\bbox(?:es)?\b/g],
+        bar: [/\bpull-?up\s*bar\b/g, /\bbar\b/g],
+        pinch: [/\bpinch\s*block\b/g],
+        kettlebells: [/\b(?:kettlebells?|kb)\b/g],
+        dumbbells: [/\b(?:dumbbells?|db)\b/g],
+        band: [/\b(?:resistance\s*)?band\b/g],
+        plates: [/\b(?:weight\s*)?plates?\b/g],
+        bench: [/\b(?:training\s*)?bench\b/g],
+        vest: [/\b(?:weighted\s*)?vest\b/g],
+        pulley: [/\bpulley\b/g],
+        bm1000: [/\b(?:bm\s*1000|beastmaker\s*1000)\b/g],
+        bm2000: [/\b(?:bm\s*2000|beastmaker\s*2000)\b/g],
       };
 
-      if (inferredEq && PREFERRED_BY_EQ[inferredEq]) {
-        for (const prefId of PREFERRED_BY_EQ[inferredEq]) {
+      let cleanedQuery = positiveQuery;
+      if (inferredEq && EQ_PHRASE_BY_ID[inferredEq]) {
+        for (const re of EQ_PHRASE_BY_ID[inferredEq]) {
+          cleanedQuery = cleanedQuery.replace(re, " ");
+        }
+      }
+      const specificTokens = cleanedQuery
+        .replace(/[^a-z0-9\s-]/g, " ")
+        .split(/[\s-]+/)
+        .map((t) => t.trim())
+        .filter((t) => t.length >= 2 && !STOP_WORDS.has(t));
+
+      const preferredOrder = inferredEq && PREFERRED_BY_EQ[inferredEq] ? PREFERRED_BY_EQ[inferredEq] : [];
+
+      const scoreExercise = (ex) => {
+        if (!specificTokens.length) return 0;
+        const idWords = ex.id.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+        const nameWords = ex.name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+        const targetWords = new Set([...idWords, ...nameWords]);
+        const targetText = `${ex.id} ${ex.name}`.toLowerCase();
+        let nameHits = 0;
+        for (const tk of specificTokens) {
+          const singular = tk.length > 3 && tk.endsWith("s") ? tk.slice(0, -1) : tk;
+          if (
+            targetWords.has(tk) ||
+            targetWords.has(singular) ||
+            (tk.length >= 4 && (targetText.includes(tk) || targetText.includes(singular)))
+          ) {
+            nameHits += 1;
+          }
+        }
+        if (nameHits > 0) {
+          const coverage = nameHits / Math.max(1, idWords.length);
+          const prefIdx = preferredOrder.indexOf(ex.id);
+          const prefBonus = prefIdx >= 0 ? (preferredOrder.length - prefIdx) * 0.01 : 0;
+          return nameHits * 100 + coverage * 10 + prefBonus;
+        }
+        const secondary = `${ex.cue || ""} ${EXERCISE_PROFILES[ex.id]?.pattern || ""}`.toLowerCase();
+        let secHits = 0;
+        for (const tk of specificTokens) {
+          const singular = tk.length > 3 && tk.endsWith("s") ? tk.slice(0, -1) : tk;
+          if (tk.length >= 3 && (secondary.includes(tk) || secondary.includes(singular))) secHits += 1;
+        }
+        return secHits;
+      };
+
+      if (specificTokens.length > 0) {
+        let best = null;
+        let bestScore = 0;
+        for (const ex of catalog) {
+          if (existingIds.has(ex.id) || !isSafeAndMatch(ex)) continue;
+          const sc = scoreExercise(ex);
+          if (sc > bestScore) {
+            bestScore = sc;
+            best = ex;
+          }
+        }
+        if (best && (bestScore >= 100 || (!inferredEq && bestScore > 0))) {
+          chosen = best;
+        } else {
+          let bestAny = null;
+          let bestAnyScore = 0;
+          for (const ex of catalog) {
+            if (!isSafeAndMatch(ex)) continue;
+            const sc = scoreExercise(ex);
+            if (sc > bestAnyScore) {
+              bestAnyScore = sc;
+              bestAny = ex;
+            }
+          }
+          if (bestAny && bestAnyScore >= 100) {
+            chosen = bestAny;
+          }
+        }
+      }
+
+      if (!chosen && preferredOrder.length > 0) {
+        for (const prefId of preferredOrder) {
           const item = getExerciseById(prefId);
           if (item && !existingIds.has(item.id) && isSafeAndMatch(item)) {
             chosen = item;
@@ -588,18 +1029,8 @@ export function executeCoachTool(name, args = {}, ctx) {
         }
       }
 
-      if (!chosen) {
-        const tokens = rawQuery
-          .replace(/[^a-z0-9\s-]/g, " ")
-          .split(/\s+/)
-          .filter((t) => t.length >= 3 && !["add", "include", "exercise", "exercises", "session", "workout", "bar"].includes(t));
+      if (!chosen && (inferredEq || specificTokens.length === 0)) {
         chosen =
-          catalog.find((ex) => {
-            if (existingIds.has(ex.id) || !isSafeAndMatch(ex)) return false;
-            if (!tokens.length) return true;
-            const hay = `${ex.id} ${ex.name} ${ex.cue || ""} ${EXERCISE_PROFILES[ex.id]?.pattern || ""}`.toLowerCase();
-            return tokens.some((tk) => hay.includes(tk));
-          }) ||
           catalog.find((ex) => !existingIds.has(ex.id) && isSafeAndMatch(ex)) ||
           catalog.find((ex) => isSafeAndMatch(ex));
       }
@@ -609,22 +1040,67 @@ export function executeCoachTool(name, args = {}, ctx) {
       return { ok: false, error: "Could not find a safe matching exercise to add." };
     }
 
-    const preferredBoardId = ctx.equipmentIds.find((id) => id === "bm1000" || id === "bm2000");
+    const preferredBoardId =
+      inferredEq === "bm1000" || inferredEq === "bm2000"
+        ? inferredEq
+        : ctx.equipmentIds.find((id) => (id === "bm1000" || id === "bm2000") && !excludedEqSet.has(id));
     const boardName = preferredBoardId === "bm2000" ? "Beastmaker 2000" : "Beastmaker 1000";
+    const slotSeconds = blockIdx === 1 ? 240 : 120;
     const rx = getExercisePrescription(
       chosen.id,
-      180,
+      slotSeconds,
       boardName,
       ctx.sessionConfig.climbingGrade || ctx.state.profile.climbingGrade || "7a",
       ctx.state.profile.benchmarks?.bodyweightKg || 70,
     );
-    const newExercise = {
+    let rawExercise = {
       ...chosen,
       ...(rx || {}),
       id: chosen.id,
-      seconds: 180,
+      ...(isFingerHangExercise(chosen.id) && preferredBoardId ? { gear: boardName } : {}),
+      seconds: slotSeconds,
       restSec: rx?.intervals?.setRestSec ?? rx?.intervals?.restSec ?? 60,
       rationale: safeArgs.reason || "Added by AI Coach",
+    };
+    const effortId = ctx.sessionConfig.effortId || "standard";
+    const inv = ctx.state.profile?.inventory;
+    if (
+      isFingerHangExercise(chosen.id) &&
+      rawExercise.recommendedLoadKg > 0 &&
+      (activeGearSet.has("vest") || activeGearSet.has("plates"))
+    ) {
+      const loadRecipe = formatPlateRecipe(rawExercise.recommendedLoadKg, inv, activeGearSet);
+      if (loadRecipe) rawExercise.loadRecipe = loadRecipe;
+    }
+    const weightedSpec = WEIGHTED_EXERCISE_SPECS[chosen.id];
+    if (weightedSpec) {
+      const opts = { singlePlate: Boolean(weightedSpec.singlePlate), pair: Boolean(weightedSpec.pair) };
+      const desired = weightedSpec.effortKg[effortId] ?? weightedSpec.effortKg.standard;
+      const availableLoadsKg = getAvailableLoads(weightedSpec.loadEquipment, inv, opts);
+      const loadKg = snapLoadToInventory(desired, weightedSpec.loadEquipment, inv, opts);
+      rawExercise = decorateExerciseWithLoad(rawExercise, weightedSpec.loadEquipment, loadKg, availableLoadsKg, opts, false);
+    } else if (inferredEq === "vest" && (VEST_UPPER_IDS.has(chosen.id) || VEST_LOWER_IDS.has(chosen.id))) {
+      const desired = VEST_LOWER_IDS.has(chosen.id)
+        ? (VEST_EFFORT_LOWER[effortId] ?? 8)
+        : (VEST_EFFORT_UPPER[effortId] ?? 7);
+      const availableLoadsKg = getAvailableLoads("vest", inv);
+      const loadKg = snapLoadToInventory(desired, "vest", inv);
+      rawExercise = decorateExerciseWithLoad(rawExercise, "vest", loadKg, availableLoadsKg, {}, true);
+      if (rawExercise.gear && !String(rawExercise.gear).toLowerCase().includes("weighted vest")) {
+        rawExercise.gear = `${rawExercise.gear} + Weighted vest`;
+      }
+    }
+    const parsedTargets = parseSetsAndTargetsFromDose(rawExercise);
+    const baseRir = Math.max(1, Math.min(5, 3 + (readiness?.modifiers?.rirOffset || 0)));
+    const targetRpe = blockIdx === 1 ? Math.max(5, Math.min(9.5, 10 - baseRir)) : 6;
+    const newExercise = {
+      ...rawExercise,
+      targetSets: parsedTargets.targetSets,
+      targetReps: parsedTargets.targetReps,
+      targetHoldSec: parsedTargets.targetHoldSec,
+      targetRpe,
+      pattern: parsedTargets.profile?.pattern || EXERCISE_PROFILES[chosen.id]?.pattern || "mobility",
+      restSec: parsedTargets.restSec || rawExercise.restSec,
     };
 
     const nextBlocks = session.blocks.map((b, idx) =>
@@ -633,6 +1109,9 @@ export function executeCoachTool(name, args = {}, ctx) {
     ctx.session = { ...session, blocks: nextBlocks };
     if (!Array.isArray(ctx.addedExercises)) ctx.addedExercises = [];
     ctx.addedExercises.push({ blockIdx, exercise: newExercise });
+    if (!Array.isArray(ctx.newlyAddedExercises)) ctx.newlyAddedExercises = [];
+    ctx.newlyAddedExercises.push({ blockIdx, exercise: newExercise });
+    if (!Array.isArray(ctx.changes)) ctx.changes = [];
     ctx.changes.push({
       kind: "session",
       title: `Added ${newExercise.name}`,

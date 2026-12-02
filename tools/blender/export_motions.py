@@ -188,7 +188,7 @@ def sample_track(arm_obj, pinch_obj, recipe, specs, is_fingers=False):
     exported_frames = []
     for t in sample_times:
         f_float = 1.0 + t * (frames_total - 1.0)
-        f_int = int(round(f_float))
+        f_int = int(math.floor(f_float))
         f_sub = f_float - f_int
         scene.frame_set(f_int, subframe=f_sub)
         dg = bpy.context.evaluated_depsgraph_get()
@@ -398,7 +398,8 @@ def verify_exported_data(motion_ids, motions_out):
                     assert f['cf'][2] < -0.5, f'{ex_id} frame {fi} cf[2]={f["cf"][2]} >= -0.5'
         if ex_id == 'bar-dip':
             for fi, f in enumerate(m['frames']):
-                assert f['j'][14][2] <= -4.0 and f['j'][15][2] <= -4.0, f'bar-dip frame {fi} pelvis/chest Z > -4'
+                assert abs(f['j'][14][0]) <= 6.0 and abs(f['j'][15][0]) <= 6.0, f'bar-dip frame {fi} pelvis/chest X off-center'
+                assert math.dist(f['j'][2], (-22, 100, 0)) <= 1.5 and math.dist(f['j'][5], (22, 100, 0)) <= 1.5, f'bar-dip frame {fi} wrists off parallel bars'
             dip_bot = m['frames'][m['still']]['j']
             assert dip_bot[0][1] < dip_bot[1][1] and dip_bot[3][1] < dip_bot[4][1], 'bar-dip bottom shoulders not below elbows'
         if ex_id == 'hanging-knee-to-bar':

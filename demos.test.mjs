@@ -181,7 +181,9 @@ test('all Beastmaker and board-hang exercise IDs resolve in getBoardHoldSpec and
   }
 });
 
-test('all 114 2D demos match 3D alternate parity (incl. lateral-lunge) and maintain proportional segment lengths <= 1.65x within viewBox', () => {
+test('all 149 2D demos match 3D alternate parity (incl. lateral-lunge) and maintain proportional segment lengths <= 1.65x within viewBox', () => {
+  assert.equal(ids.length, 149);
+  assert.ok(!ids.includes('dragon-flag-tuck'));
   for (const id of ids) {
     const m2 = getDemoMotion(id);
     assert.ok(m2, `getDemoMotion missing ${id}`);
@@ -208,5 +210,84 @@ test('all 114 2D demos match 3D alternate parity (incl. lateral-lunge) and maint
       assert.ok(minL > 2, `${id} ${segName} collapsed to ${minL.toFixed(2)}px`);
       assert.ok(maxL / minL <= 1.65, `${id} ${segName} stretch ${(maxL / minL).toFixed(2)}x (${minL.toFixed(1)}..${maxL.toFixed(1)}) > 1.65x`);
     }
+  }
+});
+
+test('M5a 2D SVG visual-review regressions: bar-dip, assisted-stand-up, planks, inchworm, push-ups, squats, 90-to-90, plate-halo', () => {
+  const angleDeg = (a, b, c) => {
+    const ux = a[0] - b[0], uy = a[1] - b[1];
+    const vx = c[0] - b[0], vy = c[1] - b[1];
+    const dot = ux * vx + uy * vy;
+    const den = Math.hypot(ux, uy) * Math.hypot(vx, vy);
+    return den < 1e-6 ? 180 : Math.acos(Math.max(-1, Math.min(1, dot / den))) * 180 / Math.PI;
+  };
+  const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+
+  // bar-dip uses front view with two parallel bar uprights
+  const barDip = getDemoMotion('bar-dip');
+  assert.equal(barDip.view, 'front');
+  const barDipSvg = demoSVG('bar-dip');
+  assert.match(barDipSvg, /M122 174/);
+  assert.match(barDipSvg, /M198 174/);
+
+  // assisted-stand-up starts supine with hands overhead
+  const asu = getDemoMotion('assisted-stand-up');
+  const asu0 = asu.frames[0];
+  const asuS = mid(asu0[0][0], asu0[2][0]);
+  const asuH = mid(asu0[1][0], asu0[3][0]);
+  assert.ok(Math.abs(asuS[1] - asuH[1]) <= 10, `assisted-stand-up frame 0 not supine: sy=${asuS[1]}, hy=${asuH[1]}`);
+  assert.ok(asu0[0][2][0] < asuS[0] - 30, `assisted-stand-up hands not overhead: hx=${asu0[0][2][0]}, sx=${asuS[0]}`);
+
+  // forearm-plank & hardstyle-plank rest elbows cleanly on mat (y === 169)
+  for (const id of ['forearm-plank', 'hardstyle-plank']) {
+    for (const p of getDemoMotion(id).frames) {
+      assert.equal(p[0][1][1], 169, `${id} elbow not on mat: y=${p[0][1][1]}`);
+    }
+  }
+
+  // inchworm-push-up keeps near toe planted at [105, 170]
+  for (const p of getDemoMotion('inchworm-push-up').frames) {
+    assert.deepEqual(p[1][3], [105, 170]);
+  }
+
+  // diving-push-up keeps knees off the floor (y <= 156)
+  for (const p of getDemoMotion('diving-push-up').frames) {
+    assert.ok(p[1][1][1] <= 156, `diving-push-up knee too low: y=${p[1][1][1]}`);
+  }
+
+  // Push-ups & pike-push-up keep straight knees (>= 174 deg)
+  for (const id of [
+    'pike-push-up',
+    'tempo-push-up',
+    'push-up',
+    'scapular-push-up',
+    'archer-push-up',
+    'pseudo-planche-push-up',
+    'box-incline-push-up',
+    'box-decline-push-up',
+  ]) {
+    const mot = getDemoMotion(id);
+    for (const p of [...mot.frames, ...(mot.alternate || [])]) {
+      for (const li of [1, 3]) {
+        const deg = angleDeg(p[li][0], p[li][1], p[li][2]);
+        assert.ok(deg >= 174, `${id} leg ${li} knee bent to ${deg.toFixed(1)} deg (< 174)`);
+      }
+    }
+  }
+
+  // 90-to-90 drops both knees to floor level (y === 169) at end positions (frames 0 & 2)
+  const n90 = getDemoMotion('90-to-90');
+  for (const fi of [0, 2]) {
+    assert.equal(n90.frames[fi][1][1][1], 169);
+    assert.equal(n90.frames[fi][3][1][1], 169);
+  }
+
+  // plate-halo orbits plate outside head bounding box (distance from head center >= 18px)
+  const ph = getDemoMotion('plate-halo');
+  for (const p of ph.frames) {
+    const plate = mid(p[0][2], p[2][2]);
+    const headCenter = [160, 50];
+    const dist = Math.hypot(plate[0] - headCenter[0], plate[1] - headCenter[1]);
+    assert.ok(dist >= 18, `plate-halo plate too close to head center: dist=${dist.toFixed(1)}px`);
   }
 });

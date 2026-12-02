@@ -796,6 +796,20 @@ dialog h1 {
   gap: 6px;
 }
 
+.block-toggle-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.block-toggle-strip.compact {
+  margin-bottom: 0;
+}
+.block-toggle-strip .micro {
+  margin-right: 4px;
+}
+
 .hw-pill {
   display: inline-flex;
   align-items: center;
@@ -1367,6 +1381,7 @@ dialog h1 {
 
 .scale-pills {
   display: inline-flex;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 3px;
   border-radius: 9px;
@@ -1388,6 +1403,10 @@ dialog h1 {
   background: var(--mint);
   color: #041b11;
 }
+.scale-pill[data-rpe-zone="easy"].on { background: var(--mint); color: #041b11; }
+.scale-pill[data-rpe-zone="mod"].on { background: var(--cyan); color: #041b11; }
+.scale-pill[data-rpe-zone="hard"].on { background: var(--accent); color: #fff; }
+.scale-pill[data-rpe-zone="max"].on { background: var(--crimson); color: #fff; }
 
 .adaptation-banner {
   margin-top: 12px;
@@ -1812,11 +1831,38 @@ dialog[open]::backdrop {
   color: var(--mint-ink);
   margin-bottom: 4px;
 }
+.player-dialog[data-phase="prep"] .timer-phase { color: var(--amber-ink); }
+.player-dialog[data-phase="rest"] .timer-phase { color: var(--cyan-ink); }
+.player-dialog[data-phase="done"] .timer-phase { color: var(--accent-ink); }
 .timer-digits,
 .timer {
   font: 780 36px/1 var(--mono);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.04em;
+}
+.rep-target-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 18px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border: 1px solid var(--line);
+  text-align: center;
+  min-width: 170px;
+}
+.rep-target-value {
+  font: 750 30px/1.05 var(--mono);
+  letter-spacing: -0.03em;
+  color: var(--ink);
+  margin: 4px 0 2px;
+}
+.rep-target-value small {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--accent-ink);
+  letter-spacing: 0.04em;
 }
 .timer-controls {
   display: flex;
@@ -1838,6 +1884,13 @@ dialog[open]::backdrop {
   font: 680 11.5px/1.2 var(--mono);
   letter-spacing: 0.04em;
   text-transform: uppercase;
+}
+.interval-hud[hidden] { display: none; }
+.interval-hud[data-subphase="prep"],
+.interval-hud[data-subphase="ready"] {
+  border-color: color-mix(in srgb, var(--amber) 42%, var(--line));
+  background: var(--amber-soft);
+  color: var(--amber-ink);
 }
 .interval-hud[data-subphase="rest"],
 .interval-hud[data-subphase="switch"] {
@@ -1997,6 +2050,7 @@ dialog[open]::backdrop {
 }
 .rpe-pills {
   display: inline-flex;
+  flex-wrap: wrap;
   gap: 3px;
 }
 .rpe-pill {
@@ -2014,6 +2068,10 @@ dialog[open]::backdrop {
   border-color: var(--accent);
   color: #fff;
 }
+.rpe-pill[data-rpe-zone="easy"].on { background: var(--mint); border-color: var(--mint); color: #041b11; }
+.rpe-pill[data-rpe-zone="mod"].on { background: var(--cyan); border-color: var(--cyan); color: #041b11; }
+.rpe-pill[data-rpe-zone="hard"].on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.rpe-pill[data-rpe-zone="max"].on { background: var(--crimson); border-color: var(--crimson); color: #fff; }
 .set-check {
   width: 36px;
   height: 36px;

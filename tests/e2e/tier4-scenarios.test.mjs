@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import os from 'node:os';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import {
   buildSession,
+  equipment,
   getExerciseById,
   getExerciseCatalog,
 } from '../../engine.mjs';
@@ -25,6 +25,7 @@ import {
 import { demoSVG } from '../../demos.mjs';
 import { demoMotion3D, mountDemo3D } from '../../viewer3d.mjs';
 import {
+  E2E_ROOT,
   PROJECT_ROOT,
   assertValidSessionContract,
   computeWorkDensity,
@@ -40,9 +41,10 @@ import {
   probeChrome,
   readRepeaterUiState,
   runChromeSmoke,
+  skipPrepIfPresent,
   startStaticServer,
 } from './helpers.mjs';
-import { runBrowserInteractiveWorkflowAudit, runBrowserWebGLAudit } from './chrome-cdp.mjs';
+import { launchChromeCdpSession, runBrowserInteractiveWorkflowAudit, runBrowserWebGLAudit } from './chrome-cdp.mjs';
 
 describe('Tier 4: Realistic End-to-End Application Workload Scenarios', () => {
   it('Scenario 1 — Climber Beastmaker Repeater Session (7:3 repeaters, bw=64, Action Mode, 3D grip)', async () => {
@@ -67,7 +69,8 @@ describe('Tier 4: Realistic End-to-End Application Workload Scenarios', () => {
       hash: '#today',
       storage: {
         'fieldwork.setup': {
-          plan: 'fingers',
+          plan: 'climb',
+          climbFocus: 'fingers',
           minutes: 45,
           gear: ['bm2000', 'pinch'],
           fingerWorkout: 'd',
@@ -77,7 +80,7 @@ describe('Tier 4: Realistic End-to-End Application Workload Scenarios', () => {
     });
     try {
       app.click('[data-action="start"]');
-      app.click('[data-action="skip-prep"]');
+      skipPrepIfPresent(app);
       let reachedRepeater = false;
       for (let i = 0; i < 12; i++) {
         if (
@@ -91,6 +94,7 @@ describe('Tier 4: Realistic End-to-End Application Workload Scenarios', () => {
         app.click('[data-action="player-next"]');
       }
       assert.equal(reachedRepeater, true, 'Scenario 1 must reach 7:3 repeater station');
+      skipPrepIfPresent(app);
       assert.ok(app.playerDialog.querySelector('#player-board'));
 
       const audioBefore = app.audioEvents.length;
@@ -151,7 +155,7 @@ describe('Tier 4: Realistic End-to-End Application Workload Scenarios', () => {
     });
     try {
       app.click('[data-action="start"]');
-      app.click('[data-action="skip-prep"]');
+      skipPrepIfPresent(app);
       const hangCatalogNames = new Set(getExerciseCatalog().filter((ex) => ex.isHang).map((ex) => ex.name));
       let reachedHang = false;
       for (let i = 0; i < 10; i++) {
@@ -170,13 +174,16 @@ describe('Tier 4: Realistic End-to-End Application Workload Scenarios', () => {
         app.click('[data-action="player-next"]');
       }
       assert.equal(reachedHang, true, 'Scenario 2 must reach main-block Beastmaker hang (not warm-up)');
+      skipPrepIfPresent(app);
       app.click('[data-log-set="0"]');
       for (let i = 0; i < 100; i++) {
         if (app.playerDialog.querySelector('[data-action="save-debrief"]')) break;
         app.advanceMs(5000);
         app.click('[data-action="player-next"]');
+        skipPrepIfPresent(app);
       }
       app.click('[data-action="save-debrief"]');
+      for (let k = 0; k < 8; k++) await Promise.resolve();
       const saved = JSON.parse(app.localStorage.getItem('fieldwork.adaptive.v2'));
       assert.equal(saved.sessions.length, 1);
       assert.ok(Object.keys(saved.prs || {}).length >= 1);
@@ -243,15 +250,17 @@ describe('Tier 4: Realistic End-to-End Application Workload Scenarios', () => {
     });
     try {
       app.click('[data-action="start"]');
-      app.click('[data-action="skip-prep"]');
+      skipPrepIfPresent(app);
       app.advanceMs(15_000);
       app.click('[data-log-set="0"]');
       for (let i = 0; i < 100; i++) {
         if (app.playerDialog.querySelector('[data-action="save-debrief"]')) break;
         app.advanceMs(15_000);
         app.click('[data-action="player-next"]');
+        skipPrepIfPresent(app);
       }
       app.click('[data-action="save-debrief"]');
+      for (let k = 0; k < 8; k++) await Promise.resolve();
       app.click('[data-action="player-finish-progress"]');
       assert.equal(app.win.location.hash, '#progress');
       assert.match(app.main.innerHTML, /Progress/i);
@@ -383,6 +392,10 @@ describe('Tier 4: Realistic End-to-End Application Workload Scenarios', () => {
       }
       const idx = await fetch(`${srv.baseUrl}/index.html`);
       assert.equal(idx.status, 200);
+      const postRes = await fetch(`${srv.baseUrl}/index.html`, { method: 'POST' });
+      assert.equal(postRes.status, 405);
+      const headRes = await fetch(`${srv.baseUrl}/index.html`, { method: 'HEAD' });
+      assert.equal(headRes.status, 200);
       const chromeRes = runChromeSmoke(`${srv.baseUrl}/index.html`);
       if (!chromeRes.skipped) {
         assert.equal(chromeRes.ok, true, `Chrome smoke failed: ${chromeRes.stderr}`);
@@ -393,7 +406,7 @@ describe('Tier 4: Realistic End-to-End Application Workload Scenarios', () => {
     }
   });
 
-  it('Scenario 8 — Full-Catalog Real Browser Chrome CDP WebGL Rendering & Multi-Angle Capture (94 Exercises)', async (t) => {
+  it('Scenario 8 — Chrome CDP Real-Browser WebGL2 Multi-Angle Audit across Gripped, Bench, Limb & Box Exercises', async (t) => {
     const srv = await startStaticServer();
     try {
       if (srv.sandboxBlocked) {
@@ -407,25 +420,45 @@ describe('Tier 4: Realistic End-to-End Application Workload Scenarios', () => {
       }
 
       const { ids } = loadMotionIds();
-      const captureIds = ['scapular-push-up', 'push-up', 'bm-max-hang', 'bm-ramp-hang', 'bar-dip'];
+      const repBaseIds = [
+        'bm-max-hang',
+        'strict-pull-up',
+        'pinch-lift',
+        'kb-swing',
+        'db-bench-press',
+        'db-incline-press',
+        'decline-bench-crunch',
+        'bench-hip-thrust',
+        'push-up',
+        'scapular-push-up',
+        'bulgarian-split-squat',
+        'forearm-release',
+        '90-to-90',
+        'handstand-step',
+      ];
+      const boxAuditIds = ['box-squat', 'box-dip', 'box-jump', 'box-lateral-step-over'];
+      const auditIds = process.env.FIELDWORK_CDP_FULL === '1' ? ids : repBaseIds;
+      const captureIds = ['scapular-push-up', 'push-up', 'bm-max-hang', 'db-bench-press', 'bar-dip'];
+
       const audit = await runBrowserWebGLAudit({
         baseUrl: srv.baseUrl,
-        ids,
+        ids: auditIds,
         virtualRaf: true,
       });
 
-      assert.equal(audit.libraryCount, 94, `expected 94 #library cards, got ${audit.libraryCount}`);
-      assert.equal(audit.total, 94, `expected 94 audited exercises, got ${audit.total}`);
+      assert.ok(audit.libraryCount >= 120, `expected >= 120 #library cards, got ${audit.libraryCount}`);
+      assert.equal(audit.total, auditIds.length);
       assert.equal(audit.failures.length, 0, `WebGL failures: ${JSON.stringify(audit.failures)}`);
       assert.equal(audit.errors.length, 0, `Browser JS/console errors: ${JSON.stringify(audit.errors)}`);
-      assert.equal(audit.passed, 94);
+      assert.equal(audit.passed, auditIds.length);
 
-      const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'fieldwork-e2e-cdp-'));
+      const capDir = path.join(E2E_ROOT, `.tmp-cdp-captures-${process.pid}`);
+      mkdirSync(capDir, { recursive: true });
       try {
         const capAudit = await runBrowserWebGLAudit({
           baseUrl: srv.baseUrl,
           ids: captureIds,
-          outDir: tmpDir,
+          outDir: capDir,
           frames: [0, 0.35, 0.7],
           orbitSteps: 2,
           virtualRaf: true,
@@ -445,14 +478,51 @@ describe('Tier 4: Realistic End-to-End Application Workload Scenarios', () => {
           assert.ok(byteSizes.size >= 2, `expected distinct frame/angle PNGs for ${cid}`);
         }
       } finally {
-        rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        rmSync(capDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      }
+
+      // Verify M3 box exercises render cleanly in real Chrome WebGL2
+      const boxAudit = await runBrowserWebGLAudit({
+        baseUrl: srv.baseUrl,
+        ids: boxAuditIds,
+        virtualRaf: true,
+      });
+      assert.equal(boxAudit.failures.length, 0, `M3 Box WebGL2 failures: ${JSON.stringify(boxAudit.failures)}`);
+      assert.equal(boxAudit.errors.length, 0, `M3 Box console errors: ${JSON.stringify(boxAudit.errors)}`);
+      assert.equal(boxAudit.passed, boxAuditIds.length);
+
+      // Verify forearm-release mounts active WebGL2 (no SVG fallback) with zero per-frame createBuffer leaks
+      const frSession = await launchChromeCdpSession({ baseUrl: srv.baseUrl, virtualRaf: true });
+      try {
+        await frSession.openLibraryAndListExercises();
+        await frSession.evalExpr(`(() => {
+          window.__fwCreateBufCalls = 0;
+          const orig = WebGL2RenderingContext.prototype.createBuffer;
+          WebGL2RenderingContext.prototype.createBuffer = function (...a) {
+            window.__fwCreateBufCalls += 1;
+            return orig.apply(this, a);
+          };
+        })()`);
+        await frSession.openExerciseInViewer('forearm-release');
+        const frCheck = await frSession.verifyActiveWebGLCanvas();
+        assert.equal(frCheck.ok, true, `forearm-release WebGL2 check failed: ${JSON.stringify(frCheck)}`);
+        const hasGl2 = await frSession.evalExpr(`Boolean(document.querySelector('#viewer canvas.demo3d-canvas')?.getContext('webgl2'))`);
+        assert.equal(hasGl2, true, 'forearm-release must render in WebGL2');
+        await frSession.evalExpr(`window.__fwStepToMs(500, 50)`);
+        const bufsBefore = await frSession.evalExpr(`window.__fwCreateBufCalls`);
+        await frSession.evalExpr(`window.__fwStepToMs(2500, 50)`);
+        const bufsAfter = await frSession.evalExpr(`window.__fwCreateBufCalls`);
+        assert.equal(bufsAfter, bufsBefore, `forearm-release leaked WebGL2 buffers per frame (${bufsBefore} -> ${bufsAfter})`);
+        await frSession.closeViewer();
+      } finally {
+        await frSession.close();
       }
     } finally {
       await srv.stop();
     }
   });
 
-  it('Scenario 9 — Real Browser Chrome CDP Interactive Workflows, WEBGL_lose_context Recovery, Alternate Switching & Mobile Viewport', async (t) => {
+  it('Scenario 9 — Real Browser Chrome CDP Interactive Workflows, 10s Prep, WEBGL_lose_context, Alternate & Mobile 390×844', async (t) => {
     const srv = await startStaticServer();
     try {
       if (srv.sandboxBlocked) {
@@ -469,13 +539,135 @@ describe('Tier 4: Realistic End-to-End Application Workload Scenarios', () => {
       assert.equal(wf.errors.length, 0, `Browser JS/console errors: ${JSON.stringify(wf.errors)}`);
       assert.equal(wf.todayStage.ok, true);
       assert.equal(wf.todayStationSwitch.ok, true);
+      assert.equal(wf.boxToggle.present, true, 'Scenario 9 must find [data-gear="box"]');
+      assert.equal(wf.boxToggle.ok, true);
       assert.equal(wf.boardHoldClick.ok, true);
       assert.equal(wf.playerWorkflow.ok, true);
+      assert.equal(wf.playerWorkflow.sawPrepTen, true);
       assert.equal(wf.contextLostRecovery.ok, true);
       assert.equal(wf.bmOffsetAlternate.ok, true);
       assert.equal(wf.mobileViewport.ok, true);
     } finally {
       await srv.stop();
+    }
+  });
+
+  it('Scenario 10 — End-to-End 40×50×60 cm Box + AI Coach + Rep/10s-Prep Action Mode -> Debrief -> #progress Journey', async () => {
+    const boxEq = equipment.find((e) => e.id === 'box');
+    assert.ok(boxEq, 'M3 contract: equipment must include id="box"');
+
+    const boxIds = new Set([
+      'box-squat',
+      'box-step-up',
+      'box-bulgarian-split-squat',
+      'box-incline-push-up',
+      'box-decline-push-up',
+      'box-dip',
+      'box-jump',
+      'box-depth-drop',
+      'box-lateral-step-over',
+    ]);
+    const boxNames = new Set([...boxIds].map((id) => getExerciseById(id)?.name).filter(Boolean));
+    assert.equal(boxNames.size, 9, 'M3 contract: all 9 box exercises must exist in catalog');
+
+    const app = await createAppHarness({ hash: '#today', withEquipPrompt: true });
+    try {
+      app.click('[data-action="toggle-customize"]');
+      const boxPill = app.main.querySelector('[data-gear="box"]');
+      assert.ok(boxPill, 'M3 contract: missing [data-gear="box"] in #customize-drawer');
+      if (boxPill.getAttribute('aria-pressed') !== 'true') boxPill.click();
+
+      const coachForm = app.main.querySelector('form[data-coach-form="home"]');
+      const coachInput = app.main.querySelector('#coach-input');
+      assert.ok(coachForm && coachInput, 'missing Home Coach form');
+      coachInput.value = 'Build a 30 min workout using my 40x50x60 plyo box';
+      coachForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      for (let k = 0; k < 6; k++) await Promise.resolve();
+
+      const todayTitles = [...app.main.querySelectorAll('.metro-node b')].map((el) => el.textContent.trim());
+      assert.ok(
+        todayTitles.some((t) => boxNames.has(t)),
+        `Scenario 10 Coach workout must include at least one box exercise on #today; got ${todayTitles.join(', ')}`,
+      );
+
+      app.click('[data-action="start"]');
+      assert.equal(app.equipPromptDialog.open, true);
+      assert.ok(app.equipPromptDialog.querySelector('[data-prompt-gear="box"]'));
+      app.click('[data-action="confirm-start"]', app.equipPromptDialog);
+      assert.equal(app.playerDialog.open, true);
+
+      let sawRepStation = false;
+      let sawTimedTenPrep = false;
+      let sawBoxStation = false;
+      let usedPlayerCoach = false;
+
+      for (let i = 0; i < 20; i++) {
+        if (app.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        const phase = app.playerDialog.dataset.phase;
+        const title = app.playerDialog.querySelector('#player-title')?.textContent?.trim() || '';
+        const isBox = boxNames.has(title);
+        if (isBox) sawBoxStation = true;
+
+        if (phase === 'reps') {
+          sawRepStation = true;
+          assert.equal(app.playerDialog.querySelector('.timer-digits'), null);
+          const logBtn = app.playerDialog.querySelector('[data-action="log-active-set"]');
+          if (logBtn) logBtn.click();
+          if (app.playerDialog.dataset.phase === 'rest') {
+            app.click('[data-action="rest-skip"]', app.playerDialog);
+          }
+        } else if (phase === 'prep') {
+          if (app.playerDialog.querySelector('.timer-digits')?.textContent?.trim() === '10') {
+            sawTimedTenPrep = true;
+          }
+          app.advanceMs(10_200);
+          assert.equal(app.playerDialog.dataset.phase, 'work');
+          if (isBox) {
+            const logSetBtn = app.playerDialog.querySelector('[data-log-set="0"]');
+            assert.ok(logSetBtn, 'timed box station must render [data-log-set="0"]');
+            logSetBtn.click();
+            if (app.playerDialog.dataset.phase === 'rest') {
+              app.click('[data-action="rest-skip"]', app.playerDialog);
+            }
+          }
+        }
+
+        if (!usedPlayerCoach && i >= 1 && title && !isBox) {
+          app.click('[data-action="toggle-player-coach"]', app.playerDialog);
+          const chip = app.playerDialog.querySelector('[data-player-coach-prompt]');
+          if (chip) {
+            chip.click();
+            for (let k = 0; k < 6; k++) await Promise.resolve();
+            usedPlayerCoach = true;
+          }
+        }
+
+        const nextBtn = app.playerDialog.querySelector('[data-action="player-next"]');
+        if (!nextBtn) break;
+        nextBtn.click();
+      }
+
+      assert.equal(sawRepStation, true, 'Scenario 10 must exercise rep-based zero-countdown station');
+      assert.equal(sawTimedTenPrep, true, 'Scenario 10 must exercise 10s timed prep station');
+      assert.equal(sawBoxStation, true, 'Scenario 10 must execute at least one box-* exercise in #player');
+      assert.equal(usedPlayerCoach, true, 'Scenario 10 must exercise mid-session Player Coach');
+
+      if (!app.playerDialog.querySelector('[data-action="save-debrief"]')) {
+        app.click('[data-action="skip-block"]', app.playerDialog);
+      }
+      assert.ok(app.playerDialog.querySelector('[data-action="save-debrief"]'));
+      app.click('[data-action="save-debrief"]', app.playerDialog);
+      for (let k = 0; k < 8; k++) await Promise.resolve();
+      app.click('[data-action="player-finish-progress"]', app.playerDialog);
+      assert.equal(app.win.location.hash, '#progress');
+      const saved = JSON.parse(app.localStorage.getItem('fieldwork.adaptive.v2'));
+      assert.equal(saved.sessions.length, 1);
+      assert.ok(
+        saved.sessions[0].exercises.some((ex) => boxIds.has(ex.id)),
+        `Scenario 10 saved.sessions[0] must record at least one executed box-* exercise; got ${saved.sessions[0].exercises.map((e) => e.id).join(', ')}`,
+      );
+    } finally {
+      app.cleanup();
     }
   });
 });

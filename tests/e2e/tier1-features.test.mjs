@@ -33,6 +33,7 @@ import { boardGuideSVG, demoSVG } from '../../demos.mjs';
 import { demoMotion3D, mountDemo3D } from '../../viewer3d.mjs';
 import {
   PROJECT_ROOT,
+  advanceToTimedStation,
   assertValidSessionContract,
   collectReachableSessionIds,
   computeWorkDensity,
@@ -41,17 +42,23 @@ import {
   createWebGLHarness,
   extractStaticImportGraph,
   extractTrackJoints,
+  inspectBoardProps,
+  inspectBoxProps,
   loadManifest,
   loadMotionIds,
   loadPackageJson,
-  inspectBoardProps,
   measure3DKinematics,
   measureAnatomicalRubric,
+  measureApparatusClearance,
   parseServeConfig,
   parseSwConfig,
+  probeChrome,
   readRepeaterUiState,
+  skipPrepIfPresent,
   startStaticServer,
+  verifyMixamoRigCatalog,
 } from './helpers.mjs';
+import { runBrowserWebGLAudit } from './chrome-cdp.mjs';
 
 describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
   // ==========================================================================
@@ -157,8 +164,12 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
     assert.deepEqual(unreachable, [], `orphaned/unreachable exercises: ${unreachable.join(', ')}`);
   });
 
-  it('F1.T1.5 — validates exported domain metadata tables (plans, grades, workouts, variants, efforts, phases)', () => {
-    assert.equal(plans.length, 5);
+  it('F1.T1.5 — validates exported domain metadata tables (plans, grades, workouts, variants, efforts, phases, box)', () => {
+    assert.equal(plans.length, 4);
+    assert.deepEqual(
+      plans.map((p) => p.id),
+      ['climb', 'run', 'cali', 'hands'],
+    );
     for (const p of plans) {
       assert.ok(p.id && p.name && p.category && p.description && p.focus && p.level);
     }
@@ -174,7 +185,9 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
     assert.ok(fingerWorkouts.length >= 5);
     assert.equal(sessionVariants.length, 3);
     assert.equal(effortLevels.length, 4);
-    assert.equal(equipment.length, 10);
+    const boxEq = equipment.find((e) => e.id === 'box');
+    assert.ok(boxEq, 'M3 contract: equipment must include id="box"');
+    assert.equal(equipment.length, 12);
     assert.ok(TRAINING_GOALS.length >= 3);
     assert.ok(EXPERIENCE_TIERS.length >= 3);
     assert.ok(BODY_ZONES.length >= 8);
@@ -187,7 +200,7 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
     for (const fw of fingerWorkouts) {
       for (const board of ['bm1000', 'bm2000']) {
         for (const grade of ['6a', '7b', '8c']) {
-          const blocks = buildSession('fingers', 45, [board, 'pinch'], 'floor', 'classic', 'standard', fw.id, grade);
+          const blocks = buildSession('climb', 45, [board, 'pinch'], 'floor', 'classic', 'standard', fw.id, grade, 70, undefined, 'fingers');
           for (const ex of blocks.flatMap((b) => b.exercises)) {
             if (ex.boardHoldKey) emittedKeys.add(ex.boardHoldKey);
           }
@@ -513,21 +526,109 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
     assert.ok(r2.state.exerciseState[sampleRepEx.id]);
   });
 
+  it('F3.T1.7 — exposes toggleable 40×50×60 cm box equipment across engine and UI drawers/forms/prompt', async () => {
+    const boxEq = equipment.find((e) => e.id === 'box');
+    assert.ok(boxEq, 'M3 contract: equipment must include id="box"');
+    assert.match(boxEq.name, /40.*50.*60\s*cm/i);
+
+    const app = await createAppHarness({ hash: '#today', withEquipPrompt: true });
+    try {
+      app.click('[data-action="toggle-customize"]');
+      const drawerBox = app.main.querySelector('[data-gear="box"]');
+      assert.ok(drawerBox, 'M3 contract: #customize-drawer must expose [data-gear="box"]');
+      const before = drawerBox.getAttribute('aria-pressed');
+      drawerBox.click();
+      const after = app.main.querySelector('[data-gear="box"]')?.getAttribute('aria-pressed');
+      assert.notEqual(after, before, '[data-gear="box"] must toggle aria-pressed');
+
+      app.click('[data-action="start"]');
+      assert.equal(app.equipPromptDialog.open, true);
+      const promptBox = app.equipPromptDialog.querySelector('[data-prompt-gear="box"]');
+      assert.ok(promptBox, 'M3 contract: #equip-prompt must expose [data-prompt-gear="box"]');
+      app.click('[data-action="close-equip-prompt"]', app.equipPromptDialog);
+
+      app.win.location.hash = '#program';
+      const progBox = app.main.querySelector('#program-profile-form input[name="equipment"][value="box"]');
+      assert.ok(progBox, 'M3 contract: #program-profile-form must include equipment checkbox value="box"');
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('F3.T1.8 — provides balanced 9-exercise 40×50×60 cm box set across catalog, profiles, 2D SVG, and 3D heights', () => {
+    const expectedBoxes = [
+      ['box-squat', 40],
+      ['box-step-up', 50],
+      ['box-bulgarian-split-squat', 40],
+      ['box-incline-push-up', 60],
+      ['box-decline-push-up', 40],
+      ['box-dip', 50],
+      ['box-jump', 60],
+      ['box-depth-drop', 50],
+      ['box-lateral-step-over', 40],
+    ];
+    for (const [id, heightCm] of expectedBoxes) {
+      const cat = getExerciseById(id);
+      assert.ok(cat, `M3 contract: catalog missing ${id}`);
+      assert.ok(EXERCISE_PROFILES[id], `M3 contract: EXERCISE_PROFILES missing ${id}`);
+      const svg = demoSVG(id);
+      assert.match(svg, new RegExp(`data-exercise-demo="${id}"`), `M3 contract: demoSVG missing ${id}`);
+      const m = demoMotion3D(id);
+      assert.ok(m, `M3 contract: demoMotion3D/MOTIONS_3D missing ${id}`);
+
+      const boxInfo = inspectBoxProps(id);
+      assert.ok(boxInfo && boxInfo.primaryBox, `M3 contract: 3D scene missing box prop for ${id}`);
+      assert.ok(Math.abs(boxInfo.primaryBox.yMin - 0) <= 0.6, `${id} box yMin=${boxInfo.primaryBox.yMin} !== 0`);
+      const expectedTopU = heightCm * 0.8;
+      assert.ok(
+        Math.abs(boxInfo.primaryBox.yMax - expectedTopU) <= 0.6,
+        `${id} box yMax=${boxInfo.primaryBox.yMax} !== ${expectedTopU} (${heightCm}cm)`,
+      );
+      const sortedCm = [...boxInfo.primaryBox.dimsCm].sort((a, b) => a - b);
+      assert.deepEqual(sortedCm, [40, 50, 60], `${id} box dimensions ${sortedCm} !== [40, 50, 60] cm`);
+    }
+  });
+
   // ==========================================================================
   // F4: Action Mode Live Player & Audio/Interval Engine (6 tests)
   // ==========================================================================
 
-  it('F4.T1.1 — transitions Action Mode #player cleanly through prep -> work -> rest -> done', async () => {
-    const app = await createAppHarness({ hash: '#today' });
+  it('F4.T1.1 — enters reps mode directly on rep-based stations and transitions timed stations through 10s prep -> work -> rest -> done', async () => {
+    const repApp = await createAppHarness({ hash: '#today' });
+    try {
+      repApp.click('[data-action="start"]');
+      assert.equal(repApp.playerDialog.open, true);
+      assert.equal(repApp.playerDialog.dataset.phase, 'reps');
+      assert.ok(repApp.playerDialog.querySelector('.rep-target-panel'), 'rep-based station must render .rep-target-panel');
+      assert.equal(repApp.playerDialog.querySelector('.timer-digits'), null, 'rep-based station must have no timer countdown');
+      assert.equal(repApp.playerDialog.querySelector('[data-action="skip-prep"]'), null);
+    } finally {
+      repApp.cleanup();
+    }
+
+    const app = await createAppHarness({
+      hash: '#today',
+      storage: {
+        'fieldwork.setup': {
+          plan: 'climb',
+          climbFocus: 'fingers',
+          minutes: 45,
+          gear: ['bm2000'],
+          includedBlocks: [false, true, false],
+        },
+      },
+    });
     try {
       app.click('[data-action="start"]');
       assert.equal(app.playerDialog.open, true);
       assert.equal(app.playerDialog.dataset.phase, 'prep');
       assert.equal(app.playerDialog.querySelector('.timer-phase').textContent, 'GET READY');
+      assert.equal(app.playerDialog.querySelector('.timer-digits').textContent.trim(), '10');
+      assert.equal(app.playerDialog.querySelector('.timer-ring-svg')?.getAttribute('data-mode'), 'prep');
 
-      app.advanceMs(3100);
+      app.advanceMs(10_200);
       assert.equal(app.playerDialog.dataset.phase, 'work');
-      assert.equal(app.playerDialog.querySelector('.timer-phase').textContent, 'WORK');
+      assert.match(app.playerDialog.querySelector('.timer-phase').textContent, /WORK|HANG/);
 
       const startRestBtn = app.playerDialog.querySelector('[data-action="start-rest"]');
       assert.ok(startRestBtn, 'work phase must render [data-action="start-rest"] after prep expires');
@@ -538,9 +639,16 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
       app.click('[data-action="rest-skip"]');
       assert.equal(app.playerDialog.dataset.phase, 'work');
 
-      const totalWorkMs = (app.playerDialog.querySelector('.timer-digits').textContent.split(':')
-        .reduce((m, v) => m * 60 + Number(v), 0) + 1) * 1000;
-      app.advanceMs(totalWorkMs);
+      // Advance to the final station so completing all intervals transitions to 'done' (COMPLETE)
+      for (let i = 0; i < 15; i++) {
+        const nextBtn = app.playerDialog.querySelector('[data-action="player-next"]');
+        if (!nextBtn || /Finish/i.test(nextBtn.textContent)) break;
+        nextBtn.click();
+      }
+      skipPrepIfPresent(app);
+      for (let k = 0; k < 60 && app.playerDialog.dataset.phase !== 'done'; k++) {
+        app.advanceMs(30_000);
+      }
       assert.equal(app.playerDialog.dataset.phase, 'done');
       assert.equal(app.playerDialog.querySelector('.timer-phase').textContent, 'COMPLETE');
     } finally {
@@ -548,11 +656,23 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
     }
   });
 
-  it('F4.T1.2 — emits Web Audio chimes (tick 520Hz, go 880Hz, rest, complete) across timer events', async () => {
-    const app = await createAppHarness({ hash: '#today' });
+  it('F4.T1.2 — emits Web Audio chimes (tick 520Hz, go 880Hz, rest, complete) across 10s prep & work timer events', async () => {
+    const app = await createAppHarness({
+      hash: '#today',
+      storage: {
+        'fieldwork.setup': {
+          plan: 'climb',
+          climbFocus: 'fingers',
+          minutes: 45,
+          gear: ['bm2000'],
+          includedBlocks: [false, true, false],
+        },
+      },
+    });
     try {
       app.click('[data-action="start"]');
-      app.advanceMs(3100);
+      assert.equal(app.playerDialog.dataset.phase, 'prep');
+      app.advanceMs(10_200);
       const freqs = app.audioEvents.map((e) => e.freq);
       assert.ok(freqs.includes(520), `expected prep tick 520Hz, got ${freqs}`);
       assert.ok(freqs.includes(880), `expected go chime 880Hz, got ${freqs}`);
@@ -561,7 +681,9 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
       const startRestBtn = app.playerDialog.querySelector('[data-action="start-rest"]');
       assert.ok(startRestBtn, 'work phase must render [data-action="start-rest"] after prep expires');
       startRestBtn.click();
-      app.advanceMs(65_000);
+      const restDigits = app.playerDialog.querySelector('.timer-digits')?.textContent || '1:00';
+      const restMs = (restDigits.split(':').reduce((m, v) => m * 60 + Number(v), 0) + 2) * 1000;
+      app.advanceMs(restMs);
       const restFreqs = app.audioEvents.slice(countBeforeRest).map((e) => e.freq);
       assert.ok(restFreqs.some((f) => Math.abs(f - 523.25) < 1), `expected rest chime 523.25Hz, got ${restFreqs}`);
 
@@ -570,10 +692,17 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
       else if (/Resume/i.test(app.playerDialog.querySelector('[data-action="player-pause"]')?.textContent || '')) {
         app.click('[data-action="player-pause"]', app.playerDialog);
       }
+      // Advance to the final station so completion emits the complete chime (587.33Hz + 880Hz)
+      for (let i = 0; i < 15; i++) {
+        const nextBtn = app.playerDialog.querySelector('[data-action="player-next"]');
+        if (!nextBtn || /Finish/i.test(nextBtn.textContent)) break;
+        nextBtn.click();
+      }
+      skipPrepIfPresent(app);
       const countBeforeComplete = app.audioEvents.length;
-      const totalWorkMs = (app.playerDialog.querySelector('.timer-digits').textContent.split(':')
-        .reduce((m, v) => m * 60 + Number(v), 0) + 1) * 1000;
-      app.advanceMs(totalWorkMs);
+      for (let k = 0; k < 60 && app.playerDialog.dataset.phase !== 'done'; k++) {
+        app.advanceMs(30_000);
+      }
       assert.equal(app.playerDialog.dataset.phase, 'done');
       const completeFreqs = app.audioEvents.slice(countBeforeComplete).map((e) => e.freq);
       assert.ok(
@@ -586,10 +715,23 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
   });
 
   it('F4.T1.3 — keeps timerRingSVG stroke-dasharray and updateTimerUI stroke-dashoffset circumference synchronized', async () => {
-    const app = await createAppHarness({ hash: '#today' });
+    const app = await createAppHarness({
+      hash: '#today',
+      storage: {
+        'fieldwork.setup': {
+          plan: 'climb',
+          climbFocus: 'fingers',
+          minutes: 45,
+          gear: ['bm2000'],
+          includedBlocks: [false, true, true],
+        },
+      },
+    });
     try {
       app.click('[data-action="start"]');
-      app.advanceMs(3100); // enter work phase
+      assert.equal(app.playerDialog.dataset.phase, 'prep');
+      assert.equal(app.playerDialog.querySelector('.timer-ring-svg')?.getAttribute('data-mode'), 'prep');
+      app.advanceMs(10_200); // enter work phase
       const arc = app.playerDialog.querySelector('.timer-arc');
       assert.ok(arc, 'missing .timer-arc SVG element');
       const dashArray = Number(arc.getAttribute('stroke-dasharray'));
@@ -620,7 +762,8 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
       hash: '#today',
       storage: {
         'fieldwork.setup': {
-          plan: 'fingers',
+          plan: 'climb',
+          climbFocus: 'fingers',
           minutes: 45,
           gear: ['bm2000'],
           fingerWorkout: 'd',
@@ -630,11 +773,11 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
     });
     try {
       app.click('[data-action="start"]');
-      app.click('[data-action="skip-prep"]');
+      skipPrepIfPresent(app);
 
       // Advance through warm-up stations (>= 600s) so the Beastmaker repeater station isn't safety-skipped
       let reachedRepeater = false;
-      for (let step = 0; step < 8; step++) {
+      for (let step = 0; step < 10; step++) {
         const doseText = app.playerDialog.textContent;
         if (app.playerDialog.querySelector('.finger-specs') && /7\s*s\s*on\s*\/\s*3\s*s\s*off/i.test(doseText)) {
           reachedRepeater = true;
@@ -644,6 +787,7 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
         app.click('[data-action="player-next"]');
       }
       assert.equal(reachedRepeater, true, 'must reach 7:3 repeater station in Action Mode');
+      skipPrepIfPresent(app);
 
       const audioBefore = app.audioEvents.length;
       const uiAt0 = readRepeaterUiState(app.playerDialog);
@@ -682,7 +826,7 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
     });
     try {
       condApp.click('[data-action="start"]');
-      condApp.click('[data-action="skip-prep"]');
+      skipPrepIfPresent(condApp);
       let reachedCond = false;
       for (let step = 0; step < 12; step++) {
         const micro = condApp.playerDialog.querySelector('.player-top .micro')?.textContent || '';
@@ -695,6 +839,7 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
       }
       assert.equal(reachedCond, true, 'must reach conditioning Block 02 station');
       assert.equal(condApp.playerDialog.querySelector('#player-title')?.textContent?.trim(), condStation.name);
+      skipPrepIfPresent(condApp);
       const condAudioBefore = condApp.audioEvents.length;
       const condAt0 = readRepeaterUiState(condApp.playerDialog);
       condApp.advanceMs((condStation.intervals.workSec + 0.5) * 1000);
@@ -722,14 +867,17 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
     });
     try {
       app.click('[data-action="start"]');
-      app.click('[data-action="skip-prep"]');
-      // Advance through warm-up stations quickly (< 300s total accumulated)
-      for (let i = 0; i < 8; i++) {
+      skipPrepIfPresent(app);
+      // Advance through warm-up stations quickly (< 300s total accumulated) into Block 02 Beastmaker station
+      for (let i = 0; i < 15; i++) {
         app.advanceMs(5000);
-        app.click('[data-action="player-next"]');
-        if (/Board hangs skipped/i.test(app.playerDialog.innerHTML)) break;
+        const nextBtn = app.playerDialog.querySelector('[data-action="player-next"]');
+        if (!nextBtn) break;
+        nextBtn.click();
+        skipPrepIfPresent(app);
+        if (/Warm-up skipped|Board hangs skipped/i.test(app.playerDialog.innerHTML)) break;
       }
-      assert.match(app.playerDialog.innerHTML, /Board hangs skipped/i);
+      assert.match(app.playerDialog.innerHTML, /Warm-up skipped|Board hangs skipped/i);
     } finally {
       app.cleanup();
     }
@@ -739,7 +887,7 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
     const app = await createAppHarness({ hash: '#today' });
     try {
       app.click('[data-action="start"]');
-      app.click('[data-action="skip-prep"]');
+      skipPrepIfPresent(app);
       app.advanceMs(2000);
       app.click('[data-log-set="0"]');
       assert.ok(app.playerDialog.querySelector('.autoreg-alert[data-status]'));
@@ -748,9 +896,11 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
         if (app.playerDialog.querySelector('[data-action="save-debrief"]')) break;
         app.advanceMs(2000);
         app.click('[data-action="player-next"]');
+        skipPrepIfPresent(app);
       }
       assert.ok(app.playerDialog.querySelector('[data-action="save-debrief"]'));
       app.click('[data-action="save-debrief"]');
+      for (let k = 0; k < 8; k++) await Promise.resolve();
 
       assert.ok(app.playerDialog.querySelector('.adaptation-diff'));
       assert.match(app.playerDialog.innerHTML, /Session complete/i);
@@ -758,6 +908,129 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
       assert.equal(savedAdaptive.sessions.length, 1);
     } finally {
       app.cleanup();
+    }
+  });
+
+  it('F4.T1.7 — triggers 10s prep across all 7 timed-entry transitions while keeping rep-based drills free of countdowns', async () => {
+    const assertTenSecPrep = (app, label) => {
+      assert.equal(app.playerDialog.dataset.phase, 'prep', `${label}: expected dataset.phase === 'prep'`);
+      assert.equal(app.playerDialog.querySelector('.timer-digits')?.textContent?.trim(), '10', `${label}: expected 10s prep digits`);
+      assert.equal(app.playerDialog.querySelector('.timer-ring-svg')?.getAttribute('data-mode'), 'prep', `${label}: expected prep ring mode`);
+      const hud = app.playerDialog.querySelector('#player-interval-hud')?.textContent || '';
+      const phaseTxt = app.playerDialog.querySelector('.timer-phase')?.textContent || '';
+      assert.match(`${hud} ${phaseTxt}`, /GET READY|assume position|prepare|ready/i, `${label}: expected prep HUD cue`);
+    };
+
+    // Transitions 1, 2, 3, 6, 7 in a timed Block 02 session
+    let savedDraft = null;
+    const app = await createAppHarness({
+      hash: '#today',
+      storage: {
+        'fieldwork.setup': {
+          plan: 'climb',
+          climbFocus: 'fingers',
+          minutes: 45,
+          gear: ['bm2000'],
+          fingerWorkout: 'd',
+          includedBlocks: [false, true, true],
+        },
+      },
+    });
+    try {
+      // (1) startLiveSession
+      app.click('[data-action="start"]');
+      assertTenSecPrep(app, '1. startLiveSession');
+
+      // (7) interval-reset from work
+      app.click('[data-action="skip-prep"]', app.playerDialog);
+      assert.equal(app.playerDialog.dataset.phase, 'work');
+      const resetBtn = app.playerDialog.querySelector('[data-action="interval-reset"]');
+      assert.ok(resetBtn, '7. timed interval station in work phase must render [data-action="interval-reset"]');
+      resetBtn.click();
+      assertTenSecPrep(app, '7. interval-reset');
+
+      // (3) advancePlayerStation (+1 & -1)
+      app.click('[data-action="player-next"]', app.playerDialog);
+      assertTenSecPrep(app, '3a. player-next');
+      app.click('[data-action="player-prev"]', app.playerDialog);
+      assertTenSecPrep(app, '3b. player-prev');
+
+      // (2) ready -> start-station (via completing all intervals of bm-ramp-hang into restAdvanceAfter -> rest-skip -> ready)
+      app.click('[data-action="skip-prep"]', app.playerDialog);
+      for (let k = 0; k < 30 && app.playerDialog.dataset.phase === 'work'; k++) {
+        app.advanceMs(10_000);
+      }
+      if (app.playerDialog.dataset.phase === 'rest') {
+        app.click('[data-action="rest-skip"]', app.playerDialog);
+      }
+      assert.equal(
+        app.playerDialog.dataset.phase,
+        'ready',
+        '2. completing timed station must enter ready phase before next station',
+      );
+      app.click('[data-action="start-station"]', app.playerDialog);
+      assertTenSecPrep(app, '2. ready -> start-station');
+
+      // (6) manual viewer swap onto timed station
+      const swapBtn = app.playerDialog.querySelector('[data-action="player-swap"]');
+      assert.ok(swapBtn, '6. timed station must render [data-action="player-swap"]');
+      swapBtn.click();
+      const swapBtns = app.viewerDialog.querySelectorAll('[data-apply-swap]');
+      const timedSwap = swapBtns.find((b) => {
+        const tid = b.dataset.applySwap.split(':')[1];
+        return tid !== '__reset__' && EXERCISE_PROFILES[tid]?.unit !== 'reps';
+      });
+      assert.ok(timedSwap, '6. swap modal must offer at least one timed alternative');
+      timedSwap.click();
+      assertTenSecPrep(app, '6. manual viewer swap');
+
+      // Log set 0 on current timed station so savePlayerDraft() persists fieldwork.activeDraft
+      const logSetBtn = app.playerDialog.querySelector('[data-log-set="0"]');
+      assert.ok(logSetBtn, '5. timed station must render [data-log-set="0"] to persist activeDraft');
+      logSetBtn.click();
+      savedDraft = app.localStorage.getItem('fieldwork.activeDraft');
+      assert.ok(savedDraft, '5. logging a set must persist fieldwork.activeDraft');
+    } finally {
+      app.cleanup();
+    }
+
+    // (4) skip-block from rep-based Block 01 -> timed Block 02, plus rep-based zero countdown verification
+    const fullApp = await createAppHarness({
+      hash: '#today',
+      storage: {
+        'fieldwork.setup': {
+          plan: 'climb',
+          climbFocus: 'fingers',
+          minutes: 45,
+          gear: ['bm2000'],
+          fingerWorkout: 'd',
+        },
+      },
+    });
+    try {
+      fullApp.click('[data-action="start"]');
+      assert.equal(fullApp.playerDialog.dataset.phase, 'reps');
+      assert.equal(fullApp.playerDialog.querySelector('.timer-digits'), null);
+      fullApp.advanceMs(250_000);
+      fullApp.click('[data-action="skip-block"]', fullApp.playerDialog);
+      assertTenSecPrep(fullApp, '4. skip-block into timed Block 02');
+    } finally {
+      fullApp.cleanup();
+    }
+
+    // (5) resumeSessionFromDraft -> start-station
+    assert.ok(savedDraft, '5. expected persisted fieldwork.activeDraft');
+    const resumeApp = await createAppHarness({
+      hash: '#today',
+      storage: { 'fieldwork.activeDraft': savedDraft },
+    });
+    try {
+      resumeApp.click('[data-action="resume-draft"]');
+      assert.equal(resumeApp.playerDialog.dataset.phase, 'ready');
+      resumeApp.click('[data-action="start-station"]', resumeApp.playerDialog);
+      assertTenSecPrep(resumeApp, '5. resumeSessionFromDraft -> start-station');
+    } finally {
+      resumeApp.cleanup();
     }
   });
 
@@ -1144,9 +1417,10 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
     assert.equal(failures.length, 0, `Named Defect 2 violations:\n  ${failures.join('\n  ')}`);
   });
 
-  it('F5.T1.9 — Full-Catalog 3-Point Rubric (94 exercises): joint ranges, apparatus/floor contact, and exercise cue fidelity', () => {
+  it('F5.T1.9 — Full-Catalog 3-Point Rubric: joint ranges, apparatus/floor contact, and exercise cue fidelity', () => {
     const { ids } = loadMotionIds();
-    assert.equal(ids.length, 127);
+    assert.equal(ids.length, getExerciseCatalog().length);
+    assert.ok(ids.length >= 141);
     const failures = [];
 
     const headClearIds = new Set([
@@ -1158,6 +1432,21 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
       'tempo-push-up', 'pseudo-planche-push-up', 'forearm-plank', 'hardstyle-plank',
       'slow-mountain-climber', 'mountain-climber-sprint',
     ]);
+    const ankleSinExemptIds = new Set(['wall-handstand', '90-to-90']);
+    const elbowSignIds = new Set([
+      'push-up', 'tempo-push-up', 'pseudo-planche-push-up', 'archer-push-up', 'scapular-push-up',
+      'pike-push-up', 'pike-shoulder-tap', 'forearm-plank', 'hardstyle-plank', 'bench-dip',
+      'db-bench-press', 'db-incline-press', 'db-floor-press', 'db-row', 'db-chest-supported-row',
+      'kb-row', 'band-row', 'pulley-cable-row', 'pulley-lat-pulldown', 'strict-pull-up',
+      'chin-up', 'lock-off-pull-up', 'frenchies', 'explosive-pull-up', 'bodyweight-squat', 'jump-squat',
+    ]);
+    const elbowUpIds = new Set([
+      'push-up', 'tempo-push-up', 'pseudo-planche-push-up',
+      'forearm-plank', 'hardstyle-plank', 'db-bench-press', 'db-incline-press', 'db-floor-press',
+    ]);
+    const propDistIds = new Set([
+      'pinch-lift', 'pinch-hold', 'plate-pinch', 'plate-sit-up', 'dumbbell-crunch',
+    ]);
 
     for (const id of ids) {
       const r = measureAnatomicalRubric(id);
@@ -1168,6 +1457,33 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
       if (!r.motionAtFinite) failures.push(`${id}: non-finite demoMotion3D.at() output`);
       if (r.worstNegSin < -0.12) {
         failures.push(`${id}: backward knee bend (worstNegSin=${r.worstNegSin.toFixed(3)}, deg=${r.worstHyperextDeg.toFixed(1)}°)`);
+      }
+      if (r.minAnkleDeg < 38) {
+        failures.push(`${id}: collapsed ankle angle (minAnkleDeg=${r.minAnkleDeg.toFixed(1)}° < 38°)`);
+      }
+      if (!ankleSinExemptIds.has(id) && r.maxAnkleSin > 0.25) {
+        failures.push(`${id}: inverted foot orientation (maxAnkleSin=${r.maxAnkleSin.toFixed(3)} > 0.25)`);
+      }
+      if (r.minTorsoLen < 38 || r.maxTorsoLen > 48) {
+        failures.push(`${id}: abnormal torso length ([${r.minTorsoLen.toFixed(2)}, ${r.maxTorsoLen.toFixed(2)}] outside [38, 48])`);
+      }
+      if (Math.max(r.maxShoulderToWristL, r.maxShoulderToWristR) > 52) {
+        failures.push(`${id}: arm reach exceeds 52u (L=${r.maxShoulderToWristL.toFixed(2)}, R=${r.maxShoulderToWristR.toFixed(2)})`);
+      }
+      if (elbowSignIds.has(id) && r.maxElbowSinLat > 0.15) {
+        failures.push(`${id}: inverted elbow hinge (maxElbowSinLat=${r.maxElbowSinLat.toFixed(3)} > 0.15)`);
+      }
+      if (elbowUpIds.has(id) && r.maxElbowBendUp > 0.0) {
+        failures.push(`${id}: elbow bends upward toward head (maxElbowBendUp=${r.maxElbowBendUp.toFixed(3)} > 0.0)`);
+      }
+      if (propDistIds.has(id) && r.maxWristToPropDist > 11.5) {
+        failures.push(`${id}: wrist detached from prop (maxWristToPropDist=${r.maxWristToPropDist.toFixed(2)} > 11.5)`);
+      }
+      if (id === 'pulley-lat-pulldown' && (r.maxWristY < 120 || r.maxWristY > 145 || r.midWristZMax > 18 || r.midWristZMin < 4)) {
+        failures.push(`${id}: pulley lat bar wrists out of bounds (maxWristY=${r.maxWristY.toFixed(2)}, midWristZ=[${r.midWristZMin.toFixed(2)}, ${r.midWristZMax.toFixed(2)}])`);
+      }
+      if (id === 'pulley-cable-row' && (r.minWristY < 36 || r.maxWristY > 54 || Math.abs(r.midWristZMin) > 3 || Math.abs(r.midWristZMax) > 3)) {
+        failures.push(`${id}: pulley cable row wrists out of bounds (wristY=[${r.minWristY.toFixed(2)}, ${r.maxWristY.toFixed(2)}], midWristZ=[${r.midWristZMin.toFixed(2)}, ${r.midWristZMax.toFixed(2)}])`);
       }
       if (r.maxLateralSplay > 10.0) {
         failures.push(`${id}: lateral knee splay ${r.maxLateralSplay.toFixed(2)}u > 10.0u`);
@@ -1219,8 +1535,11 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
     }
     {
       const dip = measureAnatomicalRubric('bar-dip');
-      if (dip.maxPelvisZ > -4 || dip.maxChestZ > -4) {
-        failures.push(`bar-dip: torso clips bar (pelvisZ=${dip.maxPelvisZ.toFixed(2)}, chestZ=${dip.maxChestZ.toFixed(2)})`);
+      if (Math.max(Math.abs(dip.minPelvisX), Math.abs(dip.maxPelvisX), Math.abs(dip.minChestX), Math.abs(dip.maxChestX)) > 6) {
+        failures.push(`bar-dip: torso not centered between parallel bars (pelvisX=[${dip.minPelvisX.toFixed(2)}, ${dip.maxPelvisX.toFixed(2)}], chestX=[${dip.minChestX.toFixed(2)}, ${dip.maxChestX.toFixed(2)}])`);
+      }
+      if (dip.minWristX > -20 || dip.maxWristX < 20) {
+        failures.push(`bar-dip: hands not on left/right parallel bars (wristX=[${dip.minWristX.toFixed(2)}, ${dip.maxWristX.toFixed(2)}])`);
       }
       if (dip.minShMinusElbY >= 0) failures.push(`bar-dip: shoulders must drop below elbows at bottom (minShMinusElbY=${dip.minShMinusElbY.toFixed(2)})`);
       if (dip.minElbow > 18) failures.push(`bar-dip: top lockout elbow flex ${dip.minElbow.toFixed(1)}° > 18°`);
@@ -1261,6 +1580,136 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
     assert.equal(failures.length, 0, `Full-Catalog 3-Point Rubric violations (${failures.length}):\n  ${failures.join('\n  ')}`);
   });
 
+  it('F5.T1.10 — M1 Bench Pad Surface Clearances & Angle Alignment across all 8 bench exercises', () => {
+    const benchSupineProne = [
+      'db-bench-press',
+      'db-incline-press',
+      'db-chest-supported-row',
+      'bench-dragon-flag',
+      'bench-reverse-crunch',
+      'decline-bench-crunch',
+    ];
+    const angledBenches = new Set([
+      'db-incline-press',
+      'db-chest-supported-row',
+      'bench-reverse-crunch',
+      'decline-bench-crunch',
+    ]);
+    const failures = [];
+
+    for (const id of benchSupineProne) {
+      const cl = measureApparatusClearance(id);
+      assert.ok(cl && cl.padCount >= 1 && cl.padBasisFinite, `missing/invalid bench pad geometry on ${id}`);
+      if (cl.pelvisPadSamples === 0 || !Number.isFinite(cl.minPelvisClearance) || cl.minPelvisClearance < 8.5) {
+        failures.push(`${id}: pelvis sinks or misses bench pad (samples=${cl.pelvisPadSamples}, minPelvisClearance=${cl.minPelvisClearance.toFixed(2)}u < 8.5u)`);
+      }
+      const minChestReq = id === 'bench-dragon-flag' ? 6.0 : 8.5;
+      if (cl.chestPadSamples === 0 || !Number.isFinite(cl.minChestClearance) || cl.minChestClearance < minChestReq) {
+        failures.push(`${id}: chest sinks or misses bench pad (samples=${cl.chestPadSamples}, minChestClearance=${cl.minChestClearance.toFixed(2)}u < ${minChestReq}u)`);
+      }
+      if (angledBenches.has(id) && (!Number.isFinite(cl.maxPadSpineSlopeCos) || cl.maxPadSpineSlopeCos < 0.85)) {
+        failures.push(`${id}: bench pad slope misaligned with torso (cos=${cl.maxPadSpineSlopeCos.toFixed(2)} < 0.85)`);
+      }
+      if (
+        (id === 'bench-dragon-flag' || id === 'bench-reverse-crunch') &&
+        (cl.wristPadSamples === 0 || !Number.isFinite(cl.minWristOverPad) || cl.minWristOverPad < -4.0 || cl.maxWristOverPad > 3.0)
+      ) {
+        failures.push(`${id}: braced wrists detached from bench pad (samples=${cl.wristPadSamples}, [${cl.minWristOverPad.toFixed(2)}, ${cl.maxWristOverPad.toFixed(2)}])`);
+      }
+    }
+
+    const thrust = measureApparatusClearance('bench-hip-thrust');
+    assert.ok(thrust && thrust.padCount >= 1 && thrust.padBasisFinite, 'missing/invalid bench pad geometry on bench-hip-thrust');
+    if (thrust.chestPadSamples === 0 || !Number.isFinite(thrust.minChestClearance) || thrust.minChestClearance < 8.5) {
+      failures.push(`bench-hip-thrust: upper back sinks or misses bench pad (samples=${thrust.chestPadSamples}, minChestClearance=${thrust.minChestClearance.toFixed(2)}u < 8.5u)`);
+    }
+    if (thrust.wristPadSamples === 0 || !Number.isFinite(thrust.minWristOverPad) || thrust.minWristOverPad < 0.0 || thrust.maxWristOverPad > 6.0) {
+      failures.push(`bench-hip-thrust: wrists detached from bench top edge (samples=${thrust.wristPadSamples}, [${thrust.minWristOverPad.toFixed(2)}, ${thrust.maxWristOverPad.toFixed(2)}])`);
+    }
+
+    const dip = measureApparatusClearance('bench-dip');
+    assert.ok(dip && dip.padCount >= 1 && dip.padBasisFinite, 'missing/invalid bench pad geometry on bench-dip');
+    if (dip.wristPadSamples === 0 || !Number.isFinite(dip.minWristOverPad) || dip.minWristOverPad < -1.0 || dip.maxWristOverPad > 7.5) {
+      failures.push(`bench-dip: wrists misaligned with bench top edge (samples=${dip.wristPadSamples}, [${dip.minWristOverPad.toFixed(2)}, ${dip.maxWristOverPad.toFixed(2)}])`);
+    }
+
+    assert.equal(failures.length, 0, `M1 Bench Clearance violations:\n  ${failures.join('\n  ')}`);
+  });
+
+  it('F5.T1.11 — M1 Prop Rendering across kettlebell, dumbbell, plate, pulley, band, and pinch exercises', () => {
+    const propExerciseIds = [
+      'band-row',
+      'pinch-lift',
+      'plate-sit-up',
+      'dumbbell-crunch',
+      'kb-swing',
+      'kb-goblet-squat',
+      'kb-row',
+      'db-split-squat',
+      'db-row',
+      'db-floor-press',
+      'plate-goblet-squat',
+      'plate-halo',
+      'pulley-lat-pulldown',
+      'pulley-cable-row',
+    ];
+    const missing = [];
+    for (const id of propExerciseIds) {
+      const gl = createWebGLHarness({ reduce: true });
+      const cleanup = mountDemo3D(gl.container, id);
+      assert.equal(typeof cleanup, 'function', `mountDemo3D failed on ${id}`);
+      const propBoxes = gl.draws.filter((d) => d.mesh === 'box' && d.center[1] > 0);
+      const sphereCount = gl.draws.filter((d) => d.mesh === 'sphere').length;
+      cleanup();
+      gl.cleanup();
+      if (propBoxes.length === 0 && sphereCount <= 28) {
+        missing.push(id);
+      }
+    }
+    assert.deepEqual(missing, [], `M1 prop rendering missing in drawScene for: ${missing.join(', ')}`);
+  });
+
+  it('F5.T1.12 — Real Chrome CDP WebGL2 inspection across gripped, bench, and limb-articulated exercises', async (t) => {
+    const srv = await startStaticServer();
+    try {
+      if (srv.sandboxBlocked) {
+        t.skip('loopback TCP & headless Chrome blocked in sandbox (EPERM)');
+        return;
+      }
+      const chrome = probeChrome();
+      if (!chrome.available) {
+        t.skip(`Chrome unavailable: ${chrome.reason}`);
+        return;
+      }
+      const sampleIds = [
+        'bm-max-hang',
+        'strict-pull-up',
+        'pinch-lift',
+        'db-bench-press',
+        'db-incline-press',
+        'push-up',
+        'scapular-push-up',
+      ];
+      const audit = await runBrowserWebGLAudit({
+        baseUrl: srv.baseUrl,
+        ids: sampleIds,
+        virtualRaf: true,
+      });
+      assert.equal(audit.failures.length, 0, `Chrome CDP WebGL2 failures: ${JSON.stringify(audit.failures)}`);
+      assert.equal(audit.errors.length, 0, `Chrome CDP console/runtime errors: ${JSON.stringify(audit.errors)}`);
+      assert.equal(audit.passed, sampleIds.length);
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  it('F5.T1.13 — verifies Mixamo GLB rig alignment, finger curl direction, surface clearance, and active grip contact across all catalog exercises', async () => {
+    const { ids } = loadMotionIds();
+    const res = await verifyMixamoRigCatalog(ids);
+    assert.ok(res.checked >= 141);
+    assert.equal(res.failures.length, 0, `Mixamo GLB rig violations (${res.failures.length}):\n  ${res.failures.slice(0, 20).join('\n  ')}`);
+  });
+
   // ==========================================================================
   // F6: Zero-Dependency Offline PWA & Static Server (6 tests)
   // ==========================================================================
@@ -1286,8 +1735,17 @@ describe('Tier 1: Isolated Feature Coverage (F1–F6)', () => {
         assert.ok(swSet.has(asset), `sw.js shell missing runtime asset: ${asset}`);
       }
     }
+    assert.ok(serveCfg.files.has('sw.js'), 'serve.mjs must serve sw.js');
     assert.ok(serveCfg.files.has('motions3d.mjs'), 'serve.mjs must serve motions3d.mjs');
     assert.ok(swSet.has('motions3d.mjs'), 'sw.js must precache motions3d.mjs');
+    for (const asset of swSet) {
+      assert.ok(serveCfg.files.has(asset), `serve.mjs missing sw.js shell asset: ${asset}`);
+    }
+    for (const asset of serveCfg.files) {
+      if (asset !== 'sw.js') {
+        assert.ok(swSet.has(asset), `sw.js shell missing serve.mjs asset: ${asset}`);
+      }
+    }
 
     for (const entry of [...serveCfg.files, ...swSet]) {
       assert.equal(entry.startsWith('tools/'), false, `dev tool ${entry} must not be in PWA shell/allowlist`);

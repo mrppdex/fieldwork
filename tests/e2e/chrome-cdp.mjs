@@ -128,6 +128,7 @@ export async function launchChromeCdpSession({
   let ws = null;
   let msgId = 0;
   const inflight = new Map();
+  const networkRequests = new Map();
   const errors = [];
   let closed = false;
 
@@ -287,6 +288,102 @@ export async function launchChromeCdpSession({
           .map((a) => (a.value !== undefined ? String(a.value) : a.description || a.type))
           .join(' ');
         errors.push({ kind: 'console.error', message: txt });
+      } else if (msg.method === 'Log.entryAdded' && msg.params?.entry?.level === 'error') {
+        const e = msg.params.entry;
+        errors.push({ kind: 'log.error', url: e.url || '', message: e.text || 'Log error' });
+      } else if (msg.method === 'Network.requestWillBeSent') {
+        const p = msg.params || {};
+        networkRequests.set(p.requestId, {
+          requestId: p.requestId,
+          url: p.request?.url || '',
+          status: null,
+          ok: false,
+          finished: false,
+          encodedDataLength: 0,
+          fromServiceWorker: false,
+          fromDiskCache: false,
+          contentLength: null,
+          errorText: null,
+        });
+      } else if (msg.method === 'Network.responseReceived') {
+        const p = msg.params || {};
+        const entry = networkRequests.get(p.requestId) || {
+          requestId: p.requestId,
+          url: p.response?.url || '',
+          status: null,
+          ok: false,
+          finished: false,
+          encodedDataLength: 0,
+          fromServiceWorker: false,
+          fromDiskCache: false,
+          contentLength: null,
+          errorText: null,
+        };
+        entry.requestId = p.requestId || entry.requestId;
+        entry.url = p.response?.url || entry.url;
+        entry.status = p.response?.status ?? null;
+        entry.ok = entry.status >= 200 && entry.status < 400;
+        entry.fromServiceWorker = Boolean(entry.fromServiceWorker || p.response?.fromServiceWorker);
+        entry.fromDiskCache = Boolean(entry.fromDiskCache || p.response?.fromDiskCache);
+        const headers = p.response?.headers || {};
+        const clKey = Object.keys(headers).find((k) => k.toLowerCase() === 'content-length');
+        if (clKey !== undefined && String(headers[clKey]).trim() !== '') {
+          const cl = Number(headers[clKey]);
+          if (Number.isFinite(cl)) entry.contentLength = cl;
+        }
+        networkRequests.set(p.requestId, entry);
+        if (entry.status >= 400) {
+          errors.push({
+            kind: 'network.http',
+            url: entry.url,
+            status: entry.status,
+            message: `HTTP ${entry.status} for ${entry.url}`,
+          });
+        }
+      } else if (msg.method === 'Network.loadingFinished') {
+        const p = msg.params || {};
+        const entry = networkRequests.get(p.requestId) || {
+          requestId: p.requestId,
+          url: '',
+          status: null,
+          ok: false,
+          finished: false,
+          encodedDataLength: 0,
+          fromServiceWorker: false,
+          fromDiskCache: false,
+          contentLength: null,
+          errorText: null,
+        };
+        entry.finished = true;
+        if (typeof p.encodedDataLength === 'number') {
+          entry.encodedDataLength = p.encodedDataLength;
+        }
+        networkRequests.set(p.requestId, entry);
+      } else if (msg.method === 'Network.loadingFailed') {
+        const p = msg.params || {};
+        const entry = networkRequests.get(p.requestId) || {
+          requestId: p.requestId,
+          url: '',
+          status: null,
+          ok: false,
+          finished: true,
+          encodedDataLength: 0,
+          fromServiceWorker: false,
+          fromDiskCache: false,
+          contentLength: null,
+          errorText: null,
+        };
+        entry.finished = true;
+        entry.ok = false;
+        entry.errorText = p.errorText || 'loadingFailed';
+        networkRequests.set(p.requestId, entry);
+        if (!p.canceled) {
+          errors.push({
+            kind: 'network.failed',
+            url: entry.url,
+            message: `${entry.errorText} for ${entry.url}`,
+          });
+        }
       }
     });
 
@@ -296,6 +393,8 @@ export async function launchChromeCdpSession({
 
     await send('Page.enable');
     await send('Runtime.enable');
+    await send('Network.enable');
+    await send('Log.enable');
     await send('Emulation.setDeviceMetricsOverride', {
       width: viewport.width,
       height: viewport.height,
@@ -332,7 +431,7 @@ export async function launchChromeCdpSession({
       await evalExpr(`window.__fwResetClock?.()`);
     }
     const clicked = await evalExpr(`(() => {
-      const btn = document.querySelector('.exercise-card[data-exercise-id=' + ${JSON.stringify(id)} + ']');
+      const btn = document.querySelector('.exercise-card[data-exercise-id=' + JSON.stringify(${JSON.stringify(id)}) + ']');
       if (!btn) return false;
       btn.click();
       return true;
@@ -366,9 +465,9 @@ export async function launchChromeCdpSession({
         return { ok: false, reason: 'viewer or canvas.demo3d-canvas missing' };
       }
       const motionBtnRemoved = viewer.querySelector('[data-action="motion"]') === null;
-      const gl = canvas.getContext('webgl');
+      const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
       if (!gl) {
-        return { ok: false, reason: 'getContext("webgl") returned null', motionBtnRemoved };
+        return { ok: false, reason: 'getContext("webgl2"|"webgl") returned null', motionBtnRemoved };
       }
       const contextLost = gl.isContextLost();
       const glError = gl.getError();
@@ -533,10 +632,66 @@ export async function launchChromeCdpSession({
     return files;
   }
 
+  async function verifyAssetLoaded(suffix, minBytes = 1000, waitMs = 5000) {
+    const deadline = Date.now() + waitMs;
+    while (Date.now() < deadline) {
+      const matches = [...networkRequests.values()].filter(
+        (r) => (r.url.endsWith(suffix) || r.url.includes(suffix)) && r.finished,
+      );
+      if (matches.length > 0) {
+        const direct = matches.find((r) => r.status === 200 && r.encodedDataLength >= minBytes);
+        if (direct) {
+          return {
+            ok: true,
+            url: direct.url,
+            status: direct.status,
+            encodedDataLength: direct.encodedDataLength,
+            fromServiceWorker: direct.fromServiceWorker,
+            fromDiskCache: direct.fromDiskCache,
+          };
+        }
+        for (const r of matches) {
+          if (r.status === 200 && (r.fromServiceWorker || r.fromDiskCache)) {
+            let bodyBytes = null;
+            if (r.requestId) {
+              try {
+                const bodyRes = await send('Network.getResponseBody', { requestId: r.requestId });
+                bodyBytes = bodyRes?.base64Encoded
+                  ? Buffer.from(bodyRes.body || '', 'base64').byteLength
+                  : Buffer.byteLength(bodyRes?.body || '', 'utf8');
+              } catch {
+                // DevTools body buffer unavailable for SW/cached response; fall back to Content-Length
+              }
+            }
+            const verifiedBytes = bodyBytes ?? r.contentLength;
+            if (Number.isFinite(verifiedBytes) && verifiedBytes >= minBytes) {
+              return {
+                ok: true,
+                url: r.url,
+                status: r.status,
+                encodedDataLength: r.encodedDataLength,
+                byteLength: verifiedBytes,
+                fromServiceWorker: r.fromServiceWorker,
+                fromDiskCache: r.fromDiskCache,
+              };
+            }
+          }
+        }
+        const last = matches[matches.length - 1];
+        throw new Error(
+          `Asset ${suffix} failed load check: status=${last.status}, bytes=${last.encodedDataLength}, contentLength=${last.contentLength}, fromSW=${last.fromServiceWorker}, fromCache=${last.fromDiskCache}, error=${last.errorText || 'none'}`,
+        );
+      }
+      await sleep(30);
+    }
+    throw new Error(`Timed out waiting for asset network completion: ${suffix}`);
+  }
+
   return {
     cdpPort,
     userDataDir,
     errors,
+    networkRequests,
     send,
     evalExpr,
     waitForCondition,
@@ -545,6 +700,7 @@ export async function launchChromeCdpSession({
     openExerciseInViewer,
     closeViewer,
     verifyActiveWebGLCanvas,
+    verifyAssetLoaded,
     orbitCamera,
     captureViewerCanvasPng,
     captureExerciseMultiFrame,
@@ -552,12 +708,31 @@ export async function launchChromeCdpSession({
   };
 }
 
+async function verifyHumanRigGlbInPage(session) {
+  await session.verifyAssetLoaded('assets/human_rig.glb', 10000);
+  const parsed = await session.evalExpr(`(async () => {
+    const { GLTFLoader } = await import('./vendor/three/GLTFLoader.js');
+    const gltf = await new GLTFLoader().loadAsync('./assets/human_rig.glb');
+    let hasSkinnedMesh = false;
+    let hasHipsBone = false;
+    gltf.scene.traverse((obj) => {
+      if (obj.isSkinnedMesh) hasSkinnedMesh = true;
+      if (obj.isBone && /^mixamorig:?Hips$/.test(obj.name)) hasHipsBone = true;
+    });
+    return { ok: hasSkinnedMesh && hasHipsBone, hasSkinnedMesh, hasHipsBone };
+  })()`);
+  if (!parsed?.ok) {
+    throw new Error(`assets/human_rig.glb failed in-page GLTFLoader check: ${JSON.stringify(parsed)}`);
+  }
+  return parsed;
+}
+
 const PROBE_CANVAS_FN = `(selector) => {
   const root = document.querySelector(selector);
   const canvas = root?.querySelector('canvas.demo3d-canvas');
   if (!root || !canvas) return { ok: false, reason: 'missing container or canvas for ' + selector };
-  const gl = canvas.getContext('webgl');
-  if (!gl) return { ok: false, reason: 'webgl context null for ' + selector };
+  const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+  if (!gl) return { ok: false, reason: 'webgl2/webgl context null for ' + selector };
   const contextLost = gl.isContextLost();
   const glError = gl.getError();
   const resetBtn = [...root.querySelectorAll('.demo3d-controls button')].find(
@@ -605,6 +780,7 @@ export async function runBrowserInteractiveWorkflowAudit({
   const report = {
     todayStage: null,
     todayStationSwitch: null,
+    boxToggle: null,
     boardHoldClick: null,
     playerWorkflow: null,
     contextLostRecovery: null,
@@ -614,12 +790,24 @@ export async function runBrowserInteractiveWorkflowAudit({
   };
 
   try {
-    // 1. #main Today view: #stage-3d WebGL render + station change
+    // 1. #main Today view: open #customize-drawer so #stage-3d & gear controls are visible, then probe WebGL + station change
     await desktop.goto(`${baseUrl}/index.html#today`, '#stage-3d canvas.demo3d-canvas');
+    await desktop.evalExpr(`(() => {
+      if (document.querySelector('#customize-drawer-body[hidden]')) {
+        document.querySelector('[data-action="toggle-customize"]')?.click();
+      }
+      return true;
+    })()`);
+    await desktop.waitForCondition(
+      `Boolean(!document.querySelector('#customize-drawer-body[hidden]') && document.querySelector('#stage-3d canvas.demo3d-canvas'))`,
+      5000,
+      20,
+    );
     report.todayStage = await desktop.evalExpr(`(${PROBE_CANVAS_FN})('#stage-3d')`);
     if (!report.todayStage.ok) {
       throw new Error(`Today #stage-3d render failed: ${JSON.stringify(report.todayStage)}`);
     }
+    await verifyHumanRigGlbInPage(desktop);
 
     const switched = await desktop.evalExpr(`(() => {
       const nodes = [...document.querySelectorAll('.metro-node[data-station]')];
@@ -642,15 +830,35 @@ export async function runBrowserInteractiveWorkflowAudit({
       throw new Error(`Today station switch #stage-3d failed: ${JSON.stringify(report.todayStationSwitch)}`);
     }
 
-    // 2. Enable bm1000 + fingers plan -> #stage-board .bm-hold-hit click updating #hold-inspector
+    // M3 contract: verify [data-gear="box"] toggle in #customize-drawer
+    report.boxToggle = await desktop.evalExpr(`(() => {
+      const btn = document.querySelector('[data-gear="box"]');
+      if (!btn) return { present: false, ok: false, reason: 'M3 contract: missing [data-gear="box"] in #customize-drawer' };
+      const before = btn.getAttribute('aria-pressed');
+      btn.click();
+      const afterBtn = document.querySelector('[data-gear="box"]');
+      const after = afterBtn?.getAttribute('aria-pressed');
+      if (afterBtn && after === 'true') afterBtn.click();
+      return { present: true, ok: before !== after, before, after };
+    })()`);
+    if (!report.boxToggle.ok) {
+      throw new Error(`Box gear toggle failed: ${JSON.stringify(report.boxToggle)}`);
+    }
+
+    // 2. Enable bm1000 + climb/fingers focus -> #stage-board .bm-hold-hit click updating #hold-inspector
     await desktop.evalExpr(`(() => {
+      if (document.querySelector('#customize-drawer-body[hidden]')) {
+        document.querySelector('[data-action="toggle-customize"]')?.click();
+      }
       const bm = document.querySelector('[data-gear="bm1000"]');
       if (bm && bm.getAttribute('aria-pressed') !== 'true') bm.click();
+      const climbBtn = document.querySelector('[data-plan="climb"]');
+      if (climbBtn) climbBtn.click();
       return true;
     })()`);
     await desktop.evalExpr(`(() => {
-      const fin = document.querySelector('[data-plan="fingers"]');
-      if (fin) fin.click();
+      const finFocus = document.querySelector('[data-climb-focus="fingers"]');
+      if (finFocus) finFocus.click();
       return true;
     })()`);
     await desktop.waitForCondition(
@@ -691,24 +899,28 @@ export async function runBrowserInteractiveWorkflowAudit({
       throw new Error(`Board hold click failed: ${JSON.stringify(report.boardHoldClick)}`);
     }
 
-    // 3. [data-action="start"] -> #equip-prompt -> #player-3d & #player-board across player-next
+    // 3. [data-action="start"] -> #equip-prompt -> #player-3d & #player-board + timed 10s prep verification
     await desktop.evalExpr(`document.querySelector('[data-action="start"]')?.click()`);
+    await desktop.waitForCondition(`Boolean(document.querySelector('#equip-prompt[open] [data-action="confirm-start"]'))`, 5000, 20);
     await desktop.evalExpr(`document.querySelector('#equip-prompt[open] [data-action="confirm-start"]')?.click()`);
     await desktop.waitForCondition(
       `Boolean(document.querySelector('#player[open] #player-3d canvas.demo3d-canvas'))`,
       5000,
       20,
     );
-    await desktop.evalExpr(`document.querySelector('#player [data-action="skip-prep"]')?.click()`);
-    await desktop.waitForCondition(
-      `Boolean(document.querySelector('#player[open] #player-3d canvas.demo3d-canvas'))`,
-      5000,
-      20,
-    );
+
     const pStart = await desktop.evalExpr(`(${PROBE_CANVAS_FN})('#player-3d')`);
     let hasPlayerBoard = await desktop.evalExpr(`Boolean(document.querySelector('#player-board'))`);
+    let sawPrepTen = await desktop.evalExpr(`(() => {
+      const p = document.querySelector('#player');
+      return p?.dataset?.phase === 'prep' && p.querySelector('.timer-digits')?.textContent?.trim() === '10';
+    })()`);
+    if (await desktop.evalExpr(`document.querySelector('#player')?.dataset?.phase === 'prep'`)) {
+      await desktop.evalExpr(`document.querySelector('#player [data-action="skip-prep"]')?.click()`);
+    }
+
     let steps = 0;
-    while (!hasPlayerBoard && steps < 8) {
+    while ((!hasPlayerBoard || !sawPrepTen) && steps < 10) {
       steps += 1;
       await desktop.evalExpr(`document.querySelector('#player [data-action="player-next"]')?.click()`);
       await desktop.waitForCondition(
@@ -716,13 +928,25 @@ export async function runBrowserInteractiveWorkflowAudit({
         5000,
         20,
       );
-      hasPlayerBoard = await desktop.evalExpr(`Boolean(document.querySelector('#player-board'))`);
+      const st = await desktop.evalExpr(`(() => {
+        const p = document.querySelector('#player');
+        const phase = p?.dataset?.phase || '';
+        const digits = p?.querySelector('.timer-digits')?.textContent?.trim() || null;
+        const hasBoard = Boolean(document.querySelector('#player-board'));
+        return { phase, digits, hasBoard };
+      })()`);
+      if (st.phase === 'prep' && st.digits === '10') sawPrepTen = true;
+      if (st.phase === 'prep') {
+        await desktop.evalExpr(`document.querySelector('#player [data-action="skip-prep"]')?.click()`);
+      }
+      if (st.hasBoard) hasPlayerBoard = true;
     }
     const pBoardStage = await desktop.evalExpr(`(${PROBE_CANVAS_FN})('#player-3d')`);
     report.playerWorkflow = {
-      ok: pStart.ok && hasPlayerBoard && pBoardStage.ok,
+      ok: pStart.ok && hasPlayerBoard && pBoardStage.ok && sawPrepTen,
       startOk: pStart.ok,
       hasPlayerBoard,
+      sawPrepTen,
       boardStageOk: pBoardStage.ok,
       stepsToBoard: steps,
     };
@@ -746,7 +970,7 @@ export async function runBrowserInteractiveWorkflowAudit({
     const reducedMatches = await desktop.evalExpr(`matchMedia('(prefers-reduced-motion: reduce)').matches`);
     await desktop.evalExpr(`(() => {
       const canvas = document.querySelector('#viewer canvas.demo3d-canvas');
-      const gl = canvas?.getContext('webgl');
+      const gl = canvas?.getContext('webgl2') || canvas?.getContext('webgl');
       const ext = gl?.getExtension('WEBGL_lose_context');
       if (!ext) throw new Error('WEBGL_lose_context unavailable');
       ext.loseContext();
@@ -887,6 +1111,17 @@ export async function runBrowserInteractiveWorkflowAudit({
   });
   try {
     await mobile.goto(`${baseUrl}/index.html#today`, '#stage-3d canvas.demo3d-canvas');
+    await mobile.evalExpr(`(() => {
+      if (document.querySelector('#customize-drawer-body[hidden]')) {
+        document.querySelector('[data-action="toggle-customize"]')?.click();
+      }
+      return true;
+    })()`);
+    await mobile.waitForCondition(
+      `Boolean(!document.querySelector('#customize-drawer-body[hidden]') && document.querySelector('#stage-3d canvas.demo3d-canvas'))`,
+      5000,
+      20,
+    );
     const stageOverflow = await mobile.evalExpr(
       `({ scrollW: document.documentElement.scrollWidth, innerW: window.innerWidth })`,
     );
@@ -944,10 +1179,15 @@ export async function runBrowserWebGLAudit({
     const failures = [];
     const captures = {};
     let passed = 0;
+    let verifiedHumanGlb = false;
 
     for (const id of targetIds) {
       try {
         await session.openExerciseInViewer(id);
+        if (!verifiedHumanGlb && MOTIONS_3D[id] && !MOTIONS_3D[id].fingers) {
+          await verifyHumanRigGlbInPage(session);
+          verifiedHumanGlb = true;
+        }
         const check = await session.verifyActiveWebGLCanvas();
         if (!check.ok) {
           failures.push({ id, reason: check.reason, detail: check });

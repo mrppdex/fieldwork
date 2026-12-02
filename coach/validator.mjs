@@ -1,7 +1,7 @@
 /**
  * Deterministic Safety & Schema Validator for AI Coach Tailoring.
  * Guarantees every tailored session or station edit:
- * - Uses only valid 114-movement library exercise IDs
+ * - Uses only valid 149-movement library exercise IDs
  * - Respects available equipment & inventory load snapping
  * - Enforces 48h / 2x-week Beastmaker finger tendon guardrails
  * - Protects sore joints (soreness >= 2) via safe swaps
@@ -15,17 +15,27 @@ import {
   effortLevels,
   fingerWorkouts,
   climbingGrades,
+  VEST_UPPER_IDS,
+  VEST_LOWER_IDS,
+  VEST_EFFORT_UPPER,
+  VEST_EFFORT_LOWER,
+  WEIGHTED_EXERCISE_SPECS,
+  decorateExerciseWithLoad,
   getExerciseCatalog,
   getExerciseById,
   getExercisePrescription,
+  getAvailableLoads,
   snapLoadToInventory,
   formatLoadDisplay,
+  formatPlateRecipe,
 } from "../engine.mjs";
 import {
   EXERCISE_PROFILES,
   BODY_ZONES,
+  buildAdaptiveSession,
   computeReadiness,
   createDefaultProfile,
+  parseSetsAndTargetsFromDose,
 } from "../adaptive.mjs";
 
 const VALID_PLANS = new Set(plans.map((p) => p.id));
@@ -41,12 +51,14 @@ const GEAR_KEYWORDS = {
   bm2000: ["beastmaker 2000", "bm2000"],
   bar: ["pull-up bar", "bar"],
   band: ["resistance band", "band"],
+  bench: ["training bench", "bench"],
   pinch: ["pinch block", "pinch"],
   plates: ["weight plates", "plates"],
   dumbbells: ["dumbbells", "dumbbell"],
   kettlebells: ["kettlebells", "kettlebell"],
   vest: ["weighted vest", "vest"],
   pulley: ["pulley"],
+  box: ["plyo box", "box"],
 };
 
 export function isFingerHangExercise(exId) {
@@ -55,28 +67,35 @@ export function isFingerHangExercise(exId) {
 
 export function inferRequiredEquip(ex) {
   const gearStr = String(ex?.gear || "").toLowerCase();
-  if (!gearStr || gearStr === "bodyweight" || gearStr === "floor" || gearStr === "wall" || gearStr === "mat") {
-    return [];
-  }
   const req = [];
-  for (const [eqId, keywords] of Object.entries(GEAR_KEYWORDS)) {
-    if (keywords.some((kw) => gearStr.includes(kw))) {
-      req.push(eqId);
+  if (gearStr && gearStr !== "bodyweight" && gearStr !== "floor" && gearStr !== "wall" && gearStr !== "mat") {
+    const scanStr = gearStr.replace(/\bpulley\s*\+\s*bar\b/g, "pulley");
+    for (const [eqId, keywords] of Object.entries(GEAR_KEYWORDS)) {
+      if (keywords.some((kw) => scanStr.includes(kw))) {
+        req.push(eqId);
+      }
     }
+  }
+  if ((ex?.vestLoaded || ex?.loadEquipment === "vest") && !req.includes("vest")) {
+    req.push("vest");
   }
   return req;
 }
 
 export function isExerciseCompatibleWithGear(ex, activeGearSet) {
   if (!ex) return false;
+  if ((ex.vestLoaded || ex.loadEquipment === "vest") && !activeGearSet.has("vest")) {
+    return false;
+  }
   if (isFingerHangExercise(ex.id)) {
     return activeGearSet.has("bm1000") || activeGearSet.has("bm2000");
   }
-  const req = inferRequiredEquip(ex);
+  const cat = ex.id ? getExerciseById(ex.id) : null;
+  const req = [...new Set([...inferRequiredEquip(ex), ...(cat ? inferRequiredEquip(cat) : [])])];
   if (req.length === 0) return true;
   if (activeGearSet.size === 0) return false;
-  // At least one required piece must be present (for Beastmaker, either 1000 or 2000 suffices)
-  return req.some((r) => {
+  // Require all non-Beastmaker equipment IDs in req (for Beastmaker, either 1000 or 2000 suffices)
+  return req.every((r) => {
     if (r === "bm1000" || r === "bm2000") {
       return activeGearSet.has("bm1000") || activeGearSet.has("bm2000");
     }
@@ -141,8 +160,14 @@ const EQUIP_ALIASES = { kb: "kettlebells", db: "dumbbells" };
 
 export function sanitizeSessionPatch(patch = {}) {
   const clean = {};
-  if (patch.planId && VALID_PLANS.has(patch.planId)) {
+  if (patch.planId === "fingers") {
+    clean.planId = "climb";
+    clean.climbFocus = "fingers";
+  } else if (patch.planId && VALID_PLANS.has(patch.planId)) {
     clean.planId = patch.planId;
+  }
+  if (patch.climbFocus === "full" || patch.climbFocus === "fingers") {
+    clean.climbFocus = patch.climbFocus;
   }
   if (patch.minutes != null && Number.isFinite(Number(patch.minutes))) {
     const rounded = Math.round(Number(patch.minutes) / 5) * 5;
@@ -205,22 +230,51 @@ export function sanitizeCheckInPatch(patch = {}, currentCheckIn = {}) {
 
 /**
  * Validates and repairs a tailored session or station overrides against:
- * - 114-movement exercise catalog
+ * - 149-movement exercise catalog
  * - Equipment & load inventory
  * - 48h / 2x-week finger tendon guardrail
  * - Soreness >= 2 joint protection
  */
 export function validateAndRepairTailoring({
   session,
+  proposedConfig = null,
   stationOverrides = {},
   state = {},
-  sessionGear = [],
+  sessionGear,
   checkIn = {},
   now = Date.now(),
 } = {}) {
   const profile = createDefaultProfile(state.profile || {});
   const readiness = computeReadiness(checkIn, profile, state.sessions || [], now);
-  const activeGearSet = new Set(Array.isArray(sessionGear) ? sessionGear : []);
+  const resolvedGear = Array.isArray(sessionGear)
+    ? sessionGear
+    : proposedConfig
+      ? (proposedConfig.gearMode === "bodyweight"
+          ? []
+          : Array.isArray(proposedConfig.equipmentIds)
+            ? proposedConfig.equipmentIds
+            : profile.equipment)
+      : [];
+  const activeGearSet = new Set(resolvedGear);
+  let workingSession = session;
+  if ((!workingSession || !Array.isArray(workingSession.blocks)) && proposedConfig && typeof proposedConfig === "object") {
+    workingSession = buildAdaptiveSession({
+      profile: state.profile,
+      mesocycle: state.mesocycle,
+      checkIn,
+      history: state.sessions || [],
+      exerciseState: state.exerciseState || {},
+      planId: proposedConfig.planId,
+      climbFocus: proposedConfig.climbFocus,
+      minutes: proposedConfig.minutes,
+      variantId: proposedConfig.variantId,
+      effortId: proposedConfig.effortId,
+      fingerWorkoutId: proposedConfig.fingerWorkoutId,
+      climbingGrade: proposedConfig.climbingGrade,
+      sessionEquipment: resolvedGear,
+      now,
+    });
+  }
   const soreZones = Object.entries(checkIn?.soreness || {})
     .filter(([, lvl]) => Number(lvl) >= 2)
     .map(([z]) => z);
@@ -231,24 +285,24 @@ export function validateAndRepairTailoring({
   const repairs = [];
   const changes = [];
 
-  if (!session || !Array.isArray(session.blocks)) {
-    return { session, stationOverrides: {}, guardrailsApplied, repairs, changes, readiness };
+  if (!workingSession || !Array.isArray(workingSession.blocks)) {
+    return { session: workingSession, stationOverrides: {}, guardrailsApplied, repairs, changes, readiness };
   }
 
-  const preferredBoardId = (Array.isArray(sessionGear) ? sessionGear : []).find(
+  const preferredBoardId = resolvedGear.find(
     (id) => id === "bm1000" || id === "bm2000",
   );
   const boardName = preferredBoardId === "bm2000" ? "Beastmaker 2000" : "Beastmaker 1000";
   const cleanOverrides = {};
 
-  const nextBlocks = session.blocks.map((block, bIdx) => {
+  const nextBlocks = workingSession.blocks.map((block, bIdx) => {
     const items = (block.exercises || []).map((ex, eIdx) => {
       const key = `${bIdx}:${eIdx}`;
       const ov = stationOverrides[key] || stationOverrides[ex.id] || null;
       let targetId = ov?.replaceId || ex.id;
       let current = { ...ex };
 
-      // 1. Validate exercise ID exists in 114-movement library
+      // 1. Validate exercise ID exists in 149-movement library
       let catalogItem = getExerciseById(targetId);
       if (!catalogItem) {
         const safeId = findSafeReplacement({
@@ -299,6 +353,46 @@ export function validateAndRepairTailoring({
         catalogItem = getExerciseById(targetId);
       }
 
+      // 3b. Strip vest load properties if station is vest-decorated while 'vest' is disabled
+      const hasVestDecoration = Boolean(
+        current.vestLoaded ||
+        current.loadEquipment === "vest" ||
+        String(current.gear || "").toLowerCase().includes("weighted vest"),
+      );
+      if (hasVestDecoration && !activeGearSet.has("vest")) {
+        delete current.vestLoaded;
+        delete current.loadEquipment;
+        delete current.recommendedLoadKg;
+        delete current.availableLoadsKg;
+        delete current.loadDisplay;
+        delete current.loadPair;
+        delete current.loadSinglePlate;
+        delete current.targetLoadKg;
+        if (targetId === current.id && catalogItem) {
+          current.gear = catalogItem.gear;
+          const rx = getExercisePrescription(
+            targetId,
+            current.seconds || 180,
+            boardName,
+            profile.climbingGrade,
+            profile.benchmarks.bodyweightKg,
+          );
+          if (rx) {
+            Object.assign(current, rx);
+          }
+          const parsed = parseSetsAndTargetsFromDose(current);
+          current = {
+            ...current,
+            targetSets: parsed.targetSets,
+            targetReps: parsed.targetReps,
+            targetHoldSec: parsed.targetHoldSec,
+            restSec: parsed.restSec,
+            pattern: parsed.profile?.pattern || EXERCISE_PROFILES[targetId]?.pattern || current.pattern,
+          };
+          repairs.push(`Removed weighted vest load from ${catalogItem.name} (vest unavailable).`);
+        }
+      }
+
       // 4. Enforce soreness >= 2 contraindications
       const prof = EXERCISE_PROFILES[targetId];
       const hitSore = prof?.stressZones?.filter((z) => soreZones.includes(z)) || [];
@@ -324,6 +418,23 @@ export function validateAndRepairTailoring({
 
       // Apply exercise metadata if ID changed
       if (targetId !== current.id && catalogItem) {
+        delete current.vestLoaded;
+        delete current.loadEquipment;
+        delete current.recommendedLoadKg;
+        delete current.availableLoadsKg;
+        delete current.loadDisplay;
+        delete current.loadPair;
+        delete current.loadSinglePlate;
+        delete current.targetLoadKg;
+        delete current.loadRecipe;
+        delete current.boardHoldKey;
+        delete current.gripType;
+        delete current.holdName;
+        delete current.edgeMm;
+        delete current.intensityPct;
+        delete current.recommendedLoadPctBw;
+        delete current.gradeRange;
+        delete current.boxHeightCm;
         const rx = getExercisePrescription(
           targetId,
           current.seconds || 180,
@@ -331,39 +442,200 @@ export function validateAndRepairTailoring({
           profile.climbingGrade,
           profile.benchmarks.bodyweightKg,
         );
-        current = {
+        let nextCurrent = {
           ...current,
           ...catalogItem,
           ...(rx || {}),
           id: targetId,
           coachSwappedFrom: current.name,
         };
+        if (isFingerHangExercise(targetId)) {
+          if (preferredBoardId) {
+            nextCurrent.gear = boardName;
+          }
+          if (
+            nextCurrent.recommendedLoadKg > 0 &&
+            (activeGearSet.has("vest") || activeGearSet.has("plates"))
+          ) {
+            const loadRecipe = formatPlateRecipe(
+              nextCurrent.recommendedLoadKg,
+              profile.inventory,
+              activeGearSet,
+            );
+            if (loadRecipe) nextCurrent.loadRecipe = loadRecipe;
+          }
+        }
+        const weightedSpec = WEIGHTED_EXERCISE_SPECS[targetId];
+        if (weightedSpec) {
+          const effId = proposedConfig?.effortId || workingSession.effortId || "standard";
+          const loadOpts = {
+            singlePlate: Boolean(weightedSpec.singlePlate),
+            pair: Boolean(weightedSpec.pair),
+          };
+          const desired = weightedSpec.effortKg[effId] ?? weightedSpec.effortKg.standard;
+          const avail = getAvailableLoads(weightedSpec.loadEquipment, profile.inventory, loadOpts);
+          const loadKg = snapLoadToInventory(desired, weightedSpec.loadEquipment, profile.inventory, loadOpts);
+          nextCurrent = decorateExerciseWithLoad(
+            nextCurrent,
+            weightedSpec.loadEquipment,
+            loadKg,
+            avail,
+            loadOpts,
+            false,
+          );
+        }
+        const parsed = parseSetsAndTargetsFromDose(nextCurrent);
+        current = {
+          ...nextCurrent,
+          targetSets: parsed.targetSets,
+          targetReps: parsed.targetReps,
+          targetHoldSec: parsed.targetHoldSec,
+          restSec: parsed.restSec,
+          pattern: parsed.profile?.pattern || EXERCISE_PROFILES[targetId]?.pattern || nextCurrent.pattern,
+        };
+      } else {
+        if (current.targetSets == null || current.pattern == null) {
+          const parsed = parseSetsAndTargetsFromDose(current);
+          current = {
+            ...current,
+            targetSets: current.targetSets ?? parsed.targetSets,
+            targetReps: current.targetReps !== undefined ? current.targetReps : parsed.targetReps,
+            targetHoldSec: current.targetHoldSec !== undefined ? current.targetHoldSec : parsed.targetHoldSec,
+            restSec: current.restSec ?? parsed.restSec,
+            targetRpe: current.targetRpe ?? (bIdx === 0 ? 6 : bIdx === 2 ? 6 : 7.5),
+            pattern: current.pattern || parsed.profile?.pattern || EXERCISE_PROFILES[targetId]?.pattern || "mobility",
+          };
+        }
+        if (isFingerHangExercise(targetId)) {
+          const hangLoadKg = Number(current.targetLoadKg ?? current.recommendedLoadKg);
+          if (hangLoadKg > 0 && (activeGearSet.has("vest") || activeGearSet.has("plates"))) {
+            const loadRecipe = formatPlateRecipe(hangLoadKg, profile.inventory, activeGearSet);
+            if (loadRecipe) current.loadRecipe = loadRecipe;
+            else delete current.loadRecipe;
+          } else {
+            delete current.loadRecipe;
+          }
+        }
       }
 
-      // 5. Apply & clamp dose overrides (sets, targetRpe, targetLoadKg, seconds)
+      // 5. Apply & clamp dose overrides (sets, targetRpe, targetLoadKg, vestLoaded)
       if (ov && typeof ov === "object") {
+        const vestAllowed = Boolean(
+          ov.vestLoaded &&
+          activeGearSet.has("vest") &&
+          (VEST_UPPER_IDS.has(targetId) || VEST_LOWER_IDS.has(targetId)),
+        );
+        if (vestAllowed) {
+          const effId = proposedConfig?.effortId || workingSession.effortId || "standard";
+          const desired = VEST_LOWER_IDS.has(targetId)
+            ? (VEST_EFFORT_LOWER[effId] ?? 8)
+            : (VEST_EFFORT_UPPER[effId] ?? 7);
+          const availableLoadsKg = getAvailableLoads("vest", profile.inventory);
+          const loadKg = snapLoadToInventory(desired, "vest", profile.inventory);
+          const loadDisplay = formatLoadDisplay(loadKg, "vest");
+          const prefix = `Weighted vest (${loadDisplay})`;
+          current.loadEquipment = "vest";
+          current.vestLoaded = true;
+          current.recommendedLoadKg = loadKg;
+          current.availableLoadsKg = availableLoadsKg;
+          current.loadDisplay = loadDisplay;
+          if (current.gear === "Bodyweight") current.gear = "Weighted vest";
+          else if (current.gear && !String(current.gear).toLowerCase().includes("weighted vest")) {
+            current.gear = `${current.gear} + Weighted vest`;
+          }
+          if (!String(current.dose || "").startsWith("Weighted vest (")) {
+            current.dose = `${prefix}: ${current.dose || ""}`;
+          }
+        }
         if (ov.sets != null && Number.isFinite(Number(ov.sets))) {
           const clampedSets = Math.max(1, Math.min(8, Math.round(Number(ov.sets))));
           if (current.intervals) {
             current.intervals = { ...current.intervals, sets: clampedSets };
           }
           current.targetSets = clampedSets;
+          if (typeof current.dose === "string" && current.dose) {
+            let loadPrefix = "";
+            let restDose = current.dose;
+            const vestMatch = restDose.match(/^Weighted vest \([^)]+\):\s*/);
+            if (vestMatch) {
+              loadPrefix = vestMatch[0];
+              restDose = restDose.slice(loadPrefix.length);
+            } else if (current.loadDisplay && restDose.startsWith(`${current.loadDisplay}: `)) {
+              loadPrefix = `${current.loadDisplay}: `;
+              restDose = restDose.slice(loadPrefix.length);
+            }
+            const updatedRest = restDose.replace(
+              /^(\d+)(\s*(?:sets?|rounds?)?\s*×)/i,
+              (_, _n, suffix) => `${clampedSets}${suffix}`,
+            );
+            if (updatedRest !== restDose) {
+              current.dose = `${loadPrefix}${updatedRest}`;
+            }
+          }
         }
         if (ov.targetRpe != null && Number.isFinite(Number(ov.targetRpe))) {
           current.targetRpe = Math.max(5, Math.min(9.5, Math.round(Number(ov.targetRpe) * 2) / 2));
+          if (typeof current.dose === "string" && /\b(?:target\s+RPE|RPE)\s+\d+(?:\.\d+)?\b/i.test(current.dose)) {
+            current.dose = current.dose.replace(
+              /\b(target\s+RPE|RPE)\s+\d+(?:\.\d+)?\b/gi,
+              (_, label) => `${label} ${current.targetRpe}`,
+            );
+          }
         }
         if (ov.targetLoadKg != null && Number.isFinite(Number(ov.targetLoadKg))) {
-          const snapped = snapLoadToInventory(
-            Number(ov.targetLoadKg),
-            current.loadEquipId || "plates",
-            profile.inventory,
-            { pair: Boolean(current.loadPair) },
-          );
+          const loadEquip = current.loadEquipment || null;
+          const loadOpts = {
+            singlePlate: Boolean(current.loadSinglePlate),
+            pair: Boolean(current.loadPair),
+          };
+          const rawLoadKg = Number(ov.targetLoadKg);
+          const isHang = !loadEquip && isFingerHangExercise(targetId);
+          const snapped = isHang
+            ? (rawLoadKg > 0
+                ? (activeGearSet.has("plates")
+                    ? snapLoadToInventory(rawLoadKg, "plates", profile.inventory, loadOpts)
+                    : Math.min(80, Math.round(rawLoadKg * 2) / 2))
+                : Math.max(-50, Math.round(rawLoadKg * 2) / 2))
+            : snapLoadToInventory(
+                rawLoadKg,
+                loadEquip || "plates",
+                profile.inventory,
+                loadOpts,
+              );
           current.targetLoadKg = snapped;
-          if (current.loadEquipId) {
-            current.loadDisplay = formatLoadDisplay(snapped, current.loadEquipId, {
-              pair: Boolean(current.loadPair),
-            });
+          if (loadEquip) {
+            current.recommendedLoadKg = snapped;
+            const loadDisplay = formatLoadDisplay(snapped, loadEquip, loadOpts);
+            const prefix = current.vestLoaded ? `Weighted vest (${loadDisplay})` : loadDisplay;
+            const prevDisplay = current.loadDisplay;
+            current.loadDisplay = loadDisplay;
+            const nextDose = String(current.dose || "");
+            if (/^Weighted vest \([^)]+\): /.test(nextDose)) {
+              current.dose = nextDose.replace(/^Weighted vest \([^)]+\): /, `${prefix}: `);
+            } else if (prevDisplay && nextDose.startsWith(`${prevDisplay}: `)) {
+              current.dose = `${prefix}: ${nextDose.slice(prevDisplay.length + 2)}`;
+            } else if (loadDisplay) {
+              current.dose = `${prefix}: ${nextDose}`;
+            }
+          } else if (isHang) {
+            current.recommendedLoadKg = snapped;
+            const bw = Number(profile.benchmarks?.bodyweightKg) || 70;
+            current.recommendedLoadPctBw = Math.round((snapped / bw) * 100);
+            const recipe = snapped > 0 ? formatPlateRecipe(snapped, profile.inventory, activeGearSet) : "";
+            if (recipe) current.loadRecipe = recipe;
+            else delete current.loadRecipe;
+            const hangLoadLabel =
+              snapped > 0 ? `+${snapped} kg` : snapped < 0 ? `${snapped} kg assisted` : "bodyweight";
+            const nextDose = String(current.dose || "");
+            const loadParenRe =
+              /\((?:[+-]?\d+(?:\.\d+)?(?:%\s*BW|\s*kg)(?:\s+assisted)?|bodyweight|70[–-]75%\s*max)(\s*(?:,[^)]*)?)\)/i;
+            if (loadParenRe.test(nextDose)) {
+              current.dose = nextDose.replace(loadParenRe, (_, tail) => `(${hangLoadLabel}${tail || ""})`);
+            } else if (nextDose) {
+              current.dose = /[.;]/.test(nextDose)
+                ? nextDose.replace(/([.;])/, ` (${hangLoadLabel})$1`)
+                : `${nextDose} (${hangLoadLabel})`;
+            }
           }
         }
         if (ov.reason) {
@@ -371,6 +643,7 @@ export function validateAndRepairTailoring({
         }
         cleanOverrides[key] = {
           replaceId: targetId !== ex.id ? targetId : undefined,
+          vestLoaded: vestAllowed ? true : undefined,
           sets: ov.sets != null ? current.targetSets : undefined,
           targetRpe: ov.targetRpe != null ? current.targetRpe : undefined,
           targetLoadKg: ov.targetLoadKg != null ? current.targetLoadKg : undefined,
@@ -385,7 +658,7 @@ export function validateAndRepairTailoring({
   });
 
   return {
-    session: { ...session, blocks: nextBlocks },
+    session: { ...workingSession, blocks: nextBlocks },
     stationOverrides: cleanOverrides,
     guardrailsApplied: [...new Set(guardrailsApplied)],
     repairs,
@@ -395,23 +668,37 @@ export function validateAndRepairTailoring({
 }
 
 /**
- * Ensures explicitly requested equipment (e.g. "pinch", "bm2000", "kettlebells")
+ * Ensures explicitly requested equipment (e.g. "pinch", "bm2000", "kettlebells", "box")
  * actually appears in the Main block when safe and compatible.
  */
 export function ensureRequestedEquipmentInSession({
   session,
   stationOverrides = {},
-  requestedGear = [],
+  requestedGear,
+  mustIncludeGear,
   effortId = "standard",
   variantId = "classic",
   state = {},
-  sessionGear = [],
+  sessionGear,
+  activeGearSet,
   checkIn = {},
   now = Date.now(),
 } = {}) {
-  const reqList = [...new Set((Array.isArray(requestedGear) ? requestedGear : []).filter(Boolean))];
+  const rawReq = Array.isArray(requestedGear)
+    ? requestedGear
+    : Array.isArray(mustIncludeGear)
+      ? mustIncludeGear
+      : [];
+  const reqList = [...new Set(rawReq.filter(Boolean))];
+  const resolvedGearList = Array.isArray(sessionGear)
+    ? sessionGear
+    : activeGearSet instanceof Set
+      ? [...activeGearSet]
+      : Array.isArray(activeGearSet)
+        ? activeGearSet
+        : [];
   if (!reqList.length || !session?.blocks?.[1]?.exercises?.length) {
-    return { stationOverrides, addedChanges: [] };
+    return { session, stationOverrides, addedChanges: [] };
   }
 
   const profile = createDefaultProfile(state.profile || {});
@@ -475,12 +762,91 @@ export function ensureRequestedEquipmentInSession({
         title: `Added ${eqId === "bm2000" ? "Beastmaker 2000" : "Beastmaker 1000"} hang`,
         detail: "Matched your fingerboard request",
       });
-    } else if (["kettlebells", "dumbbells", "bar", "band", "pulley"].includes(eqId)) {
+    } else if (eqId === "vest") {
+      const hasVest = mainList.some((e) => e.vestLoaded || e.loadEquipment === "vest" || inferRequiredEquip(e).includes("vest"));
+      if (hasVest) continue;
+      const eligibleIdx = mainList.findIndex((e, idx) => {
+        if (nextOverrides[`1:${idx}`]?.replaceId) return false;
+        if (!VEST_UPPER_IDS.has(e.id) && !VEST_LOWER_IDS.has(e.id)) return false;
+        const prof = EXERCISE_PROFILES[e.id];
+        if (prof?.stressZones?.some((z) => soreZones.has(z))) return false;
+        return true;
+      });
+      if (eligibleIdx >= 0) {
+        nextOverrides[`1:${eligibleIdx}`] = {
+          ...(nextOverrides[`1:${eligibleIdx}`] || {}),
+          vestLoaded: true,
+          reason: "Added weighted vest load as requested",
+        };
+        addedChanges.push({
+          kind: "session",
+          title: `Weighted ${mainList[eligibleIdx].name}`,
+          detail: "Matched weighted vest request",
+        });
+      } else {
+        const gearWithVest = new Set([...resolvedGearList, "vest"]);
+        const preferredVestIds = [
+          "push-up",
+          "tempo-push-up",
+          "pike-push-up",
+          "split-squat",
+          "reverse-lunge",
+          "bodyweight-squat",
+          "bulgarian-split-squat",
+          "strict-pull-up",
+          "bar-dip",
+          "chin-up",
+        ];
+        let cand = null;
+        for (const prefId of preferredVestIds) {
+          const ex = getExerciseById(prefId);
+          if (!ex || usedIds.has(ex.id)) continue;
+          if (!isExerciseCompatibleWithGear(ex, gearWithVest)) continue;
+          const prof = EXERCISE_PROFILES[ex.id];
+          if (prof?.stressZones?.some((z) => soreZones.has(z))) continue;
+          cand = ex;
+          break;
+        }
+        if (!cand) {
+          cand = getExerciseCatalog().find((ex) => {
+            if (usedIds.has(ex.id)) return false;
+            if (!VEST_UPPER_IDS.has(ex.id) && !VEST_LOWER_IDS.has(ex.id)) return false;
+            if (!isExerciseCompatibleWithGear(ex, gearWithVest)) return false;
+            const prof = EXERCISE_PROFILES[ex.id];
+            if (prof?.stressZones?.some((z) => soreZones.has(z))) return false;
+            return true;
+          });
+        }
+        if (cand) {
+          const idx = pickReplaceIdx(
+            (e) =>
+              isFingerHangExercise(e.id) ||
+              inferRequiredEquip(e).includes("pinch") ||
+              e.id === "wall-handstand" ||
+              e.id === "wall-handstand-shift" ||
+              e.id === "handstand-step",
+          );
+          nextOverrides[`1:${idx}`] = {
+            ...(nextOverrides[`1:${idx}`] || {}),
+            replaceId: cand.id,
+            vestLoaded: true,
+            reason: "Included weighted vest exercise as requested",
+          };
+          usedIds.add(cand.id);
+          addedChanges.push({
+            kind: "session",
+            title: `Added ${cand.name} (Weighted vest)`,
+            detail: "Matched weighted vest request",
+          });
+        }
+      }
+    } else if (["kettlebells", "dumbbells", "bar", "band", "pulley", "bench", "plates", "box"].includes(eqId)) {
       const hasEq = mainList.some((e) => inferRequiredEquip(e).includes(eqId));
       if (hasEq) continue;
       const cand = getExerciseCatalog().find((ex) => {
         if (usedIds.has(ex.id)) return false;
         if (!inferRequiredEquip(ex).includes(eqId)) return false;
+        if (eqId === "bench" && !resolvedGearList.includes("dumbbells") && ex.id.startsWith("db-")) return false;
         const prof = EXERCISE_PROFILES[ex.id];
         if (prof?.pattern === "mobility") return false;
         if (prof?.stressZones?.some((z) => soreZones.has(z))) return false;
@@ -503,5 +869,19 @@ export function ensureRequestedEquipmentInSession({
     }
   }
 
-  return { stationOverrides: nextOverrides, addedChanges };
+  if (!addedChanges.length) {
+    return { session, stationOverrides: nextOverrides, addedChanges };
+  }
+  const gearForRepair = resolvedGearList.length
+    ? [...new Set([...resolvedGearList, ...reqList])]
+    : [...new Set([...reqList, ...mainList.flatMap((e) => inferRequiredEquip(e))])];
+  const repaired = validateAndRepairTailoring({
+    session,
+    stationOverrides: nextOverrides,
+    state,
+    sessionGear: gearForRepair,
+    checkIn,
+    now,
+  });
+  return { session: repaired.session, stationOverrides: nextOverrides, addedChanges };
 }

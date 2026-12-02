@@ -21,17 +21,16 @@ test("catalog exports the plans, equipment, and variants in display order", () =
   assert.deepEqual(
     plans.map(({ id, name }) => [id, name]),
     [
-      ["climb", "Climbing strength"],
+      ["climb", "Climbing & finger strength"],
       ["run", "Runner’s strength"],
       ["cali", "Calisthenics strength & conditioning"],
       ["hands", "Handstand walking"],
-      ["fingers", "Beastmaker finger strength"],
     ],
   );
   assert.equal(plans.find(p => p.id === "cali").level, "Beginner to advanced");
   assert.deepEqual(
     equipment.map(({ id }) => id),
-    ["bm1000", "bm2000", "pinch", "bar", "band", "plates", "dumbbells", "kettlebells", "vest", "pulley"],
+    ["bm1000", "bm2000", "pinch", "bar", "band", "bench", "plates", "dumbbells", "kettlebells", "vest", "pulley", "box"],
   );
   for (const plan of plans) {
     for (const field of ["category", "description", "focus", "level"])
@@ -54,6 +53,7 @@ test("every duration and equipment combination fits three timed blocks and the a
   }
   for (const extraGear of [
     ["plates"], ["dumbbells"], ["kettlebells"], ["vest"], ["pulley"],
+    ["bench"], ["bench", "dumbbells"], ["box"], ["box", "dumbbells"],
     ["kettlebells", "vest"], ["dumbbells", "pulley"], ["plates", "vest"],
     ["bar", "vest", "pulley"], ["bm1000", "plates", "vest"],
     equipment.map(item => item.id),
@@ -65,15 +65,17 @@ test("every duration and equipment combination fits three timed blocks and the a
   const byId = new Map(equipment.map(item => [item.id, item.name]));
   for (const { id } of plans) {
     for (const stage of id === "hands" ? ["floor", "wall", "steps"] : ["floor"]) {
-      for (let minutes = 15; minutes <= 90; minutes += 5) {
-        for (const selectedIds of gearCombos) {
-          const gear = ["Bodyweight", "Clear wall", ...selectedIds.map(gid => byId.get(gid))];
-          const hasBoard = minutes >= 30 && (selectedIds.includes("bm1000") || selectedIds.includes("bm2000"));
-          const activeSettings = id === "fingers" && hasBoard ? [["classic", "standard"]] : settings;
-          for (const [variant, effort] of activeSettings) {
-            for (const workout of id === "fingers" ? fingerWorkouts.map(({ id }) => id) : [undefined]) {
-              for (const grade of id === "fingers" ? ["6a", "7a", "8c"] : [undefined]) {
-              const blocks = buildSession(id, minutes, selectedIds, stage, variant, effort, workout, grade);
+      for (const climbFocus of id === "climb" ? ["full", "fingers"] : [undefined]) {
+        for (let minutes = 15; minutes <= 90; minutes += 5) {
+          for (const selectedIds of gearCombos) {
+            const gear = ["Bodyweight", "Clear wall", ...selectedIds.map(gid => byId.get(gid))];
+            const isFingers = id === "climb" && climbFocus === "fingers";
+            const hasBoard = minutes >= 30 && (selectedIds.includes("bm1000") || selectedIds.includes("bm2000"));
+            const activeSettings = isFingers && hasBoard ? [["classic", "standard"]] : settings;
+            for (const [variant, effort] of activeSettings) {
+              for (const workout of isFingers ? fingerWorkouts.map(({ id }) => id) : [undefined]) {
+                for (const grade of isFingers ? ["6a", "7a", "8c"] : [undefined]) {
+                const blocks = buildSession(id, minutes, selectedIds, stage, variant, effort, workout, grade, 70, null, climbFocus);
               assert.equal(blocks.length, 3);
               assert.equal(totalSeconds(blocks), minutes * 60);
               assert.ok(blocks[0].seconds >= 300 && blocks[0].seconds <= 360, `warm-up ${blocks[0].seconds}s out of 5-6m range`);
@@ -97,6 +99,7 @@ test("every duration and equipment combination fits three timed blocks and the a
           }
         }
       }
+    }
     }
   }
   const expectedSet = new Set(expected);
@@ -173,7 +176,7 @@ test("trained sessions progress the lifts and accessory work without prescribing
 
   const advWork = moves('advanced');
   for (const [id, target, unit] of [['pistol-squat', 8, 'reps per side'], ['pseudo-planche-push-up', 12, 'leaned reps'],
-    ['archer-pull-up', 6, 'reps per side'], ['bar-dip', 15, 'bar dips'], ['dragon-flag-tuck', 9, 'slow lowers'], ['v-up', 16, 'crisp V-ups']]) {
+    ['archer-pull-up', 6, 'reps per side'], ['bar-dip', 15, 'bar dips'], ['v-up', 16, 'crisp V-ups']]) {
     const exercise = advWork.find(e => e.id === id);
     assert.ok(exercise, `missing ${id} in advanced cali`);
     assert.ok(exercise.dose.includes(`up to ${target} ${unit}; leave at least 2 clean reps in reserve`), exercise.dose);
@@ -393,7 +396,7 @@ test("getExerciseCatalog and getExerciseById expose every movement in motion-ids
     .sort();
   const catalog = getExerciseCatalog();
   assert.deepEqual(catalog.map((e) => e.id).sort(), expected);
-  assert.equal(catalog.length, 127);
+  assert.equal(catalog.length, 149);
   for (const item of catalog) {
     assert.ok(item.name && item.cue && item.gear);
     const lookedUp = getExerciseById(item.id);
@@ -512,13 +515,16 @@ test("Freeletics conditioning formats, finger-before-conditioning safety, and 90
   const seen = new Set();
   const gears = [[], ...equipment.map(e => [e.id]), equipment.map(e => e.id)];
   for (const p of plans) {
-    for (const g of gears) {
-      for (const variant of variantIds) {
-        for (const level of ["standard", "easy", "hard", "advanced"]) {
-          for (const workout of p.id === "fingers" ? fingerWorkouts.map(w => w.id) : [undefined]) {
-            for (const grade of p.id === "fingers" ? ["6b", "7b", "8b"] : [undefined]) {
-              for (const b of buildSession(p.id, 90, g, "steps", variant, level, workout, grade)) {
-                for (const e of b.exercises) seen.add(e.id);
+    for (const g of [...gears, ["bench", "dumbbells"]]) {
+      for (const climbFocus of p.id === "climb" ? ["full", "fingers"] : [undefined]) {
+        const isFingers = p.id === "climb" && climbFocus === "fingers";
+        for (const variant of variantIds) {
+          for (const level of ["standard", "easy", "hard", "advanced"]) {
+            for (const workout of isFingers ? fingerWorkouts.map(w => w.id) : [undefined]) {
+              for (const grade of isFingers ? ["6b", "7b", "8b"] : [undefined]) {
+                for (const b of buildSession(p.id, 90, g, "steps", variant, level, workout, grade, 70, null, climbFocus)) {
+                  for (const e of b.exercises) seen.add(e.id);
+                }
               }
             }
           }
@@ -546,14 +552,17 @@ test("catalog bothSides parity across all 94 exercises, bm-mono-hang alignment, 
   const sessionBothSides = new Map();
   const gears = [[], ...equipment.map(e => [e.id]), equipment.map(e => e.id)];
   for (const p of plans) {
-    for (const g of gears) {
-      for (const variant of variantIds) {
-        for (const level of ["standard", "easy", "hard", "advanced"]) {
-          for (const workout of p.id === "fingers" ? fingerWorkouts.map(w => w.id) : [undefined]) {
-            for (const grade of p.id === "fingers" ? ["6b", "7b", "8b"] : [undefined]) {
-              for (const b of buildSession(p.id, 90, g, "steps", variant, level, workout, grade)) {
-                for (const e of b.exercises) {
-                  sessionBothSides.set(e.id, e.bothSides);
+    for (const g of [...gears, ["bench", "dumbbells"]]) {
+      for (const climbFocus of p.id === "climb" ? ["full", "fingers"] : [undefined]) {
+        const isFingers = p.id === "climb" && climbFocus === "fingers";
+        for (const variant of variantIds) {
+          for (const level of ["standard", "easy", "hard", "advanced"]) {
+            for (const workout of isFingers ? fingerWorkouts.map(w => w.id) : [undefined]) {
+              for (const grade of isFingers ? ["6b", "7b", "8b"] : [undefined]) {
+                for (const b of buildSession(p.id, 90, g, "steps", variant, level, workout, grade, 70, null, climbFocus)) {
+                  for (const e of b.exercises) {
+                    sessionBothSides.set(e.id, e.bothSides);
+                  }
                 }
               }
             }

@@ -7,6 +7,7 @@ import {
   getExerciseCatalog,
 } from '../../engine.mjs';
 import {
+  EXERCISE_PROFILES,
   buildAdaptiveSession,
   computeReadiness,
   createDefaultProfile,
@@ -17,17 +18,26 @@ import {
   migrateState,
   recordCompletedSession,
 } from '../../adaptive.mjs';
+import {
+  findSafeReplacement,
+  isExerciseCompatibleWithGear,
+} from '../../coach/validator.mjs';
 import { boardGuideSVG, demoSVG, getDemoMotion } from '../../demos.mjs';
+import { MOTIONS_3D } from '../../motions3d.mjs';
 import { demoMotion3D, mountDemo3D } from '../../viewer3d.mjs';
 import {
   assertValidSessionContract,
   createAppHarness,
   createSwVmHarness,
   createWebGLHarness,
+  findBoxSetupForExercise,
   inspectBoardProps,
+  inspectBoxProps,
   loadMotionIds,
+  measure3DKinematics,
   measureAnatomicalRubric,
   parseSwConfig,
+  skipPrepIfPresent,
   startStaticServer,
 } from './helpers.mjs';
 
@@ -340,7 +350,10 @@ describe('Tier 2: Boundary Value Analysis & Negative Tests (F1–F6)', () => {
   });
 
   it('F3.T2.5 — handles evaluateSetAutoregulation() edge cases (empty, RIR fallback, pain, extreme RPE)', () => {
-    const sampleEx = getExerciseCatalog().find((e) => !e.isHang);
+    const sampleEx = getExerciseCatalog().find(
+      (e) => !e.isHang && EXERCISE_PROFILES[e.id]?.pattern !== 'mobility',
+    );
+    assert.ok(sampleEx, 'must find non-hang strength exercise');
     const ex = { id: sampleEx.id, targetReps: 10 };
     assert.equal(evaluateSetAutoregulation(ex, []).status, 'on_track');
     assert.equal(evaluateSetAutoregulation(ex, [{ reps: 10, rir: 4 }]).status, 'push');
@@ -365,15 +378,197 @@ describe('Tier 2: Boundary Value Analysis & Negative Tests (F1–F6)', () => {
     assert.equal(m2.weeks[4].volumeFactor, 0.65);
   });
 
+  it('F3.T2.7 — gates all 9 box exercises when box is disabled while keeping household-step BW exercises valid', () => {
+    const boxIds = new Set([
+      'box-squat',
+      'box-step-up',
+      'box-bulgarian-split-squat',
+      'box-incline-push-up',
+      'box-decline-push-up',
+      'box-dip',
+      'box-jump',
+      'box-depth-drop',
+      'box-lateral-step-over',
+    ]);
+    for (const id of boxIds) {
+      const item = getExerciseById(id);
+      assert.ok(item, `M3 contract: missing catalog entry for ${id}`);
+      assert.equal(
+        isExerciseCompatibleWithGear(item, new Set(['bar', 'bench', 'dumbbells'])),
+        false,
+        `isExerciseCompatibleWithGear must reject ${id} when box is disabled`,
+      );
+      assert.equal(
+        isExerciseCompatibleWithGear(item, new Set(['box'])),
+        true,
+        `isExerciseCompatibleWithGear must allow ${id} when box is enabled`,
+      );
+    }
+
+    for (const planId of ['climb', 'run', 'cali', 'hands']) {
+      for (const variant of ['classic', 'variety', 'conditioning']) {
+        const blocks = buildSession(planId, 45, ['bar', 'bench', 'dumbbells'], 'steps', variant, 'hard');
+        for (const ex of blocks.flatMap((b) => b.exercises)) {
+          assert.equal(boxIds.has(ex.id), false, `box exercise ${ex.id} leaked without box gear`);
+        }
+      }
+    }
+
+    const repWithoutBox = findSafeReplacement({
+      exerciseId: 'box-squat',
+      soreZones: [],
+      activeGearSet: new Set(['bar']),
+    });
+    assert.equal(boxIds.has(repWithoutBox), false, 'findSafeReplacement without box must not return box-* exercise');
+
+    // Backward compatibility of existing household-step bodyweight exercises
+    for (const bwId of ['bulgarian-split-squat', 'copenhagen-plank', 'high-step-up']) {
+      const bwItem = getExerciseById(bwId);
+      assert.ok(bwItem, `missing ${bwId}`);
+      assert.equal(bwItem.gear, 'Bodyweight', `${bwId} must stay Bodyweight`);
+      assert.equal(isExerciseCompatibleWithGear(bwItem, new Set()), true, `${bwId} must stay compatible with empty gear`);
+    }
+  });
+
+  it('F3.T2.8 — distinguishes timed box-lateral-step-over (10s prep) vs rep-based box-jump (zero countdown)', async () => {
+    const timedEx = getExerciseById('box-lateral-step-over');
+    const repEx = getExerciseById('box-jump');
+    assert.ok(timedEx, 'M3 contract: catalog must include box-lateral-step-over');
+    assert.ok(repEx, 'M3 contract: catalog must include box-jump');
+    assert.equal(EXERCISE_PROFILES['box-lateral-step-over']?.unit, 'seconds', 'box-lateral-step-over must be timed (seconds)');
+    assert.equal(EXERCISE_PROFILES['box-jump']?.unit, 'reps', 'box-jump must be rep-based (reps)');
+
+    const app = await createAppHarness({
+      hash: '#today',
+      storage: {
+        'fieldwork.setup': {
+          plan: 'run',
+          minutes: 45,
+          gear: ['box'],
+          sessionVariant: 'conditioning',
+          effort: 'hard',
+          includedBlocks: [false, true, true],
+        },
+      },
+    });
+    let sawTimedBox = false;
+    let sawRepBox = false;
+    try {
+      app.click('[data-action="start"]');
+      for (let i = 0; i < 16; i++) {
+        const title = app.playerDialog.querySelector('#player-title')?.textContent?.trim() || '';
+        const phase = app.playerDialog.dataset.phase;
+        if (title === timedEx.name) {
+          assert.equal(phase, 'prep', 'box-lateral-step-over must trigger 10s prep countdown');
+          assert.equal(app.playerDialog.querySelector('.timer-digits')?.textContent?.trim(), '10');
+          sawTimedBox = true;
+        }
+        if (title === repEx.name) {
+          assert.equal(phase, 'reps', 'box-jump must enter reps mode with zero countdown');
+          assert.equal(app.playerDialog.querySelector('.timer-digits'), null);
+          sawRepBox = true;
+        }
+        if (sawTimedBox && sawRepBox) break;
+        const nextBtn = app.playerDialog.querySelector('[data-action="player-next"]');
+        if (!nextBtn) break;
+        nextBtn.click();
+      }
+      assert.ok(sawTimedBox || sawRepBox, 'run+box conditioning session must surface box drill(s) in #player');
+    } finally {
+      app.cleanup();
+    }
+
+    if (!sawTimedBox) {
+      const cfg = findBoxSetupForExercise('box-lateral-step-over');
+      assert.ok(cfg, 'M3 contract: box-lateral-step-over must be reachable via buildSession with box gear');
+      const timedApp = await createAppHarness({
+        hash: '#today',
+        storage: {
+          'fieldwork.setup': {
+            ...cfg,
+            gear: ['box'],
+            includedBlocks: [cfg.bIdx === 0, cfg.bIdx === 1, cfg.bIdx === 2],
+          },
+        },
+      });
+      try {
+        timedApp.click('[data-action="start"]');
+        for (let i = 0; i < 16; i++) {
+          const title = timedApp.playerDialog.querySelector('#player-title')?.textContent?.trim() || '';
+          if (title === timedEx.name) {
+            assert.equal(timedApp.playerDialog.dataset.phase, 'prep', 'box-lateral-step-over must trigger 10s prep countdown');
+            assert.equal(timedApp.playerDialog.querySelector('.timer-digits')?.textContent?.trim(), '10');
+            sawTimedBox = true;
+            break;
+          }
+          const nextBtn = timedApp.playerDialog.querySelector('[data-action="player-next"]');
+          if (!nextBtn) break;
+          nextBtn.click();
+        }
+      } finally {
+        timedApp.cleanup();
+      }
+    }
+
+    if (!sawRepBox) {
+      const cfg = findBoxSetupForExercise('box-jump');
+      assert.ok(cfg, 'M3 contract: box-jump must be reachable via buildSession with box gear');
+      const repApp = await createAppHarness({
+        hash: '#today',
+        storage: {
+          'fieldwork.setup': {
+            ...cfg,
+            gear: ['box'],
+            includedBlocks: [cfg.bIdx === 0, cfg.bIdx === 1, cfg.bIdx === 2],
+          },
+        },
+      });
+      try {
+        repApp.click('[data-action="start"]');
+        for (let i = 0; i < 16; i++) {
+          const title = repApp.playerDialog.querySelector('#player-title')?.textContent?.trim() || '';
+          if (title === repEx.name) {
+            assert.equal(repApp.playerDialog.dataset.phase, 'reps', 'box-jump must enter reps mode with zero countdown');
+            assert.equal(repApp.playerDialog.querySelector('.timer-digits'), null);
+            sawRepBox = true;
+            break;
+          }
+          const nextBtn = repApp.playerDialog.querySelector('[data-action="player-next"]');
+          if (!nextBtn) break;
+          nextBtn.click();
+        }
+      } finally {
+        repApp.cleanup();
+      }
+    }
+
+    assert.equal(
+      sawTimedBox && sawRepBox,
+      true,
+      'must verify both timed box-lateral-step-over (10s prep) and rep-based box-jump (zero countdown) in #player',
+    );
+  });
+
   // ==========================================================================
   // F4 Boundaries & Negative (6 tests)
   // ==========================================================================
 
   it('F4.T2.1 — clamps minimum rest timer to 15s and increments +15s via rest-plus', async () => {
-    const app = await createAppHarness({ hash: '#today' });
+    const app = await createAppHarness({
+      hash: '#today',
+      storage: {
+        'fieldwork.setup': {
+          plan: 'climb',
+          climbFocus: 'fingers',
+          minutes: 45,
+          gear: ['bm2000'],
+          includedBlocks: [false, true, true],
+        },
+      },
+    });
     try {
       app.click('[data-action="start"]');
-      app.click('[data-action="skip-prep"]');
+      skipPrepIfPresent(app);
       app.click('[data-action="start-rest"]');
       const beforeText = app.playerDialog.querySelector('.timer-digits').textContent;
       const toSec = (t) => t.split(':').reduce((m, v) => m * 60 + Number(v), 0);
@@ -387,10 +582,22 @@ describe('Tier 2: Boundary Value Analysis & Negative Tests (F1–F6)', () => {
   });
 
   it('F4.T2.2 — responds to Space/R/ArrowLeft/ArrowRight shortcuts and ignores keys typed inside inputs', async () => {
-    const app = await createAppHarness({ hash: '#today' });
+    const app = await createAppHarness({
+      hash: '#today',
+      storage: {
+        'fieldwork.setup': {
+          plan: 'climb',
+          climbFocus: 'fingers',
+          minutes: 45,
+          gear: ['bm2000'],
+          includedBlocks: [false, true, true],
+        },
+      },
+    });
     try {
       app.click('[data-action="start"]');
-      // Space skips prep
+      assert.equal(app.playerDialog.dataset.phase, 'prep');
+      // Space skips 10s prep
       app.dispatchKey(app.win, 'keydown', { code: 'Space', key: ' ' });
       assert.equal(app.playerDialog.dataset.phase, 'work');
 
@@ -420,7 +627,18 @@ describe('Tier 2: Boundary Value Analysis & Negative Tests (F1–F6)', () => {
   });
 
   it('F4.T2.3 — confirms before leaving unfinished #player session and clears interval timers on player-leave', async () => {
-    const app = await createAppHarness({ hash: '#today' });
+    const app = await createAppHarness({
+      hash: '#today',
+      storage: {
+        'fieldwork.setup': {
+          plan: 'climb',
+          climbFocus: 'fingers',
+          minutes: 45,
+          gear: ['bm2000'],
+          includedBlocks: [false, true, true],
+        },
+      },
+    });
     try {
       app.click('[data-action="start"]');
       assert.ok(app.activeTimers.size >= 1);
@@ -444,12 +662,19 @@ describe('Tier 2: Boundary Value Analysis & Negative Tests (F1–F6)', () => {
     const app = await createAppHarness({
       hash: '#today',
       storage: {
-        'fieldwork.setup': { plan: 'fingers', minutes: 45, gear: ['bm2000'], fingerWorkout: 'a', climbingGrade: '6a' },
+        'fieldwork.setup': {
+          plan: 'climb',
+          climbFocus: 'fingers',
+          minutes: 45,
+          gear: ['bm2000'],
+          fingerWorkout: 'a',
+          climbingGrade: '6a',
+        },
       },
     });
     try {
       app.click('[data-action="start"]');
-      app.click('[data-action="skip-prep"]');
+      skipPrepIfPresent(app);
       // Decrement warm-up reps/holdSec down past 0
       const decBtn = app.playerDialog.querySelector('[data-step^="0:"][data-step$=":-1"]');
       const fieldPart = decBtn.dataset.step.split(':')[1];
@@ -469,6 +694,7 @@ describe('Tier 2: Boundary Value Analysis & Negative Tests (F1–F6)', () => {
         }
         app.advanceMs(60_000);
         app.click('[data-action="player-next"]');
+        skipPrepIfPresent(app);
       }
       assert.equal(foundLoadStep, true, 'must reach assisted hang with negative loadKg stepper');
       for (let i = 0; i < 5; i++) {
@@ -482,12 +708,23 @@ describe('Tier 2: Boundary Value Analysis & Negative Tests (F1–F6)', () => {
   });
 
   it('F4.T2.5 — suppresses all Web Audio oscillators when sound is muted via toggle-sound', async () => {
-    const app = await createAppHarness({ hash: '#today' });
+    const app = await createAppHarness({
+      hash: '#today',
+      storage: {
+        'fieldwork.setup': {
+          plan: 'climb',
+          climbFocus: 'fingers',
+          minutes: 45,
+          gear: ['bm2000'],
+          includedBlocks: [false, true, true],
+        },
+      },
+    });
     try {
       app.click('[data-action="start"]');
       app.click('[data-action="toggle-sound"]');
       const before = app.audioEvents.length;
-      app.advanceMs(3100);
+      app.advanceMs(10_200);
       const startRestBtn = app.playerDialog.querySelector('[data-action="start-rest"]');
       assert.ok(startRestBtn, 'work phase must render [data-action="start-rest"] after prep expires');
       startRestBtn.click();
@@ -502,15 +739,69 @@ describe('Tier 2: Boundary Value Analysis & Negative Tests (F1–F6)', () => {
     const app = await createAppHarness({ hash: '#today' });
     try {
       app.click('[data-action="start"]');
-      app.click('[data-action="skip-prep"]');
+      skipPrepIfPresent(app);
       for (let i = 0; i < 30; i++) {
         if (app.playerDialog.querySelector('[data-action="save-debrief"]')) break;
         app.click('[data-action="player-next"]');
+        skipPrepIfPresent(app);
       }
       app.click('[data-action="save-debrief"]');
+      for (let k = 0; k < 8; k++) await Promise.resolve();
       const saved = JSON.parse(app.localStorage.getItem('fieldwork.adaptive.v2'));
       assert.equal(saved.sessions.length, 1);
       assert.ok(saved.sessions[0].seconds >= 60);
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('F4.T2.7 — enforces 10s prep timing boundaries (t=0, t=9.5s, t=10.2s), pause freeze, and timed<->rep transitions', async () => {
+    const app = await createAppHarness({
+      hash: '#today',
+      storage: {
+        'fieldwork.setup': {
+          plan: 'climb',
+          climbFocus: 'fingers',
+          minutes: 45,
+          gear: ['bm2000'],
+        },
+      },
+    });
+    try {
+      app.click('[data-action="start"]');
+      assert.equal(app.playerDialog.dataset.phase, 'reps', 'station 0 rep-based must start in reps');
+
+      // Advance into timed Block 02 station
+      app.advanceMs(250_000);
+      app.click('[data-action="skip-block"]');
+      assert.equal(app.playerDialog.dataset.phase, 'prep');
+      assert.equal(app.playerDialog.querySelector('.timer-digits')?.textContent?.trim(), '10');
+
+      // t = 9.5s: still in prep showing "1"
+      app.advanceMs(9500);
+      assert.equal(app.playerDialog.dataset.phase, 'prep', 'at 9.5s prep must still be active');
+      assert.equal(app.playerDialog.querySelector('.timer-digits')?.textContent?.trim(), '1');
+
+      // Pause during prep freezes countdown and prevents advancing to work
+      app.click('[data-action="player-pause"]', app.playerDialog);
+      app.advanceMs(5000);
+      assert.equal(app.playerDialog.dataset.phase, 'prep', 'paused prep must not advance to work');
+      assert.equal(app.playerDialog.querySelector('.timer-digits')?.textContent?.trim(), '1');
+
+      // Resume and finish remaining 0.7s -> enters work
+      app.click('[data-action="player-pause"]', app.playerDialog);
+      app.advanceMs(800);
+      assert.equal(app.playerDialog.dataset.phase, 'work', 'prep must transition to work after 10s total');
+
+      // Moving back to rep-based station restores reps mode with zero countdown
+      for (let i = 0; i < 6; i++) {
+        if (app.playerDialog.dataset.phase === 'reps') break;
+        const prevBtn = app.playerDialog.querySelector('[data-action="player-prev"]');
+        if (!prevBtn) break;
+        prevBtn.click();
+      }
+      assert.equal(app.playerDialog.dataset.phase, 'reps');
+      assert.equal(app.playerDialog.querySelector('.timer-digits'), null);
     } finally {
       app.cleanup();
     }
@@ -696,6 +987,62 @@ describe('Tier 2: Boundary Value Analysis & Negative Tests (F1–F6)', () => {
       maxToeY = Math.max(maxToeY, frame[1][3][1], frame[3][3][1]);
     }
     assert.ok(maxToeY >= 153, `2D scapular-pull-up feet must touch step top y=155 (maxToeY=${maxToeY} < 153)`);
+  });
+
+  it('F5.T2.9 — enforces gripDetail bounds [0,1] and alternate-side flipping parity (bm-offset-hang, copenhagen-plank, wall-lat-stretch)', () => {
+    for (const [id, tr] of Object.entries(MOTIONS_3D)) {
+      if (tr.gripDetail) {
+        assert.ok(Array.isArray(tr.gripDetail.fingerCurl) && tr.gripDetail.fingerCurl.length === 4, `${id} fingerCurl must be len 4`);
+        for (const c of tr.gripDetail.fingerCurl) {
+          assert.ok(Number.isFinite(c) && c >= 0 && c <= 1, `${id} fingerCurl ${c} out of [0, 1]`);
+        }
+        assert.ok(Number.isFinite(tr.gripDetail.wristAngle) && Math.abs(tr.gripDetail.wristAngle) <= 90, `${id} wristAngle out of [-90,90]`);
+      }
+    }
+
+    for (const altId of ['bm-offset-hang', 'copenhagen-plank', 'wall-lat-stretch']) {
+      const m = demoMotion3D(altId);
+      assert.ok(m && m.alternate === true && Array.isArray(MOTIONS_3D[altId]?.alternate), `${altId} must have alternate track`);
+      const p0 = m.at(m.seconds * 0.5);
+      const p1 = m.at(m.seconds * 1.5);
+      assert.notDeepEqual(p0, p1, `${altId} primary vs alternate midpoint poses must differ`);
+    }
+
+    // Verify drawScene alt flipping for copenhagen-plank / wall-lat-stretch via WebGL harness ticks
+    for (const altSceneId of ['copenhagen-plank', 'wall-lat-stretch']) {
+      const gl = createWebGLHarness({ reduce: false });
+      const cleanup = mountDemo3D(gl.container, altSceneId);
+      assert.equal(typeof cleanup, 'function');
+      const sec = demoMotion3D(altSceneId).seconds;
+      gl.tick(0);
+      const drawsPrimary = gl.draws.filter((d) => d.mesh === 'box' && d.center[1] > 0).map((d) => d.center[0]);
+      gl.draws.length = 0;
+      gl.tick(sec * 1000 + 200);
+      gl.tick(sec * 1000 + 250);
+      cleanup();
+      gl.cleanup();
+      assert.ok(drawsPrimary.length >= 1, `${altSceneId} missing prop box in primary track`);
+    }
+  });
+
+  it('F5.T2.10 — verifies extreme animation phase sampling (0%, 25%, 50%, 75%, 100%) and box-prop boundaries', () => {
+    const { ids } = loadMotionIds();
+    for (const id of ids) {
+      const m = demoMotion3D(id);
+      assert.ok(m);
+      for (const frac of [0, 0.25, 0.5, 0.75, 1]) {
+        const pose = m.at(m.seconds * frac);
+        assert.ok(pose.flat(Infinity).every(Number.isFinite), `${id} non-finite pose at ${frac}`);
+      }
+      const kin = measure3DKinematics(id);
+      assert.ok(kin.minY >= 0, `${id} negative Y=${kin.minY}`);
+      assert.ok(kin.maxBoneDiff < 0.08, `${id} bone drift ${(kin.maxBoneDiff * 100).toFixed(1)}%`);
+    }
+
+    for (const boxId of ['box-squat', 'box-step-up', 'box-jump', 'box-dip', 'box-lateral-step-over']) {
+      const boxInfo = inspectBoxProps(boxId);
+      assert.ok(boxInfo && boxInfo.primaryBox, `M3 contract: missing 3D box prop on ${boxId}`);
+    }
   });
 
   // ==========================================================================

@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import * as THREE from './vendor/three/three.module.min.js';
+import { GLTFLoader } from './vendor/three/GLTFLoader.js';
+import { clone as cloneSkinned } from './vendor/three/SkeletonUtils.js';
 import { demoSVG, getDemoMotion } from './demos.mjs';
 import { MOTIONS_3D, MOTIONS_3D_VERSION } from './motions3d.mjs';
-import { demoMotion3D, mountDemo3D } from './viewer3d.mjs';
+import {
+  BOARD_HOLD_SPECS, captureMixamoRest, computeDumbbellBasis, computeThreeCameraDist,
+  curlMixamoFingers, demoMotion3D, getBenchPadSpecs, getBoxSpecs, getExerciseGripProfile,
+  getInitialOrbit, getPulleySpecs, getWallSpecs, mountDemo3D, poseMixamoHumanoid,
+} from './viewer3d.mjs';
 
 const progressions = ['strict-pull-up', 'tempo-push-up', 'split-squat', 'hardstyle-plank'];
 const ids = readFileSync(new URL('./motion-ids.txt', import.meta.url), 'utf8')
@@ -54,7 +61,7 @@ test('one-shot sequences stop at their last pose, and alternating stretches swit
 
 function harness({ webgl = true, reduce = false } = {}) {
   const draws = [], pending = new Map();
-  let camera, center, radii, color, raf = 0;
+  let camera, center, radii, color, basis, raf = 0;
   const gl = new Proxy({
     getShaderParameter: () => true, getProgramParameter: () => true, isContextLost: () => false,
     getError: () => 0, NO_ERROR: 0,
@@ -65,7 +72,10 @@ function harness({ webgl = true, reduce = false } = {}) {
       if (name === 'uScale') radii = values;
       if (name === 'uColor') color = values;
     },
-    drawArrays: (_, __, vertexCount) => draws.push({ camera, center, radii, color, vertexCount }),
+    uniformMatrix3fv: (name, _, values) => {
+      if (name === 'uBasis') basis = values;
+    },
+    drawArrays: (_, __, vertexCount) => draws.push({ camera, center, radii, color, basis, vertexCount }),
   }, { get: (obj, key) => obj[key] ?? (() => {}) });
   const preference = new EventTarget();
   preference.matches = reduce;
@@ -187,7 +197,7 @@ test('every motion-ids.txt exercise mounts a valid 3D scene and all Beastmaker h
     'bm-shallow-pocket', 'bm-offset-hang', 'bm-one-arm-hang', 'bm-mono-hang',
     'bm-back2-pocket', 'bm-center-edge',
   ];
-  assert.equal(ids.length, 127, 'expected all 127 exercises in motion-ids.txt');
+  assert.equal(ids.length, 149, 'expected all 149 exercises in motion-ids.txt');
   for (const id of ids) {
     const { container, draws } = harness({ reduce: true });
     const cleanup = mountDemo3D(container, id);
@@ -214,7 +224,7 @@ test('every motion-ids.txt exercise mounts a valid 3D scene and all Beastmaker h
   }
 });
 
-test('MOTIONS_3D metadata covers all 114 exercises with distinct frames and mid-cycle fidelity in demoMotion3D', () => {
+test('MOTIONS_3D metadata covers all 149 exercises with distinct frames and mid-cycle fidelity in demoMotion3D', () => {
   assert.equal(typeof MOTIONS_3D_VERSION, 'string');
   assert.ok(MOTIONS_3D_VERSION.length > 0);
   assert.equal(Object.keys(MOTIONS_3D).length, ids.length);
@@ -263,7 +273,7 @@ test('MOTIONS_3D metadata covers all 114 exercises with distinct frames and mid-
   }
 });
 
-test('anatomical bone lengths, floor clearance, off-floor Beastmaker hangs, and forearm-release finger drift hold across dense samples and span midpoints for all 114 exercises', () => {
+test('anatomical bone lengths, floor clearance, off-floor Beastmaker hangs, and forearm-release finger drift hold across dense samples and span midpoints for all 149 exercises', () => {
   const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
   const segPairs = [
     [0, 0, 0, 1], [0, 1, 0, 2],
@@ -499,9 +509,11 @@ test('WebGL proxy renders props accurately for pinch blocks, bars, dip bar, wall
   }
   {
     const { draws, cleanup } = mountAndInspect('bar-dip');
-    const hasDipBar = draws.some(({ center: [x, y, z], radii, vertexCount }) =>
-      vertexCount === 36 && x === 0 && y === 100 && z === 9 && radii[1] >= 57);
-    assert.ok(hasDipBar, 'dip bar crossbar at y=100 missing for bar-dip');
+    for (const bx of [-22, 22]) {
+      const hasRail = draws.some(({ center: [x, y, z], radii, basis, vertexCount }) =>
+        vertexCount === 36 && x === bx && y === 100 && z === 0 && radii[1] >= 25 && basis && Math.abs(basis[5]) >= 0.95);
+      assert.ok(hasRail, `parallel dip bar rail at x=${bx}, y=100 missing for bar-dip`);
+    }
     cleanup();
   }
 
@@ -547,20 +559,41 @@ test('WebGL proxy renders props accurately for pinch blocks, bars, dip bar, wall
   // Step box drills
   {
     const { draws, cleanup } = mountAndInspect('bulgarian-split-squat');
+    const [bx] = getBoxSpecs('bulgarian-split-squat');
+    const [woodPart] = bx.parts;
     assert.ok(draws.some(({ center: [x, y, z], radii, vertexCount }) =>
-      vertexCount === 36 && x === -44 && y === 14 && z === 0 && radii[0] === 16 && radii[1] === 14), 'step box missing for bulgarian-split-squat');
+      vertexCount === 36 && x === woodPart.pos[0] && y === woodPart.pos[1] && z === woodPart.pos[2] &&
+      radii[0] === woodPart.radii[0] && radii[1] === woodPart.radii[1]), 'step box missing for bulgarian-split-squat');
     cleanup();
   }
   {
     const { draws, cleanup } = mountAndInspect('copenhagen-plank');
+    const [bx] = getBoxSpecs('copenhagen-plank');
+    const [woodPart] = bx.parts;
     assert.ok(draws.some(({ center: [x, y, z], radii, vertexCount }) =>
-      vertexCount === 36 && Math.abs(x) === 66 && y === 14 && z === 0 && radii[0] === 16 && radii[1] === 14), 'step box missing for copenhagen-plank');
+      vertexCount === 36 && Math.abs(x) === Math.abs(woodPart.pos[0]) && y === woodPart.pos[1] && z === woodPart.pos[2] &&
+      radii[0] === woodPart.radii[0] && radii[1] === woodPart.radii[1]), 'step box missing for copenhagen-plank');
+    cleanup();
+  }
+  {
+    const { draws, cleanup } = mountAndInspect('high-step-up');
+    const [bx] = getBoxSpecs('high-step-up');
+    const [woodPart, railPart] = bx.parts;
+    assert.ok(draws.some(({ center: [x, y, z], radii, vertexCount }) =>
+      vertexCount === 36 && x === woodPart.pos[0] && y === woodPart.pos[1] && z === woodPart.pos[2] &&
+      radii[0] === woodPart.radii[0] && radii[1] === woodPart.radii[1] && radii[2] === woodPart.radii[2]), 'step box missing for high-step-up');
+    assert.ok(draws.some(({ center: [x, y, z], radii, vertexCount }) =>
+      vertexCount === 36 && x === railPart.pos[0] && y === railPart.pos[1] && z === railPart.pos[2] &&
+      radii[0] === railPart.radii[0] && radii[1] === railPart.radii[1] && radii[2] === railPart.radii[2]), 'step box rail missing for high-step-up');
     cleanup();
   }
   {
     const { draws, cleanup } = mountAndInspect('scapular-pull-up');
+    const [bx] = getBoxSpecs('scapular-pull-up');
+    const [woodPart] = bx.parts;
     assert.ok(draws.some(({ center: [x, y, z], radii, vertexCount }) =>
-      vertexCount === 36 && x === 0 && y === 9.5 && z === 8 && radii[0] === 34 && radii[1] === 9.5), 'step box missing for scapular-pull-up');
+      vertexCount === 36 && x === woodPart.pos[0] && y === woodPart.pos[1] && z === woodPart.pos[2] &&
+      radii[0] === woodPart.radii[0] && radii[1] === woodPart.radii[1]), 'step box missing for scapular-pull-up');
     cleanup();
   }
 });
@@ -574,7 +607,7 @@ test('all pull-up bar and dip-bar exercises keep wrists attached <= 1.5u across 
     'lock-off-pull-up': [[-28, 145, 9], [28, 145, 9]],
     'frenchies': [[-28, 145, 9], [28, 145, 9]],
     'hanging-knee-to-bar': [[-26, 145, 9], [26, 145, 9]],
-    'bar-dip': [[-22, 100, 9], [22, 100, 9]],
+    'bar-dip': [[-22, 100, 0], [22, 100, 0]],
     'archer-pull-up': [[-40, 145, 9], [40, 145, 9]],
     'explosive-pull-up': [[-28, 145, 9], [28, 145, 9]],
     'chin-up': [[-16, 145, 9], [16, 145, 9]],
@@ -596,7 +629,8 @@ test('all pull-up bar and dip-bar exercises keep wrists attached <= 1.5u across 
   }
 
   for (const f of MOTIONS_3D['bar-dip'].frames) {
-    assert.ok(f.j[14][2] <= -4 && f.j[15][2] <= -4, `bar-dip torso intersects bar z=9: pelvisZ=${f.j[14][2]}, chestZ=${f.j[15][2]}`);
+    assert.ok(Math.abs(f.j[14][0]) <= 6 && Math.abs(f.j[15][0]) <= 6,
+      `bar-dip torso off-center between parallel bars: pelvisX=${f.j[14][0]}, chestX=${f.j[15][0]}`);
   }
 
   {
@@ -1438,7 +1472,7 @@ test('M3.3 guardrails: contralateral march, pinch/plate-pinch, straight limbs, b
   }
 });
 
-test('Tier 5 adversarial guardrail: all 138 3D tracks maintain minAnkleDeg >= 38 deg across 1/240 dense samples', () => {
+test('Tier 5 adversarial guardrail: all 177 3D tracks maintain minAnkleDeg >= 38 deg across 1/240 dense samples', () => {
   const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const ankleDeg = (knee, ankle, toe) => {
@@ -1464,5 +1498,946 @@ test('Tier 5 adversarial guardrail: all 138 3D tracks maintain minAnkleDeg >= 38
       }
     }
   }
-  assert.equal(trackCount, 151, `expected 151 total 3D tracks (127 primary + 24 alternate), got ${trackCount}`);
+  assert.equal(trackCount, 177, `expected 177 total 3D tracks (149 primary + 28 alternate), got ${trackCount}`);
+});
+
+let cachedGlbGltfPromise = null;
+function loadMixamoRigTemplate() {
+  if (!cachedGlbGltfPromise) {
+    const glb = readFileSync(new URL('./assets/human_rig.glb', import.meta.url));
+    const buf = glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength);
+    cachedGlbGltfPromise = new GLTFLoader().parseAsync(buf, '');
+  }
+  return cachedGlbGltfPromise;
+}
+
+test('Mixamo GLB joint alignment, finger curl, and grip-profile coverage across all 149 exercises', async () => {
+  const gltf = await loadMixamoRigTemplate();
+  const root = cloneSkinned(gltf.scene);
+  const rigData = captureMixamoRest(root);
+  const { bones, fingerRest } = rigData;
+  const q = new THREE.Quaternion();
+  const q2 = new THREE.Quaternion();
+  const qAlign = new THREE.Quaternion();
+  const va = new THREE.Vector3();
+  const vb = new THREE.Vector3();
+
+  for (const id of ids) {
+    const mot = demoMotion3D(id);
+    const prof = getExerciseGripProfile(id, mot.still, null, false);
+    assert.ok(Array.isArray(prof.Left?.fingerCurl) && prof.Left.fingerCurl.length === 4, `${id} missing Left gripProfile`);
+    assert.ok(Array.isArray(prof.Right?.fingerCurl) && prof.Right.fingerCurl.length === 4, `${id} missing Right gripProfile`);
+    if (mot.fingers) continue;
+
+    const halves = mot.alternate ? [0, 1] : [0];
+    for (const half of halves) {
+      for (let k = 0; k < 5; k++) {
+        const alt = Boolean(half);
+        const tSample = half * mot.seconds + (k === 4 ? mot.seconds - 1e-4 : mot.seconds * k / 4);
+        const pose = mot.at(tSample);
+        poseMixamoHumanoid(root, rigData, pose, null, id, mot, alt);
+        curlMixamoFingers(bones, fingerRest, mot.gripDetail, id, pose, null, alt);
+        root.updateMatrixWorld(true);
+
+        for (const side of ['Left', 'Right']) {
+          const sgn = side === 'Left' ? 1 : -1;
+          bones[`mixamorig:${side}Arm`].getWorldQuaternion(q);
+          const armY = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+          bones[`mixamorig:${side}ForeArm`].getWorldQuaternion(q2);
+          const foreX = new THREE.Vector3(sgn, 0, 0).applyQuaternion(q2);
+          const foreY = new THREE.Vector3(0, 1, 0).applyQuaternion(q2);
+          const foreZ = new THREE.Vector3(0, 0, 1).applyQuaternion(q2);
+          const armDot = armY.dot(foreY);
+          assert.ok(armDot >= 0.7, `${id} half=${half} k=${k} ${side} elbow plane twist armY.foreY=${armDot.toFixed(3)} < 0.7`);
+
+          bones[`mixamorig:${side}Hand`].getWorldQuaternion(q);
+          const hX = new THREE.Vector3(sgn, 0, 0).applyQuaternion(q);
+          const hY = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+          const hZ = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+          const bendDeg = Math.acos(Math.max(-1, Math.min(1, foreX.dot(hX)))) * 180 / Math.PI;
+          assert.ok(bendDeg <= 95, `${id} half=${half} k=${k} ${side} wrist bend=${bendDeg.toFixed(1)}deg > 95deg`);
+          qAlign.setFromUnitVectors(foreX.clone().normalize(), hX.clone().normalize());
+          const twistDot = Math.min(foreY.clone().applyQuaternion(qAlign).dot(hY), foreZ.clone().applyQuaternion(qAlign).dot(hZ));
+          assert.ok(twistDot >= 0.3, `${id} half=${half} k=${k} ${side} wrist twist dot=${twistDot.toFixed(3)} < 0.3`);
+
+          bones[`mixamorig:${side}UpLeg`].getWorldQuaternion(q);
+          const upX = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+          bones[`mixamorig:${side}Leg`].getWorldQuaternion(q);
+          const legX = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+          const legDot = upX.dot(legX);
+          assert.ok(legDot >= 0.7, `${id} half=${half} k=${k} ${side} knee plane twist upX.legX=${legDot.toFixed(3)} < 0.7`);
+
+          bones[`mixamorig:${side}Foot`].getWorldQuaternion(q);
+          const footX = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+          const footDot = legX.dot(footX);
+          assert.ok(
+            footDot >= 0.4,
+            `${id} half=${half} k=${k} ${side} ankle twist legX.footX=${footDot.toFixed(3)} < 0.4`,
+          );
+        }
+
+        const p = getExerciseGripProfile(id, pose, null, alt);
+        for (const side of ['Left', 'Right']) {
+          if (Math.max(...p[side].fingerCurl) > 0.45 && rigData.lastGrips?.[side]) {
+            bones[`mixamorig:${side}HandMiddle1`].getWorldPosition(va);
+            bones[`mixamorig:${side}HandMiddle4`].getWorldPosition(vb);
+            const curlDot = vb.sub(va).dot(rigData.lastGrips[side].palmNormal);
+            assert.ok(curlDot > 0.015, `${id} half=${half} k=${k} ${side} finger not curled toward palm dot=${curlDot.toFixed(4)}`);
+          }
+        }
+      }
+    }
+  }
+});
+
+test('Mixamo GLB SkinnedMesh surface clearance and active grip contact', async () => {
+  const gltf = await loadMixamoRigTemplate();
+  const root = cloneSkinned(gltf.scene);
+  const rigData = captureMixamoRest(root);
+  const { bones, fingerRest } = rigData;
+  const S = 1 / 80;
+  const v = new THREE.Vector3();
+  const barSet = new Set([
+    'strict-pull-up', 'scapular-pull-up', 'recruitment-pull', 'lock-off-pull-up',
+    'frenchies', 'hanging-knee-to-bar', 'archer-pull-up', 'explosive-pull-up',
+    'chin-up', 'alternating-one-arm-hang',
+  ]);
+
+  const padPen = (ux, uy, uz, pad) => {
+    const dx = ux - pad.pos[0], dy = uy - pad.pos[1], dz = uz - pad.pos[2];
+    const c = Math.cos(-(pad.rotZ || 0)), s = Math.sin(-(pad.rotZ || 0));
+    const lx = dx * c - dy * s, ly = dx * s + dy * c;
+    if (Math.abs(lx) < pad.radii[0] && Math.abs(ly) < pad.radii[1] && Math.abs(dz) < pad.radii[2]) {
+      return Math.min(pad.radii[0] - Math.abs(lx), pad.radii[1] - Math.abs(ly), pad.radii[2] - Math.abs(dz));
+    }
+    return 0;
+  };
+
+  const dbBellSet = new Set([
+    'db-split-squat', 'db-row', 'db-floor-press', 'db-bench-press', 'db-incline-press', 'db-chest-supported-row',
+  ]);
+  const kbBellSet = new Set(['kb-swing', 'kb-goblet-squat', 'kb-rdl', 'kb-row']);
+  const boxSurfaceSet = new Set([
+    'box-squat', 'box-step-up', 'box-bulgarian-split-squat',
+    'box-incline-push-up', 'box-decline-push-up', 'box-dip',
+    'box-jump', 'box-depth-drop', 'box-lateral-step-over',
+  ]);
+  const localDbPt = new THREE.Vector3();
+
+  let pinchChecked = 0;
+
+  for (const id of ids) {
+    const mot = demoMotion3D(id);
+    if (mot.fingers) continue;
+    const benchPads = getBenchPadSpecs(id);
+    const halves = mot.alternate ? [0, 1] : [0];
+    const kSteps = boxSurfaceSet.has(id) ? 60 : ((dbBellSet.has(id) || kbBellSet.has(id)) ? 9 : 5);
+    for (const half of halves) {
+      for (let k = 0; k < kSteps; k++) {
+        const alt = Boolean(half);
+        const tSample = half * mot.seconds + (k === kSteps - 1 ? mot.seconds - 1e-4 : mot.seconds * k / (kSteps - 1));
+        const pose = mot.at(tSample);
+        poseMixamoHumanoid(root, rigData, pose, null, id, mot, alt);
+        curlMixamoFingers(bones, fingerRest, mot.gripDetail, id, pose, null, alt);
+        root.updateMatrixWorld(true);
+
+        let maxBenchPen = 0, maxBoardPen = 0, maxBoxPen = 0, maxWallPen = 0, maxPulleyPen = 0, maxDbPen = 0;
+        let minFloorY = Infinity, minStepFootMeshY = Infinity;
+        let minHandOverPadY = Infinity, minKbBodyDist = Infinity;
+        const wallPads = getWallSpecs(id, alt);
+        const boxPads = getBoxSpecs(id, pose, alt);
+        const pulleySpec = getPulleySpecs(id);
+
+        const dbInvBoxes = [];
+        if (dbBellSet.has(id) && rigData.lastGrips?.Right?.pos && rigData.lastGrips?.Left?.pos) {
+          for (const side of ['Right', 'Left']) {
+            const gInfo = rigData.lastGrips[side];
+            dbInvBoxes.push({
+              gp: gInfo.pos,
+              invM4: computeDumbbellBasis(gInfo.fingerDir, gInfo.palmNormal).invert(),
+            });
+          }
+        }
+
+        let kbBellCenter = null;
+        if (kbBellSet.has(id) && rigData.lastGrips?.Right?.pos) {
+          const gpR = rigData.lastGrips.Right.pos;
+          const gpL = rigData.lastGrips.Left?.pos ?? gpR;
+          if (id === 'kb-row') {
+            kbBellCenter = gpR.clone().divideScalar(S).add(new THREE.Vector3(0, -7.5, 0));
+          } else if (id === 'kb-goblet-squat') {
+            kbBellCenter = gpR.clone().lerp(gpL, 0.5).divideScalar(S)
+              .add(new THREE.Vector3(0.3, -1, 0).normalize().multiplyScalar(7.5));
+          } else {
+            const gm = gpR.clone().lerp(gpL, 0.5);
+            const shMid = new THREE.Vector3(
+              (pose[0][0][0] + pose[2][0][0]) * 0.5 * S,
+              (pose[0][0][1] + pose[2][0][1]) * 0.5 * S,
+              (pose[0][0][2] + pose[2][0][2]) * 0.5 * S,
+            );
+            const outDir = gm.clone().sub(shMid).normalize();
+            kbBellCenter = gm.divideScalar(S).addScaledVector(outDir, 7.5);
+          }
+        }
+
+        root.traverse((o) => {
+          if (!o.isSkinnedMesh) return;
+          o.skeleton.update();
+          const pos = o.geometry.attributes.position;
+          const skinIdx = o.geometry.attributes.skinIndex;
+          const skBones = o.skeleton.bones;
+          for (let i = 0; i < pos.count; i += 1) {
+            v.fromBufferAttribute(pos, i);
+            o.applyBoneTransform(i, v);
+            v.applyMatrix4(o.matrixWorld);
+            const ux = v.x / S, uy = v.y / S, uz = v.z / S;
+            for (const p of benchPads) maxBenchPen = Math.max(maxBenchPen, padPen(ux, uy, uz, p));
+            for (const w of wallPads) maxWallPen = Math.max(maxWallPen, padPen(ux, uy, uz, w));
+            if (Object.hasOwn(BOARD_HOLD_SPECS, id)) {
+              maxBoardPen = Math.max(maxBoardPen, padPen(ux, uy, uz, { pos: [0, 144, 9], radii: [49, 11, 5.2], rotZ: 0 }));
+            }
+            for (const bx of boxPads) {
+              maxBoxPen = Math.max(maxBoxPen, padPen(ux, uy, uz, bx));
+              if (id === 'high-step-up' && Math.abs(ux - bx.pos[0]) <= bx.radii[0] && Math.abs(uz - bx.pos[2]) <= bx.radii[2]) {
+                minStepFootMeshY = Math.min(minStepFootMeshY, uy);
+              }
+            }
+            if (pulleySpec?.seat) maxPulleyPen = Math.max(maxPulleyPen, padPen(ux, uy, uz, pulleySpec.seat));
+            if (pulleySpec?.footplate) maxPulleyPen = Math.max(maxPulleyPen, padPen(ux, uy, uz, pulleySpec.footplate));
+            if ((mot.surface === 'floor' || mot.surface === 'none' || mot.surface === 'box') && !benchPads.length) {
+              minFloorY = Math.min(minFloorY, uy);
+            }
+            const bName = skBones[skinIdx.getX(i)]?.name ?? '';
+            const isHandBone = bName.includes('Hand');
+            if (id === 'bench-hip-thrust' && isHandBone && ux >= -62 && ux <= 34 && Math.abs(uz) <= 14) {
+              minHandOverPadY = Math.min(minHandOverPadY, uy);
+            }
+            if (!isHandBone && dbInvBoxes.length) {
+              for (const db of dbInvBoxes) {
+                localDbPt.copy(v).sub(db.gp).applyMatrix4(db.invM4).divideScalar(S);
+                for (const px of [-7.0, 7.0]) {
+                  const dx = Math.abs(localDbPt.x - px);
+                  const dy = Math.abs(localDbPt.y);
+                  const dz = Math.abs(localDbPt.z);
+                  if (dx < 2.8 && dy < 4.5 && dz < 4.5) {
+                    maxDbPen = Math.max(maxDbPen, Math.min(2.8 - dx, 4.5 - dy, 4.5 - dz));
+                  }
+                }
+              }
+            }
+            if (kbBellCenter && !isHandBone) {
+              minKbBodyDist = Math.min(minKbBodyDist, Math.hypot(ux - kbBellCenter.x, uy - kbBellCenter.y, uz - kbBellCenter.z));
+            }
+          }
+        });
+
+        assert.ok(maxBenchPen <= 1.0, `${id} half=${half} k=${k} bench pad penetration ${maxBenchPen.toFixed(2)}u > 1.0u`);
+        assert.ok(maxWallPen <= 0.5, `${id} half=${half} k=${k} wall penetration ${maxWallPen.toFixed(2)}u > 0.5u`);
+        assert.ok(maxBoardPen <= 1.0, `${id} half=${half} k=${k} board slab penetration ${maxBoardPen.toFixed(2)}u > 1.0u`);
+        assert.ok(maxBoxPen <= 1.0, `${id} half=${half} k=${k} step box penetration ${maxBoxPen.toFixed(2)}u > 1.0u`);
+        assert.ok(maxPulleyPen <= (pulleySpec?.seat ? 0.5 : 1.0), `${id} half=${half} k=${k} pulley prop penetration ${maxPulleyPen.toFixed(2)}u`);
+        if (dbInvBoxes.length) {
+          assert.ok(maxDbPen <= 0.5, `${id} half=${half} k=${k} non-Hand vertex DB plate penetration ${maxDbPen.toFixed(2)}u > 0.5u`);
+        }
+        if (id === 'high-step-up') {
+          assert.ok(Math.abs(minStepFootMeshY - boxPads[0].topY) <= 1.0,
+            `${id} half=${half} k=${k} step foot minY=${minStepFootMeshY.toFixed(2)}u vs box topY=${boxPads[0].topY}u`);
+        }
+        if (id === 'bench-hip-thrust') {
+          assert.ok(minHandOverPadY >= 37.35 && minHandOverPadY <= 38.0,
+            `${id} half=${half} k=${k} hand minY over pad=${minHandOverPadY.toFixed(2)}u outside [37.35, 38.0]`);
+        }
+        if (kbBellCenter) {
+          const minAllowed = id === 'kb-goblet-squat' ? 6.8 : 6.3;
+          assert.ok(minKbBodyDist >= minAllowed,
+            `${id} half=${half} k=${k} non-Hand vertex distance to KB bell=${minKbBodyDist.toFixed(2)}u < ${minAllowed}u`);
+        }
+        assert.ok(minFloorY >= -0.6, `${id} half=${half} k=${k} floor penetration minY=${minFloorY.toFixed(2)}u < -0.6u`);
+
+        // Active grip contact checks for bar, dip, Beastmaker, plate, dumbbell-crunch, bench, and pinch props
+        const gripR = rigData.lastGrips?.Right?.pos;
+        const gripL = rigData.lastGrips?.Left?.pos;
+        if (gripR && gripL && (id === 'plate-halo' || id === 'plate-goblet-squat' || id === 'plate-sit-up')) {
+          assert.ok(gripL.distanceTo(gripR) / S >= 18.0, `${id} half=${half} k=${k} plate rim separation ${(gripL.distanceTo(gripR) / S).toFixed(2)}u < 18.0u`);
+        } else if (gripR && gripL && id === 'dumbbell-crunch') {
+          assert.ok(gripL.distanceTo(gripR) / S >= 10.5, `${id} half=${half} k=${k} dumbbell-crunch sep ${(gripL.distanceTo(gripR) / S).toFixed(2)}u < 10.5u`);
+        } else if (gripR && gripL && (id === 'bench-dip' || id === 'bench-hip-thrust')) {
+          for (const [side, gp] of [['Right', gripR], ['Left', gripL]]) {
+            const gx = gp.x / S, gy = gp.y / S, gz = gp.z / S;
+            assert.ok(gx <= 34.5 && Math.abs(gz) <= 14.0 && gy >= 37.0 && gy <= 43.5,
+              `${id} half=${half} k=${k} ${side} grip (${gx.toFixed(1)},${gy.toFixed(1)},${gz.toFixed(1)}) off flat pad`);
+          }
+        } else if (id === 'pinch-lift' || id === 'pinch-hold' || id === 'plate-pinch') {
+          const ex = mot.extraAt(tSample);
+          assert.ok(ex?.prop, `${id} half=${half} k=${k} missing extra.prop`);
+          const dR = Math.hypot(pose[0][2][0] - ex.prop[0], pose[0][2][1] - ex.prop[1], pose[0][2][2] - ex.prop[2]);
+          const dL = Math.hypot(pose[2][2][0] - ex.prop[0], pose[2][2][1] - ex.prop[1], pose[2][2][2] - ex.prop[2]);
+          if (Math.min(dR, dL) <= 12) {
+            pinchChecked += 1;
+            const activeSide = (dR < dL - 1e-4 || Math.abs(dR - dL) <= 1e-4) ? 'Right' : 'Left';
+            const m1 = new THREE.Vector3(), m4 = new THREE.Vector3(), t4 = new THREE.Vector3();
+            bones[`mixamorig:${activeSide}HandMiddle1`].getWorldPosition(m1);
+            bones[`mixamorig:${activeSide}HandMiddle4`].getWorldPosition(m4);
+            bones[`mixamorig:${activeSide}HandThumb4`].getWorldPosition(t4);
+            assert.ok(m1.y / S >= ex.prop[1] - 0.5, `${id} half=${half} k=${k} ${activeSide} MCP below pinch top rim`);
+            assert.ok(Math.abs((m4.z - t4.z) / S) >= 2.0, `${id} half=${half} k=${k} ${activeSide} pinch z-span < 2.0u`);
+          }
+        }
+        if (barSet.has(id) && gripR && gripL) {
+          const checkBar = (gp) => Math.hypot(gp.y / S - 145, gp.z / S - 9);
+          if (id === 'alternating-one-arm-hang') {
+            const activeGp = pose[0][2][1] > 120 ? gripR : gripL;
+            assert.ok(checkBar(activeGp) <= 4.5, `${id} half=${half} k=${k} active grip missed y=145 bar`);
+          } else {
+            assert.ok(checkBar(gripR) <= 4.5 && checkBar(gripL) <= 4.5, `${id} half=${half} k=${k} grip missed y=145 bar`);
+          }
+        } else if (id === 'bar-dip' && gripR && gripL) {
+          assert.ok(
+            Math.hypot(gripR.x / S + 22, gripR.y / S - 100) <= 4.5 &&
+            Math.hypot(gripL.x / S - 22, gripL.y / S - 100) <= 4.5 &&
+            Math.abs(gripR.z / S) <= 12 && Math.abs(gripL.z / S) <= 12,
+            `${id} half=${half} k=${k} grip missed x=±22, y=100 parallel dip bars`,
+          );
+        } else if (Object.hasOwn(BOARD_HOLD_SPECS, id) && gripR && gripL) {
+          const rawHolds = BOARD_HOLD_SPECS[id];
+          const holds = (alt && id === 'bm-offset-hang')
+            ? rawHolds.map(([hx, ...rest]) => [-hx, ...rest])
+            : rawHolds;
+          const activeSides = id === 'bm-one-arm-hang'
+            ? [pose[0][2][1] >= pose[2][2][1] ? ['Right', gripR] : ['Left', gripL]]
+            : [['Right', gripR], ['Left', gripL]];
+          const tip = new THREE.Vector3();
+          for (const [side, gp] of activeSides) {
+            bones[`mixamorig:${side}HandMiddle4`].getWorldPosition(tip);
+            const tx = tip.x / S, ty = tip.y / S, tz = tip.z / S;
+            const minTipDist = Math.min(...holds.map(([hx, hy, hz, rx, ry, rz]) => {
+              const dx = Math.max(0, Math.abs(tx - hx) - rx);
+              const dy = Math.max(0, Math.abs(ty - hy) - ry);
+              const dz = Math.max(0, Math.abs(tz - hz) - rz);
+              return Math.hypot(dx, dy, dz);
+            }));
+            assert.ok(minTipDist <= 3.5, `${id} half=${half} k=${k} ${side} fingertip dist to hold box=${minTipDist.toFixed(2)}u > 3.5u`);
+            assert.ok(gp.z / S >= 14.2, `${id} half=${half} k=${k} ${side} MCP behind board z=${(gp.z / S).toFixed(2)}`);
+          }
+        }
+      }
+    }
+  }
+  assert.ok(pinchChecked >= 12, `pinchDrills checked only ${pinchChecked} frames < 12`);
+});
+
+test('Dumbbell basis right-handedness and mid-track bone continuity across all 149 exercises', async () => {
+  const dirs = [
+    [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, -1, 0)],
+    [new THREE.Vector3(0, 1, 0), new THREE.Vector3(-1, 0, 0)],
+    [new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 1, 0)],
+    [new THREE.Vector3(-0.6, 0.8, 0.2), new THREE.Vector3(0.4, 0.2, -0.9)],
+  ];
+  for (const [fDir, pNorm] of dirs) {
+    const m = computeDumbbellBasis(fDir, pNorm);
+    assert.ok(m.determinant() > 0.99, `dbPair basis det=${m.determinant()} <= 0.99`);
+    const bx = new THREE.Vector3(), by = new THREE.Vector3(), bz = new THREE.Vector3();
+    m.extractBasis(bx, by, bz);
+    const expectedBar = new THREE.Vector3().crossVectors(fDir.clone().normalize(), pNorm.clone().negate().normalize()).normalize();
+    assert.ok(bx.dot(expectedBar) > 0.95, `dbPair local X misaligned with palm bar axis dot=${bx.dot(expectedBar)}`);
+  }
+
+  const gltf = await loadMixamoRigTemplate();
+  const root = cloneSkinned(gltf.scene);
+  const rigData = captureMixamoRest(root);
+  const { bones } = rigData;
+  const continuousBones = [
+    'mixamorig:Hips', 'mixamorig:Spine', 'mixamorig:Spine1', 'mixamorig:Spine2', 'mixamorig:Neck', 'mixamorig:Head',
+    'mixamorig:LeftHand', 'mixamorig:RightHand',
+    'mixamorig:LeftUpLeg', 'mixamorig:LeftLeg', 'mixamorig:LeftFoot', 'mixamorig:LeftToeBase',
+    'mixamorig:RightUpLeg', 'mixamorig:RightLeg', 'mixamorig:RightFoot', 'mixamorig:RightToeBase',
+  ];
+  const armBones = ['mixamorig:LeftArm', 'mixamorig:LeftForeArm', 'mixamorig:RightArm', 'mixamorig:RightForeArm'];
+
+  for (const id of ids) {
+    const mot = demoMotion3D(id);
+    if (mot.fingers) continue;
+    for (const half of (mot.alternate ? [0, 1] : [0])) {
+      let prev = null;
+      for (let k = 0; k < 24; k++) {
+        const pose = mot.at(half * mot.seconds + (mot.seconds * k) / 24);
+        poseMixamoHumanoid(root, rigData, pose, null, id, mot, Boolean(half));
+        const cur = {};
+        for (const bn of [...continuousBones, ...armBones]) {
+          if (!bones[bn]) continue;
+          cur[bn] = bones[bn].quaternion.clone();
+          if (prev?.[bn]) {
+            const ang = 2 * Math.acos(Math.min(1, Math.abs(prev[bn].dot(cur[bn])))) * 180 / Math.PI;
+            const limit = armBones.includes(bn) ? 135 : 92;
+            assert.ok(ang <= limit, `${id} h=${half} k=${k} ${bn} mid-track jump ${ang.toFixed(1)}deg > ${limit}deg`);
+          }
+        }
+        prev = cur;
+      }
+    }
+  }
+
+  // Dense sub-grid continuity (N=240 and full 166-track dt=1/2400 zoom) across all 22 bones incl. clavicles
+  const dense240Ids = new Set([
+    'handstand-step', 'inchworm-push-up', 'calf-roll', 'pike-shoulder-tap',
+    'scapular-push-up', 'pseudo-planche-push-up', 'wall-handstand', 'table-twist', 'march-reach', 'burpee',
+  ]);
+  const allDenseBones = [
+    ...continuousBones,
+    'mixamorig:LeftShoulder', 'mixamorig:RightShoulder',
+    ...armBones,
+  ];
+  for (const id of ids) {
+    const mot = demoMotion3D(id);
+    if (mot.fingers) continue;
+    for (const half of (mot.alternate ? [0, 1] : [0])) {
+      if (dense240Ids.has(id)) {
+        let prev = null;
+        for (let k = 0; k < 240; k++) {
+          const u = k / 240;
+          const pose = mot.at(half * mot.seconds + mot.seconds * u);
+          poseMixamoHumanoid(root, rigData, pose, null, id, mot, Boolean(half));
+          const cur = {};
+          for (const bn of allDenseBones) {
+            cur[bn] = bones[bn].quaternion.clone();
+            if (prev?.[bn]) {
+              const ang = 2 * Math.acos(Math.min(1, Math.abs(prev[bn].dot(cur[bn])))) * 180 / Math.PI;
+              assert.ok(ang < 45, `${id} h=${half} u=${u.toFixed(4)} ${bn} N=240 step ${ang.toFixed(2)}deg >= 45deg`);
+            }
+          }
+          prev = cur;
+        }
+      }
+      // Full dt=1/2400 sweep verifying zero sub-grid quaternion discontinuities across all 176 body tracks
+      let prevFine = null;
+      for (let m = 0; m < 2400; m++) {
+        const u = m / 2400;
+        const pose = mot.at(half * mot.seconds + mot.seconds * u);
+        poseMixamoHumanoid(root, rigData, pose, null, id, mot, Boolean(half));
+        const cur = {};
+        for (const bn of allDenseBones) {
+          cur[bn] = bones[bn].quaternion.clone();
+          if (prevFine?.[bn]) {
+            const ang = 2 * Math.acos(Math.min(1, Math.abs(prevFine[bn].dot(cur[bn])))) * 180 / Math.PI;
+            const limit = bn.includes('Shoulder') ? 10 : (id === 'burpee' ? 20 : 35);
+            assert.ok(ang < limit, `${id} h=${half} u=${u.toFixed(5)} ${bn} dt=1/2400 step ${ang.toFixed(2)}deg >= ${limit}deg`);
+          }
+        }
+        prevFine = cur;
+      }
+    }
+  }
+});
+
+test('WebGL proxy drawScene parity for added props, fixed bench angles, and alt flips', () => {
+  const mountStatic = (id, reduce = true) => {
+    const h = harness({ reduce });
+    const cleanup = mountDemo3D(h.container, id);
+    assert.equal(typeof cleanup, 'function', id);
+    return { ...h, cleanup };
+  };
+
+  // Fixed bench angles (-35° incline, +18° decline) and rear/front legs
+  for (const id of ['db-incline-press', 'db-chest-supported-row', 'bench-reverse-crunch']) {
+    const { draws, cleanup } = mountStatic(id);
+    const hasTiltedBackrest = draws.some(({ center: [x, y], radii: [rx, ry, rz], vertexCount, basis }) =>
+      vertexCount === 36 && x === -28 && y === 50 && rx === 32 && ry === 3.5 && rz === 14 &&
+      basis && Math.abs(basis[0] - Math.cos(Math.PI * 35 / 180)) < 0.02);
+    const hasRearLeg = draws.some(({ center: [x, y, z], radii: [rx, ry, rz], vertexCount }) =>
+      vertexCount === 36 && x === -44 && y === 29 && z === 0 && rx === 3 && ry === 29 && rz === 12);
+    assert.ok(hasTiltedBackrest && hasRearLeg, `benchIncline geometry wrong for ${id}`);
+    cleanup();
+  }
+  {
+    const { draws, cleanup } = mountStatic('decline-bench-crunch');
+    const hasTiltedPad = draws.some(({ center: [x, y], radii: [rx, ry, rz], vertexCount, basis }) =>
+      vertexCount === 36 && x === -12 && y === 34 && rx === 48 && ry === 3.5 && rz === 14 &&
+      basis && Math.abs(basis[0] - Math.cos(Math.PI * 18 / 180)) < 0.02);
+    const hasLeg1 = draws.some(({ center: [x, y], radii: [rx, ry], vertexCount }) =>
+      vertexCount === 36 && x === -48 && y === 10 && rx === 3 && ry === 10);
+    const hasLeg2 = draws.some(({ center: [x, y], radii: [rx, ry], vertexCount }) =>
+      vertexCount === 36 && x === 22 && y === 21.5 && rx === 3 && ry === 21.5);
+    assert.ok(hasTiltedPad && hasLeg1 && hasLeg2, 'benchDecline geometry wrong for decline-bench-crunch');
+    cleanup();
+  }
+
+  // Newly added props in drawScene
+  {
+    const { draws, cleanup } = mountStatic('band-row');
+    const bandCount = draws.filter(({ radii: [rx], color }) => rx === 1.25 && color[0] > 0.7).length;
+    assert.ok(bandCount >= 3, 'band-row band segments missing');
+    cleanup();
+  }
+  for (const id of ['kb-swing', 'kb-goblet-squat', 'kb-rdl', 'kb-row']) {
+    const { draws, cleanup } = mountStatic(id);
+    const hasBell = draws.some(({ radii: [rx, ry, rz], vertexCount }) =>
+      vertexCount === 960 && rx === 6.8 && ry === 6.8 && rz === 6.8);
+    assert.ok(hasBell, `kettlebell missing for ${id}`);
+    cleanup();
+  }
+  for (const id of ['db-split-squat', 'db-row', 'db-floor-press', 'db-bench-press', 'db-incline-press', 'db-chest-supported-row']) {
+    const { draws, cleanup } = mountStatic(id);
+    const bells = draws.filter(({ radii: [rx, ry, rz], vertexCount }) =>
+      vertexCount === 36 && rx === 2.8 && ry === 4.5 && rz === 4.5);
+    assert.ok(bells.length >= 4, `paired dumbbells missing for ${id}`);
+    cleanup();
+  }
+  for (const id of ['plate-sit-up', 'plate-goblet-squat', 'plate-halo']) {
+    const { draws, cleanup } = mountStatic(id);
+    const hasDisc = draws.some(({ radii: [rx, ry, rz], vertexCount }) =>
+      vertexCount === 960 && (rx === 11 || rx === 10.5) && (ry === 2.4 || ry === 2.2) && rz === rx);
+    const hasHub = draws.some(({ radii: [rx, ry, rz], vertexCount, color }) =>
+      vertexCount === 960 && (rx === 3.2 || rx === 3.0) && (ry === 2.7 || ry === 2.6) && rz === rx && color[0] > 0.7);
+    assert.ok(hasDisc && hasHub, `weight plate disc/hub missing for ${id}`);
+    cleanup();
+  }
+  for (const id of ['pulley-lat-pulldown', 'pulley-cable-row']) {
+    const { draws, cleanup } = mountStatic(id);
+    const hasWheel = draws.some(({ radii: [rx, rz], vertexCount, color }) =>
+      vertexCount === 960 && rx === 4 && rz === 4 && color[0] > 0.7);
+    assert.ok(hasWheel, `pulley wheel missing for ${id}`);
+    cleanup();
+  }
+
+  // alt flip parity for bm-offset-hang, copenhagen-plank, and wall-lat-stretch
+  for (const [id, pred0, pred1] of [
+    ['bm-offset-hang',
+      d => d.vertexCount === 36 && d.center[0] === -28 && d.center[1] === 136 && d.color[0] > 0.7,
+      d => d.vertexCount === 36 && d.center[0] === 28 && d.center[1] === 136 && d.color[0] > 0.7],
+    ['copenhagen-plank',
+      d => d.vertexCount === 36 && d.center[0] === -66 && d.center[1] === 14 && d.radii[0] === 16,
+      d => d.vertexCount === 36 && d.center[0] === 66 && d.center[1] === 14 && d.radii[0] === 16],
+    ['wall-lat-stretch',
+      d => d.vertexCount === 36 && d.center[0] === -46 && d.center[1] === 79 && d.radii[0] === 3,
+      d => d.vertexCount === 36 && d.center[0] === 46 && d.center[1] === 79 && d.radii[0] === 3],
+  ]) {
+    const mot = demoMotion3D(id);
+    const { draws, tick, cleanup } = mountStatic(id, false);
+    assert.ok(draws.some(pred0), `${id} primary prop pose missing`);
+    const before = draws.length;
+    const stepMs = (mot.seconds * 1.2) * 1000;
+    for (let t = 0; t <= stepMs; t += 80) tick(t);
+    assert.ok(draws.slice(before).some(pred1), `${id} alt prop flip missing`);
+    cleanup();
+  }
+});
+
+test('M3 40x50x60 cm plyo box geometry, drawScene parity, and Mixamo GLB contact/clearance across all 9 box exercises', async () => {
+  const boxSpecsExpected = [
+    ['box-squat', 40],
+    ['box-step-up', 50],
+    ['box-bulgarian-split-squat', 40],
+    ['box-incline-push-up', 60],
+    ['box-decline-push-up', 40],
+    ['box-dip', 50],
+    ['box-jump', 60],
+    ['box-depth-drop', 50],
+    ['box-lateral-step-over', 40],
+  ];
+
+  // Legacy 4 M1 box entries remain unchanged
+  assert.equal(getBoxSpecs('bulgarian-split-squat')[0].topY, 29);
+  assert.equal(getBoxSpecs('copenhagen-plank')[0].topY, 29);
+  assert.equal(getBoxSpecs('high-step-up')[0].topY, 36);
+  assert.equal(getBoxSpecs('scapular-pull-up')[0].topY, 19);
+
+  for (const [id, heightCm] of boxSpecsExpected) {
+    const specs = getBoxSpecs(id);
+    assert.equal(specs.length, 1, `${id} expected 1 box spec`);
+    const bx = specs[0];
+    assert.equal(bx.rotZ, 0, `${id} rotZ must be 0`);
+    assert.equal(bx.pos[1] - bx.radii[1], 0, `${id} yMin must be 0`);
+    assert.equal(bx.pos[1] + bx.radii[1], heightCm * 0.8, `${id} yMax must equal ${heightCm * 0.8}`);
+    assert.equal(bx.topY, heightCm * 0.8, `${id} topY mismatch`);
+    assert.deepEqual([...bx.radii].map(r => r * 2).sort((a, b) => a - b), [32, 40, 48], `${id} dims must be [32,40,48]`);
+
+    const h = harness({ reduce: true });
+    const cleanup = mountDemo3D(h.container, id);
+    assert.equal(typeof cleanup, 'function', id);
+    const renderedBox = h.draws.some(({ center, radii, vertexCount }) =>
+      vertexCount === 36 &&
+      center[0] === bx.pos[0] && center[1] === bx.pos[1] && center[2] === bx.pos[2] &&
+      radii[0] === bx.radii[0] && radii[1] === bx.radii[1] && radii[2] === bx.radii[2]);
+    assert.ok(renderedBox, `${id} WebGL proxy missing 40x50x60 cm box`);
+    cleanup();
+  }
+
+  const gltf = await loadMixamoRigTemplate();
+  const root = cloneSkinned(gltf.scene);
+  const rigData = captureMixamoRest(root);
+  const { bones, fingerRest } = rigData;
+  const S = 1 / 80;
+  const pVec = new THREE.Vector3();
+  const v = new THREE.Vector3();
+  const padPen = (ux, uy, uz, pad) => {
+    const dx = ux - pad.pos[0], dy = uy - pad.pos[1], dz = uz - pad.pos[2];
+    const c = Math.cos(-(pad.rotZ || 0)), s = Math.sin(-(pad.rotZ || 0));
+    const lx = dx * c - dy * s, ly = dx * s + dy * c;
+    if (Math.abs(lx) < pad.radii[0] && Math.abs(ly) < pad.radii[1] && Math.abs(dz) < pad.radii[2]) {
+      return Math.min(pad.radii[0] - Math.abs(lx), pad.radii[1] - Math.abs(ly), pad.radii[2] - Math.abs(dz));
+    }
+    return 0;
+  };
+  const denseSteps = 120;
+
+  for (const [id, heightCm] of boxSpecsExpected) {
+    const mot = demoMotion3D(id);
+    const topY = heightCm * 0.8;
+    const [bx] = getBoxSpecs(id);
+    const halves = mot.alternate ? [0, 1] : [0];
+    let sawTopFootContact = false;
+    let sawSquatPelvisOverBox = false;
+    let minSquatPelvisOverBoxY = Infinity;
+    let worstBoxPen = 0;
+    let minFloorY = Infinity;
+
+    for (const half of halves) {
+      for (let k = 0; k < denseSteps; k++) {
+        const alt = Boolean(half);
+        const pose = mot.at(half * mot.seconds + (k === denseSteps - 1 ? mot.seconds - 1e-4 : mot.seconds * k / (denseSteps - 1)));
+        poseMixamoHumanoid(root, rigData, pose, null, id, mot, alt);
+        curlMixamoFingers(bones, fingerRest, mot.gripDetail, id, pose, null, alt);
+        root.updateMatrixWorld(true);
+
+        const boxPads = getBoxSpecs(id, pose, alt);
+        root.traverse((o) => {
+          if (!o.isSkinnedMesh) return;
+          o.skeleton.update();
+          const pos = o.geometry.attributes.position;
+          for (let i = 0; i < pos.count; i += 1) {
+            v.fromBufferAttribute(pos, i);
+            o.applyBoneTransform(i, v);
+            v.applyMatrix4(o.matrixWorld);
+            const ux = v.x / S, uy = v.y / S, uz = v.z / S;
+            minFloorY = Math.min(minFloorY, uy);
+            for (const bp of boxPads) {
+              worstBoxPen = Math.max(worstBoxPen, padPen(ux, uy, uz, bp));
+            }
+          }
+        });
+
+        if (id === 'box-dip') {
+          for (const side of ['Left', 'Right']) {
+            const gp = rigData.lastGrips[side].pos;
+            assert.ok(gp.x / S >= 10 && gp.x / S <= 16.5 && gp.y / S >= 40 && gp.y / S <= 45,
+              `box-dip ${side} grip off edge: (${(gp.x / S).toFixed(1)}, ${(gp.y / S).toFixed(1)})`);
+          }
+          bones['mixamorig:Hips'].getWorldPosition(pVec);
+          assert.ok(pVec.x / S >= 28, `box-dip pelvis x=${(pVec.x / S).toFixed(1)} too close to x=16 edge`);
+        } else if (id === 'box-incline-push-up') {
+          for (const side of ['Left', 'Right']) {
+            const gp = rigData.lastGrips[side].pos;
+            assert.ok(gp.y / S >= 48 && gp.y / S <= 56 && gp.x / S >= 24 && gp.x / S <= 56,
+              `box-incline-push-up ${side} palm off 60cm box: (${(gp.x / S).toFixed(1)}, ${(gp.y / S).toFixed(1)})`);
+          }
+        } else if (id === 'box-decline-push-up') {
+          for (const side of ['Left', 'Right']) {
+            const gp = rigData.lastGrips[side].pos;
+            assert.ok(gp.y / S <= 6.8, `box-decline-push-up ${side} palm not on floor: y=${(gp.y / S).toFixed(1)}`);
+            bones[`mixamorig:${side}ToeBase`].getWorldPosition(pVec);
+            assert.ok(pVec.y / S >= 32 && pVec.x / S >= -86 && pVec.x / S <= -46,
+              `box-decline-push-up ${side} toe off 40cm box: (${(pVec.x / S).toFixed(1)}, ${(pVec.y / S).toFixed(1)})`);
+          }
+        } else if (id === 'box-squat') {
+          bones['mixamorig:Hips'].getWorldPosition(pVec);
+          const hx = pVec.x / S, hy = pVec.y / S;
+          if (hx >= -44 && hx <= -4) {
+            sawSquatPelvisOverBox = true;
+            minSquatPelvisOverBoxY = Math.min(minSquatPelvisOverBoxY, hy);
+            assert.ok(hy >= 38 && hy <= 72, `box-squat pelvis y=${hy.toFixed(1)} out of [38, 72]`);
+          }
+        } else {
+          for (const side of ['Left', 'Right']) {
+            bones[`mixamorig:${side}Foot`].getWorldPosition(pVec);
+            const fx = pVec.x / S, fy = pVec.y / S, fz = pVec.z / S;
+            if (Math.abs(fx - bx.pos[0]) <= bx.radii[0] + 1 && Math.abs(fz - bx.pos[2]) <= bx.radii[2] + 1 && Math.abs(fy - (topY + 6.6)) <= 3.0) {
+              sawTopFootContact = true;
+            }
+          }
+        }
+      }
+    }
+
+    assert.ok(worstBoxPen <= 1.0, `${id} dense N=${denseSteps} SkinnedMesh box penetration ${worstBoxPen.toFixed(3)}u > 1.0u`);
+    assert.ok(minFloorY >= -0.6, `${id} dense N=${denseSteps} SkinnedMesh floor penetration minY=${minFloorY.toFixed(3)}u < -0.6u`);
+    if (id === 'box-jump') {
+      assert.ok(worstBoxPen <= 0.5, `box-jump dense N=${denseSteps} SkinnedMesh box penetration ${worstBoxPen.toFixed(3)}u > 0.5u`);
+    }
+    if (id === 'box-decline-push-up') {
+      assert.ok(worstBoxPen <= 0.4, `box-decline-push-up dense N=${denseSteps} SkinnedMesh box penetration ${worstBoxPen.toFixed(3)}u > 0.4u`);
+      assert.ok(minFloorY >= 0.0, `box-decline-push-up dense N=${denseSteps} SkinnedMesh floor minY=${minFloorY.toFixed(3)}u < 0.0u`);
+    }
+
+    if (id === 'box-squat') {
+      assert.ok(sawSquatPelvisOverBox, 'box-squat never positioned pelvis over 40cm box');
+      assert.ok(minSquatPelvisOverBoxY <= 52, `box-squat never squatted low over 40cm box (minY=${minSquatPelvisOverBoxY.toFixed(1)})`);
+    } else if (['box-step-up', 'box-bulgarian-split-squat', 'box-jump', 'box-depth-drop', 'box-lateral-step-over'].includes(id)) {
+      assert.ok(sawTopFootContact, `${id} never planted foot on ${heightCm}cm box top`);
+    }
+  }
+});
+
+test('all 149 demos fit inside Three.js camera NDC bounds at initial orbit and forearm-release keeps 2-hand pose', () => {
+  const S = 1 / 80;
+  const cam = new THREE.PerspectiveCamera(36, 640 / 384, 0.05, 50);
+
+  const fr = demoMotion3D('forearm-release');
+  assert.equal(fr.fingers, true);
+  assert.equal(fr.at(0).length, 2);
+  assert.ok(computeThreeCameraDist('forearm-release', fr) > 1.85);
+
+  const hs = demoMotion3D('handstand-step');
+  assert.ok(computeThreeCameraDist('handstand-step', hs) > 3.7);
+
+  for (const id of ids) {
+    const mot = demoMotion3D(id);
+    const dist = computeThreeCameraDist(id, mot, 640 / 384, 36);
+    const { yaw, pitch } = getInitialOrbit(id);
+    const target = new THREE.Vector3(mot.target[0] * S, mot.target[1] * S, mot.target[2] * S);
+    cam.position.set(
+      target.x + dist * Math.sin(yaw) * Math.cos(pitch),
+      target.y + dist * Math.sin(pitch),
+      target.z + dist * Math.cos(yaw) * Math.cos(pitch),
+    );
+    cam.lookAt(target);
+    cam.updateMatrixWorld();
+    cam.updateProjectionMatrix();
+
+    const totalSec = mot.seconds * (mot.alternate ? 2 : 1);
+    for (let k = 0; k <= 12; k++) {
+      const pose = mot.at((totalSec * k) / 12);
+      for (const p of pose.flat(mot.fingers ? 2 : 1)) {
+        const ndc = new THREE.Vector3(p[0] * S, p[1] * S, p[2] * S).project(cam);
+        assert.ok(Math.abs(ndc.x) <= 0.95, `${id} ndcX=${ndc.x.toFixed(3)} > 0.95 at step ${k}`);
+        assert.ok(Math.abs(ndc.y) <= 0.95, `${id} ndcY=${ndc.y.toFixed(3)} > 0.95 at step ${k}`);
+      }
+    }
+  }
+});
+
+test('M5b 21-item biomechanical, parallel-bar, floor-contact, head-clearance & Mixamo pose verification', async () => {
+  const gltf = await loadMixamoRigTemplate();
+  const root = cloneSkinned(gltf.scene);
+  const rigData = captureMixamoRest(root);
+  const { bones, fingerRest } = rigData;
+  const S = 1 / 80;
+
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  const unit = v => {
+    const l = Math.hypot(v[0], v[1], v[2]) || 1;
+    return [v[0] / l, v[1] / l, v[2] / l];
+  };
+  const flexDeg = (a, b, c) => Math.acos(Math.max(-1, Math.min(1, dot(unit(sub(b, a)), unit(sub(c, b)))))) * 180 / Math.PI;
+  const mixPos = (name) => {
+    const v = new THREE.Vector3();
+    bones[name].getWorldPosition(v);
+    return [v.x / S, v.y / S, v.z / S];
+  };
+
+  // Items 5, 9, 13, 21: Straight knees across all 9 push-ups + pike-push-up in BOTH MOTIONS_3D and Mixamo poseMixamoHumanoid
+  const straightLegExercises = [
+    'push-up', 'tempo-push-up', 'scapular-push-up', 'archer-push-up',
+    'pseudo-planche-push-up', 'diving-push-up', 'inchworm-push-up',
+    'box-incline-push-up', 'box-decline-push-up', 'pike-push-up',
+  ];
+  for (const id of straightLegExercises) {
+    const mot = demoMotion3D(id);
+    const halves = mot.alternate ? [0, 1] : [0];
+    for (const half of halves) {
+      for (let k = 0; k <= 24; k++) {
+        const pose = mot.at(half * mot.seconds + (k === 24 ? mot.seconds - 1e-4 : mot.seconds * k / 24));
+        const recipeMaxFlex = Math.max(
+          flexDeg(pose[1][0], pose[1][1], pose[1][2]),
+          flexDeg(pose[3][0], pose[3][1], pose[3][2]),
+        );
+        assert.ok(recipeMaxFlex <= 15.0, `${id} h=${half} k=${k} MOTIONS_3D knee flex=${recipeMaxFlex.toFixed(1)}° > 15°`);
+
+        poseMixamoHumanoid(root, rigData, pose, null, id, mot, Boolean(half));
+        root.updateMatrixWorld(true);
+        const mixMaxFlex = Math.max(
+          flexDeg(mixPos('mixamorig:LeftUpLeg'), mixPos('mixamorig:LeftLeg'), mixPos('mixamorig:LeftFoot')),
+          flexDeg(mixPos('mixamorig:RightUpLeg'), mixPos('mixamorig:RightLeg'), mixPos('mixamorig:RightFoot')),
+        );
+        assert.ok(mixMaxFlex <= 18.0, `${id} h=${half} k=${k} Mixamo knee flex=${mixMaxFlex.toFixed(1)}° > 18°`);
+      }
+    }
+  }
+
+  // Item 5: diving-push-up knees never touch floor (minKneeY >= 14u)
+  {
+    const mot = demoMotion3D('diving-push-up');
+    let minKneeY = Infinity;
+    for (let k = 0; k <= 40; k++) {
+      const p = mot.at((mot.seconds * k) / 40);
+      minKneeY = Math.min(minKneeY, p[1][1][1], p[3][1][1]);
+    }
+    assert.ok(minKneeY >= 14.0, `diving-push-up minKneeY=${minKneeY.toFixed(2)}u < 14.0u`);
+  }
+
+  // Item 9: inchworm-push-up toes stay planted while hands walk forward >= 50u
+  {
+    const mot = demoMotion3D('inchworm-push-up');
+    let minToeX = Infinity, maxToeX = -Infinity, maxToeY = -Infinity;
+    let minHandX = Infinity, maxHandX = -Infinity;
+    for (let k = 0; k <= 60; k++) {
+      const p = mot.at((mot.seconds * k) / 60);
+      minToeX = Math.min(minToeX, p[1][3][0], p[3][3][0]);
+      maxToeX = Math.max(maxToeX, p[1][3][0], p[3][3][0]);
+      maxToeY = Math.max(maxToeY, p[1][3][1], p[3][3][1]);
+      minHandX = Math.min(minHandX, p[0][2][0], p[2][2][0]);
+      maxHandX = Math.max(maxHandX, p[0][2][0], p[2][2][0]);
+    }
+    assert.ok(maxToeX - minToeX <= 2.0, `inchworm-push-up toes slid ${(maxToeX - minToeX).toFixed(2)}u > 2.0u`);
+    assert.ok(maxToeY <= 6.0, `inchworm-push-up toes lifted maxToeY=${maxToeY.toFixed(2)}u > 6.0u`);
+    assert.ok(maxHandX - minHandX >= 50.0, `inchworm-push-up hands walked only ${(maxHandX - minHandX).toFixed(1)}u < 50u`);
+  }
+
+  // Item 4: All 7 squat-based exercises lean forward >= 32° at bottom
+  for (const id of ['bodyweight-squat', 'kb-goblet-squat', 'plate-goblet-squat', 'box-squat', 'jump-squat', 'pistol-squat', 'squat-reverse-lunge']) {
+    const frames = MOTIONS_3D[id].frames;
+    const maxPitch = Math.max(...frames.map(f => Math.atan2(f.j[15][0] - f.j[14][0], f.j[15][1] - f.j[14][1]) * 180 / Math.PI));
+    assert.ok(maxPitch >= 32.0, `${id} max forward torso lean=${maxPitch.toFixed(1)}° < 32°`);
+  }
+
+  // Items 6 & 10: db-row & kb-swing forward torso hinge >= 45°
+  for (const id of ['db-row', 'kb-swing']) {
+    const frames = MOTIONS_3D[id].frames;
+    const maxPitch = Math.max(...frames.map(f => Math.atan2(f.j[15][0] - f.j[14][0], f.j[15][1] - f.j[14][1]) * 180 / Math.PI));
+    assert.ok(maxPitch >= 45.0, `${id} max forward torso hinge=${maxPitch.toFixed(1)}° < 45°`);
+  }
+
+  // Item 7: forearm-plank & hardstyle-plank Mixamo elbows rest cleanly on mat (4.0 <= y <= 7.5u)
+  for (const id of ['forearm-plank', 'hardstyle-plank']) {
+    const mot = demoMotion3D(id);
+    for (let k = 0; k <= 12; k++) {
+      const pose = mot.at((mot.seconds * k) / 12);
+      poseMixamoHumanoid(root, rigData, pose, null, id, mot, false);
+      root.updateMatrixWorld(true);
+      const elbL = mixPos('mixamorig:LeftForeArm')[1];
+      const elbR = mixPos('mixamorig:RightForeArm')[1];
+      assert.ok(elbL >= 4.0 && elbL <= 7.5 && elbR >= 4.0 && elbR <= 7.5,
+        `${id} k=${k} Mixamo elbows off mat: L=${elbL.toFixed(2)}u, R=${elbR.toFixed(2)}u`);
+    }
+  }
+
+  // Item 14: plate-halo 360° orbit keeps plate disc clear of head across dense interpolated samples
+  {
+    const mot = demoMotion3D('plate-halo');
+    let minCenterDist = Infinity, minPlateX = Infinity, maxPlateX = -Infinity, minPlateZ = Infinity, maxPlateZ = -Infinity;
+    for (let k = 0; k <= 120; k++) {
+      const p = mot.at((mot.seconds * k) / 120);
+      const ex = mot.extraAt((mot.seconds * k) / 120);
+      const gm = [0, 1, 2].map(c => (p[0][2][c] + p[2][2][c]) * 0.5);
+      minCenterDist = Math.min(minCenterDist, dist(gm, ex.head));
+      minPlateX = Math.min(minPlateX, gm[0]);
+      maxPlateX = Math.max(maxPlateX, gm[0]);
+      minPlateZ = Math.min(minPlateZ, gm[2]);
+      maxPlateZ = Math.max(maxPlateZ, gm[2]);
+    }
+    assert.ok(minCenterDist >= 17.5, `plate-halo min center-to-head dist=${minCenterDist.toFixed(2)}u < 17.5u`);
+    assert.ok(minPlateX <= -15 && maxPlateX >= 15 && minPlateZ <= -18 && maxPlateZ >= 18,
+      `plate-halo did not complete full 360° halo orbit: X=[${minPlateX.toFixed(1)},${maxPlateX.toFixed(1)}], Z=[${minPlateZ.toFixed(1)},${maxPlateZ.toFixed(1)}]`);
+  }
+
+  // Item 1: 90-to-90 knees drop to floor level (<= 10.5u) & torso turns >= 75° left and right
+  {
+    const frames = MOTIONS_3D['90-to-90'].frames;
+    const minKneeY = Math.min(...frames.map(f => Math.min(f.j[7][1], f.j[11][1])));
+    const minCfX = Math.min(...frames.map(f => f.cf[0]));
+    const maxCfX = Math.max(...frames.map(f => f.cf[0]));
+    assert.ok(minKneeY <= 10.5, `90-to-90 knees did not drop to floor: minKneeY=${minKneeY.toFixed(2)}u`);
+    assert.ok(minCfX <= -0.95 && maxCfX >= 0.95, `90-to-90 torso did not turn ~90° L/R: cf.x=[${minCfX.toFixed(2)}, ${maxCfX.toFixed(2)}]`);
+  }
+
+  // Item 2: assisted-stand-up starts supine with arms stretched overhead
+  {
+    const f0 = MOTIONS_3D['assisted-stand-up'].frames[0];
+    assert.ok(f0.j[14][1] <= 18 && f0.j[15][1] <= 20, `assisted-stand-up f0 not supine: pelvisY=${f0.j[14][1]}, chestY=${f0.j[15][1]}`);
+    assert.ok(f0.j[2][0] < f0.j[15][0] - 30 && f0.j[5][0] < f0.j[15][0] - 30,
+      `assisted-stand-up f0 hands not stretched overhead: wrL.x=${f0.j[2][0]}, chest.x=${f0.j[15][0]}`);
+  }
+
+  // Item 3: bicycle-crunch hands stay behind head/occiput (not covering face)
+  {
+    for (const f of MOTIONS_3D['bicycle-crunch'].frames) {
+      assert.ok(f.j[2][0] < f.j[16][0] - 4 && f.j[5][0] < f.j[16][0] - 4,
+        `bicycle-crunch hands in front of head/face: wrX=${f.j[2][0]}, headX=${f.j[16][0]}`);
+    }
+  }
+
+  // Item 8: high-knee-sprint hands never swing behind torso
+  {
+    for (let k = 0; k <= 30; k++) {
+      const mot = demoMotion3D('high-knee-sprint');
+      const p = mot.at((mot.seconds * k) / 30);
+      const ex = mot.extraAt((mot.seconds * k) / 30);
+      assert.ok(p[0][2][0] >= ex.pelvis[0] && p[2][2][0] >= ex.pelvis[0],
+        `high-knee-sprint hand swung behind torso at k=${k}: wrX=[${p[0][2][0].toFixed(1)}, ${p[2][2][0].toFixed(1)}]`);
+    }
+  }
+
+  // Item 15: pseudo-planche-push-up forward shoulder lean >= 20u ahead of wrists & fingers turned outward
+  {
+    const fStill = MOTIONS_3D['pseudo-planche-push-up'].frames[MOTIONS_3D['pseudo-planche-push-up'].still];
+    assert.ok(fStill.j[15][0] - fStill.j[2][0] >= 22.0,
+      `pseudo-planche-push-up forward lean insufficient: shX-wrX=${(fStill.j[15][0] - fStill.j[2][0]).toFixed(1)}u`);
+    const mot = demoMotion3D('pseudo-planche-push-up');
+    poseMixamoHumanoid(root, rigData, mot.still, null, 'pseudo-planche-push-up', mot, false);
+    assert.ok(Math.abs(rigData.lastGrips.Left.fingerDir.z) >= 0.85 && Math.abs(rigData.lastGrips.Right.fingerDir.z) >= 0.85,
+      'pseudo-planche-push-up fingers not turned outward');
+  }
+
+  // Item 16: scorpions clear hip twist & heel reaches close to opposite outstretched palm
+  {
+    const frames = MOTIONS_3D.scorpions.frames;
+    const minHeelToOppPalm = Math.min(...frames.map(f => Math.min(dist(f.j[8], f.j[5]), dist(f.j[12], f.j[2]))));
+    const maxPelvisRoll = Math.max(...frames.map(f => Math.abs(unit(sub(f.j[10], f.j[6]))[1])));
+    assert.ok(minHeelToOppPalm <= 22.0, `scorpions heel too far from opposite palm: ${minHeelToOppPalm.toFixed(1)}u > 22u`);
+    assert.ok(maxPelvisRoll >= 0.75, `scorpions insufficient hip roll: ${maxPelvisRoll.toFixed(2)} < 0.75`);
+  }
+
+  // Item 17: side-lying-hip-abduction top hand rests stably on hip
+  {
+    const frames = MOTIONS_3D['side-lying-hip-abduction'].frames;
+    const xs = frames.map(f => f.j[5][0]), ys = frames.map(f => f.j[5][1]);
+    assert.ok(Math.max(...xs) - Math.min(...xs) <= 1.0 && Math.max(...ys) - Math.min(...ys) <= 1.0 && ys[0] >= 25.0,
+      `side-lying-hip-abduction top arm unstable or off hip: y=${ys[0]}`);
+  }
+
+  // Item 19: supine-side-stretch twists hips ~80° and brings bent knee down to mat
+  {
+    const frames = MOTIONS_3D['supine-side-stretch'].frames;
+    const minKneeY = Math.min(...frames.map(f => Math.min(f.j[7][1], f.j[11][1])));
+    const maxHipRoll = Math.max(...frames.map(f => Math.abs(unit(sub(f.j[10], f.j[6]))[1])));
+    assert.ok(minKneeY <= 11.0, `supine-side-stretch bent knee did not reach mat: minKneeY=${minKneeY.toFixed(2)}u`);
+    assert.ok(maxHipRoll >= 0.90, `supine-side-stretch insufficient hip twist: ${maxHipRoll.toFixed(2)} < 0.90`);
+  }
+
+  // Items 11, 12, 20: open-book, lunge-and-reach, table-twist smooth arm arcs without shoulder pass-through or sudden jump
+  for (const id of ['open-book', 'lunge-and-reach', 'table-twist']) {
+    const mot = demoMotion3D(id);
+    for (let k = 0; k <= 40; k++) {
+      const p = mot.at((mot.seconds * k) / 40);
+      assert.ok(dist(p[0][0], p[0][2]) >= 18.0 && dist(p[2][0], p[2][2]) >= 18.0,
+        `${id} k=${k} wrist passed too close to shoulder`);
+    }
+  }
+  {
+    const frames = MOTIONS_3D['table-twist'].frames;
+    const maxPelvisTwistZ = Math.max(...frames.map(f => Math.abs(unit(sub(f.j[10], f.j[6]))[2])));
+    const maxChestTwistZ = Math.max(...frames.map(f => Math.abs(f.cf[2])));
+    assert.ok(maxPelvisTwistZ >= 0.25, `table-twist missing hip twist: ${maxPelvisTwistZ.toFixed(2)}`);
+    assert.ok(maxChestTwistZ >= 0.55, `table-twist missing chest twist: ${maxChestTwistZ.toFixed(2)}`);
+  }
+
+  // Item 18: bar-dip Mixamo parallel-bar inward grip orientation & centered body
+  {
+    const mot = demoMotion3D('bar-dip');
+    poseMixamoHumanoid(root, rigData, mot.still, null, 'bar-dip', mot, false);
+    curlMixamoFingers(bones, fingerRest, mot.gripDetail, 'bar-dip', mot.still, null, false);
+    assert.ok(rigData.lastGrips.Left.palmNormal.x < -0.5 && rigData.lastGrips.Right.palmNormal.x > 0.5,
+      'bar-dip palms do not face inward toward parallel bars');
+  }
 });

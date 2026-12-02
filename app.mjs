@@ -4,6 +4,7 @@ import {
   DEFAULT_EQUIPMENT_INVENTORY,
   normalizeInventory,
   formatLoadDisplay,
+  formatPlateRecipe,
   buildSession,
   sessionVariants,
   effortLevels,
@@ -18,6 +19,7 @@ import {
   EXPERIENCE_TIERS,
   BODY_ZONES,
   DEFAULT_CHECKIN,
+  EXERCISE_PROFILES,
   migrateState,
   generateMesocycle,
   buildAdaptiveSession,
@@ -29,6 +31,10 @@ import {
   exportBackup,
   importBackup,
   createDefaultProfile,
+  hasEquipmentFor,
+  parseSetsAndTargetsFromDose,
+  applySwappedExerciseMeta,
+  buildAlternatives,
 } from "./adaptive.mjs";
 import {
   DEEPSEEK_MODELS,
@@ -37,7 +43,12 @@ import {
   getModelDisplayLabel,
   testDeepSeekConnection,
 } from "./coach/deepseek.mjs";
-import { validateAndRepairTailoring } from "./coach/validator.mjs";
+import {
+  validateAndRepairTailoring,
+  isExerciseCompatibleWithGear,
+  findSafeReplacement,
+  isFingerHangExercise,
+} from "./coach/validator.mjs";
 import {
   runCoachTurn,
   buildLocalProgressDigest,
@@ -174,7 +185,9 @@ function persistState() {
   const ok = writeStorage("adaptive.v2", state);
   writeStorage("setup", {
     plan: sessionPlanId,
+    climbFocus: sessionClimbFocus,
     minutes: sessionMinutes,
+    includedBlocks,
     gear: state.profile.equipment,
     sessionGearMode,
     sessionEquipment,
@@ -192,7 +205,11 @@ function persistState() {
 }
 
 const legacySetup = readStorage("setup", {}) || {};
-let sessionPlanId = planById(legacySetup.plan || state.profile.primaryPlan).id;
+const wasLegacyFingers = legacySetup.plan === "fingers";
+let sessionPlanId = planById(wasLegacyFingers ? "climb" : (legacySetup.plan || state.profile.primaryPlan)).id;
+let sessionClimbFocus = wasLegacyFingers || legacySetup.climbFocus === "fingers" || state.profile.climbFocus === "fingers"
+  ? "fingers"
+  : "full";
 let sessionMinutes = Number.isInteger(legacySetup.minutes)
   ? Math.max(15, Math.min(90, legacySetup.minutes))
   : state.profile.sessionMinutes;
@@ -215,6 +232,30 @@ let sessionGearMode =
   legacySetup.sessionGearMode === "bodyweight" || legacySetup.sessionGearMode === "equipment"
     ? legacySetup.sessionGearMode
     : (sessionEquipment.length ? "equipment" : "bodyweight");
+
+function normalizeIncludedBlocks(arr) {
+  if (!Array.isArray(arr) || arr.length !== 3) return [true, true, true];
+  const clean = arr.map((v) => Boolean(v));
+  return clean.some(Boolean) ? clean : [true, true, true];
+}
+let includedBlocks = normalizeIncludedBlocks(legacySetup.includedBlocks);
+
+function renderBlockSelectorStrip(compact = false) {
+  const isWarmupOnly = includedBlocks[0] && !includedBlocks[1] && !includedBlocks[2];
+  const isFull = includedBlocks[0] && includedBlocks[1] && includedBlocks[2];
+  return `<div class="block-toggle-strip ${compact ? "compact" : ""}" role="group" aria-label="Session blocks">
+    <span class="micro">Blocks</span>
+    ${blockShort
+      .map(
+        (label, idx) =>
+          `<button type="button" class="hw-pill subtle ${includedBlocks[idx] ? "on" : ""}" aria-pressed="${includedBlocks[idx]}" data-toggle-block="${idx}">${escapeHtml(label)}</button>`,
+      )
+      .join("")}
+    <span class="strip-divider" aria-hidden="true"></span>
+    <button type="button" class="hw-pill subtle ${isWarmupOnly ? "on" : ""}" aria-pressed="${isWarmupOnly}" data-block-preset="warmup-only">Warm-up only</button>
+    <button type="button" class="hw-pill subtle ${isFull ? "on" : ""}" aria-pressed="${isFull}" data-block-preset="full">Full</button>
+  </div>`;
+}
 
 function getEffectiveSessionGear() {
   return sessionGearMode === "bodyweight" ? [] : sessionEquipment;
@@ -474,6 +515,7 @@ function getAdaptiveSession() {
     history: state.sessions,
     exerciseState: state.exerciseState,
     planId: sessionPlanId,
+    climbFocus: sessionClimbFocus,
     minutes: sessionMinutes,
     variantId: sessionVariant,
     effortId: sessionEffort,
@@ -483,17 +525,25 @@ function getAdaptiveSession() {
     manualSwaps,
   });
   let session = base;
+  let hasCoachExtras = false;
   if (coachAddedExercises.length > 0) {
+    const activeGearSet = new Set(effectiveGear);
     const nextBlocks = session.blocks.map((b, bIdx) => {
       const extras = coachAddedExercises
         .filter((item) => item.blockIdx === bIdx)
         .map((item) => item.exercise)
+        .filter(
+          (ex) =>
+            hasEquipmentFor(ex.id, effectiveGear) &&
+            isExerciseCompatibleWithGear(ex, activeGearSet),
+        )
         .filter((ex) => !(b.exercises || []).some((e) => e.id === ex.id));
+      if (extras.length) hasCoachExtras = true;
       return extras.length ? { ...b, exercises: [...(b.exercises || []), ...extras] } : b;
     });
     session = { ...session, blocks: nextBlocks };
   }
-  if (Object.keys(coachStationOverrides).length > 0) {
+  if (Object.keys(coachStationOverrides).length > 0 || hasCoachExtras) {
     const validated = validateAndRepairTailoring({
       session,
       stationOverrides: coachStationOverrides,
@@ -508,9 +558,10 @@ function getAdaptiveSession() {
   return currentAdaptive;
 }
 
-function flattenStations(session) {
+function flattenStations(session, blocksMask = includedBlocks) {
   const out = [];
   session.blocks.forEach((b, blockIdx) => {
+    if (Array.isArray(blocksMask) && blocksMask[blockIdx] === false) return;
     const seenSuperset = new Set();
     for (const ex of b.exercises) {
       if (ex.superset && ex.round > 1) continue;
@@ -584,6 +635,7 @@ async function handleCoachMessage(text, surface = "home", { explicitConfig = nul
         checkIn,
         sessionConfig: {
           planId: sessionPlanId,
+          climbFocus: sessionClimbFocus,
           minutes: sessionMinutes,
           variantId: sessionVariant,
           effortId: sessionEffort,
@@ -593,13 +645,19 @@ async function handleCoachMessage(text, surface = "home", { explicitConfig = nul
         gearMode: sessionGearMode,
         equipmentIds: sessionEquipment,
         stationOverrides: coachStationOverrides,
+        addedExercises: coachAddedExercises,
         currentSession: curSession,
         readinessScore: curSession?.readiness?.score ?? 80,
       },
     });
 
     if (res.sessionConfigChanged && res.sessionConfig) {
-      sessionPlanId = res.sessionConfig.planId || sessionPlanId;
+      sessionPlanId = res.sessionConfig.planId === "fingers" ? "climb" : (res.sessionConfig.planId || sessionPlanId);
+      if (res.sessionConfig.planId === "fingers" || res.sessionConfig.climbFocus === "fingers") {
+        sessionClimbFocus = "fingers";
+      } else if (res.sessionConfig.climbFocus === "full") {
+        sessionClimbFocus = "full";
+      }
       sessionMinutes = res.sessionConfig.minutes || sessionMinutes;
       sessionVariant = res.sessionConfig.variantId || sessionVariant;
       sessionEffort = res.sessionConfig.effortId || sessionEffort;
@@ -626,8 +684,24 @@ async function handleCoachMessage(text, surface = "home", { explicitConfig = nul
     if (res.stationOverrides) {
       coachStationOverrides = res.stationOverrides;
     }
+    const rebuiltSession = Boolean(res.trace?.toolCalls?.some((t) => t.name === "build_tailored_session"));
+    if (
+      res.sessionConfigChanged &&
+      (rebuiltSession || !(Array.isArray(res.addedExercises) && res.addedExercises.length > 0))
+    ) {
+      coachAddedExercises = [];
+    }
     if (Array.isArray(res.addedExercises) && res.addedExercises.length > 0) {
-      coachAddedExercises = [...coachAddedExercises, ...res.addedExercises];
+      for (const added of res.addedExercises) {
+        const idx = coachAddedExercises.findIndex(
+          (item) => item?.blockIdx === added?.blockIdx && item?.exercise?.id === added?.exercise?.id,
+        );
+        if (idx >= 0) {
+          coachAddedExercises = coachAddedExercises.map((item, k) => (k === idx ? added : item));
+        } else {
+          coachAddedExercises = [...coachAddedExercises, added];
+        }
+      }
     }
     customizeDirty = false;
     if (res.sessionConfigChanged || res.profileChanged) {
@@ -723,9 +797,21 @@ function deltaKind(text) {
 }
 
 function hasAlternatives(e) {
-  if (!e?.alternatives) return Boolean(e?.swapped);
+  const activeGearSet = new Set(getEffectiveSessionGear());
+  const originalId = e?.originalId || e?.id;
+  const origMeta = originalId ? getExerciseById(originalId) : null;
+  const canRestore = Boolean(e?.swapped && origMeta && isExerciseCompatibleWithGear(origMeta, activeGearSet));
+  if (!e?.alternatives) return canRestore;
   const { regressions = [], progressions = [], swaps = [] } = e.alternatives;
-  return Boolean(e.swapped || regressions.length || progressions.length || swaps.length);
+  const hasCompatible = (items = []) =>
+    items.some((it) => {
+      if (!it?.id || it.id === e.id) return false;
+      const meta = getExerciseById(it.id);
+      return Boolean(meta && isExerciseCompatibleWithGear(meta, activeGearSet));
+    });
+  return Boolean(
+    canRestore || hasCompatible(regressions) || hasCompatible(progressions) || hasCompatible(swaps),
+  );
 }
 
 function fingerSpecsMarkup(e) {
@@ -1015,8 +1101,7 @@ function renderCoachHomeCard(session) {
 function renderQuickStartCard() {
   const goalOptions = [
     { id: "cali", label: "General Strength" },
-    { id: "climb", label: "Climbing" },
-    { id: "fingers", label: "Fingerboard" },
+    { id: "climb", label: "Climbing & Fingers" },
     { id: "run", label: "Running Support" },
     { id: "hands", label: "Handstand" },
   ];
@@ -1098,9 +1183,17 @@ function renderTodayView() {
     .filter(Boolean)
     .join("");
 
+  const climbFocusPills =
+    sessionPlanId === "climb"
+      ? `<button type="button" class="hw-pill ${sessionClimbFocus === "full" ? "on" : ""}" aria-pressed="${sessionClimbFocus === "full"}" data-climb-focus="full">Full Climbing</button>
+         <button type="button" class="hw-pill ${sessionClimbFocus === "fingers" ? "on" : ""}" aria-pressed="${sessionClimbFocus === "fingers"}" data-climb-focus="fingers">Fingerboard Focus</button>
+         <span class="strip-divider" aria-hidden="true"></span>`
+      : "";
+
   const protocolOrStyleStrip =
-    sessionPlanId === "fingers"
-      ? `<div class="protocol-strip" role="group" aria-label="Beastmaker finger protocol">
+    sessionPlanId === "climb" && sessionClimbFocus === "fingers"
+      ? `<div class="protocol-strip" role="group" aria-label="Climbing focus and Beastmaker finger protocol">
+          ${climbFocusPills}
           ${fingerWorkouts
             .map(
               (fw) =>
@@ -1109,6 +1202,7 @@ function renderTodayView() {
             .join("")}
         </div>`
       : `<div class="protocol-strip" role="group" aria-label="Workout style and effort">
+          ${climbFocusPills}
           ${sessionVariants
             .map(
               (v) =>
@@ -1139,8 +1233,30 @@ function renderTodayView() {
       ? "Bodyweight only"
       : gear.map((id) => equipment.find((e) => e.id === id)?.name || id).join(", ");
 
+  const draft = loadPlayerDraft();
+  const draftBannerHtml = draft
+    ? `<div class="autoreg-alert" data-status="ready" role="status" style="margin-bottom:14px;">
+        <div>
+          <b>Unsaved workout in progress (${draft.loggedCount} set${draft.loggedCount === 1 ? "" : "s"} logged)</b>
+          <div class="help" style="color:var(--ink-soft);margin-top:2px;">Resume where you left off to save &amp; adapt your next sessions.</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="primary" data-action="resume-draft">${icon("play", 13)} Resume &amp; Finish</button>
+          <button type="button" class="tiny-btn" data-action="discard-draft">Discard</button>
+        </div>
+      </div>`
+    : "";
+
+  const enabledSeconds = session.blocks.reduce(
+    (sum, b, idx) => sum + (includedBlocks[idx] ? (b.seconds || 0) : 0),
+    0,
+  );
+  const isWarmupOnly = includedBlocks[0] && !includedBlocks[1] && !includedBlocks[2];
+
   return `<div class="coach-home">
     <h1 id="view-heading" class="sr" tabindex="-1">Coach Home</h1>
+
+    ${draftBannerHtml}
 
     ${state.sessions.length === 0 && !quickstartDismissed ? renderQuickStartCard() : ""}
 
@@ -1150,7 +1266,7 @@ function renderTodayView() {
       <div class="session-hero-top">
         <div>
           <span class="kicker">Today's Tailored Session</span>
-          <h2 class="session-hero-title">${escapeHtml(titleFor[session.planId] || session.planName)} · ${session.minutes} min</h2>
+          <h2 class="session-hero-title">${escapeHtml(titleFor[session.planId] || session.planName)} · ${isWarmupOnly ? `Warm-up only (${fmtDuration(enabledSeconds)})` : `${Math.max(1, Math.round(enabledSeconds / 60))} min`}</h2>
           <div class="session-hero-meta">
             <span class="spec-badge">${escapeHtml(gearSummary)}</span>
             <span class="spec-badge">${currentStations.length} exercises</span>
@@ -1166,6 +1282,8 @@ function renderTodayView() {
           ${icon("play", 15)} Start Workout ${icon("arrow", 15)}
         </button>
       </div>
+
+      ${renderBlockSelectorStrip()}
 
       <div class="metro-track" role="group" aria-label="Workout stations">
         ${currentStations
@@ -1259,12 +1377,14 @@ function renderTodayView() {
                       .replace("Beastmaker ", "BM")
                       .replace("Pull-up bar", "Bar")
                       .replace("Resistance band", "Band")
+                      .replace("Training bench", "Bench")
                       .replace("Pinch block", "Pinch")
                       .replace("Weight plates", "Plates")
                       .replace("Dumbbells", "DB")
                       .replace("Kettlebells", "KB")
                       .replace("Weighted vest", "Vest")
-                      .replace("Pulley + bar", "Pulley");
+                      .replace("Pulley + bar", "Pulley")
+                      .replace(/Plyo box.*/, "Plyo box");
                   return `<button type="button" class="hw-pill subtle ${on ? "on" : ""}" aria-pressed="${on}" data-gear="${eq.id}" title="${eq.name}">${shortName}</button>`;
                 })
                 .join("")}
@@ -1561,6 +1681,8 @@ function saveProfileFromForm(form) {
   selectedWeek = state.mesocycle.currentWeek;
   activeStationIdx = -1;
   manualSwaps = {};
+  coachStationOverrides = {};
+  coachAddedExercises = [];
   persistState();
   notice("Profile calibrated & 5-week wave regenerated.");
 }
@@ -2229,9 +2351,24 @@ function showDemoModal(e) {
 function showSwapModal(exercise, inPlayer = false) {
   if (!exercise) return;
   clearViewer3D();
-  const { regressions = [], progressions = [], swaps = [] } = exercise.alternatives || {};
+  const activeGearSet = new Set(getEffectiveSessionGear());
+  const isGearAllowed = (id) => {
+    const meta = id ? getExerciseById(id) : null;
+    return Boolean(meta && isExerciseCompatibleWithGear(meta, activeGearSet));
+  };
+  const {
+    regressions: rawRegressions = [],
+    progressions: rawProgressions = [],
+    swaps: rawSwaps = [],
+  } = exercise.alternatives || {};
+  const regressions = rawRegressions.filter((it) => it?.id !== exercise.id && isGearAllowed(it?.id));
+  const progressions = rawProgressions.filter((it) => it?.id !== exercise.id && isGearAllowed(it?.id));
+  const swaps = rawSwaps.filter((it) => it?.id !== exercise.id && isGearAllowed(it?.id));
   const originalId = exercise.originalId || exercise.id;
   const origMeta = getExerciseById(originalId);
+  const canRestoreOriginal = Boolean(
+    exercise.swapped && origMeta && isExerciseCompatibleWithGear(origMeta, activeGearSet),
+  );
 
   const listGroup = (title, items, badgeKind) =>
     items.length
@@ -2246,6 +2383,8 @@ function showSwapModal(exercise, inPlayer = false) {
           .join("")}</div></div>`
       : "";
 
+  const hasAnyOption = regressions.length || progressions.length || swaps.length || canRestoreOriginal;
+
   viewerDialog.innerHTML =
     dialogHead("Exercise swap & progression") +
     `<h1 id="dialog-title" tabindex="-1">${escapeHtml(exercise.name)}</h1>
@@ -2254,10 +2393,11 @@ function showSwapModal(exercise, inPlayer = false) {
     ${listGroup("Harder progressions", progressions, "progress")}
     ${listGroup("Joint-friendly swaps", swaps, "swap")}
     ${
-      exercise.swapped && origMeta
+      canRestoreOriginal
         ? `<div style="margin-top:14px;"><button type="button" class="neutral" data-apply-swap="${originalId}:__reset__" data-in-player="${inPlayer ? "1" : "0"}">${icon("refresh", 13)} Restore original (${escapeHtml(origMeta.name)})</button></div>`
         : ""
     }
+    ${!hasAnyOption ? `<p class="help" style="margin-top:12px;">No compatible swaps available for your current equipment.</p>` : ""}
     <div class="dialog-actions"><button type="button" class="ghost-btn" data-action="close-viewer">Cancel</button></div>`;
 
   if (!viewerDialog.open) viewerDialog.showModal();
@@ -2301,149 +2441,95 @@ viewerDialog.addEventListener("click", (ev) => {
   } else if (btn.dataset.applySwap) {
     const [origId, targetId] = btn.dataset.applySwap.split(":");
     const inPlayer = btn.dataset.inPlayer === "1";
+    const activeGearSet = new Set(getEffectiveSessionGear());
+    const curForGear = inPlayer && activePlayer ? activePlayer.exercises[activePlayer.i] : null;
+    const resolvedTargetId =
+      targetId === "__reset__"
+        ? (curForGear?.originalId || curForGear?.id || origId)
+        : targetId;
+    const targetMeta = getExerciseById(resolvedTargetId);
+    if (!targetMeta || !isExerciseCompatibleWithGear(targetMeta, activeGearSet)) {
+      viewerDialog.close();
+      notice("Requires disabled equipment.");
+      return;
+    }
     if (targetId === "__reset__") delete manualSwaps[origId];
     else manualSwaps[origId] = targetId;
 
+    const clearReplaceFromOverride = (ovKey) => {
+      const entry = coachStationOverrides[ovKey];
+      if (!entry || typeof entry !== "object") return;
+      if (!("replaceId" in entry) && !("reason" in entry)) return;
+      const { replaceId: _replaceId, reason: _reason, ...rest } = entry;
+      if (Object.keys(rest).length > 0) {
+        coachStationOverrides = { ...coachStationOverrides, [ovKey]: rest };
+      } else {
+        const next = { ...coachStationOverrides };
+        delete next[ovKey];
+        coachStationOverrides = next;
+      }
+    };
+
     if (inPlayer && activePlayer) {
       const cur = activePlayer.exercises[activePlayer.i];
-      const baseOrigId = cur?.originalId || cur?.id || origId;
-      const adapted = getAdaptiveSession();
-      const blockExercises = adapted.blocks?.[cur.idx]?.exercises || [];
-      const resolvedTargetId = targetId === "__reset__" ? baseOrigId : targetId;
-
-      const findReplacement = (station) => {
-        const exact = blockExercises.find(
-          (item) =>
-            (item.originalId || item.id) === baseOrigId &&
-            (station.round == null || item.round === station.round) &&
-            (station.superset == null || item.superset === station.superset),
-        );
-        if (exact) return { ...exact, block: station.block, idx: station.idx };
-        const byOrig =
-          blockExercises.find((item) => (item.originalId || item.id) === baseOrigId) ||
-          blockExercises.find((item) => item.id === resolvedTargetId);
-        if (byOrig) return { ...byOrig, block: station.block, idx: station.idx };
-        const meta = getExerciseById(resolvedTargetId);
-        const boardName =
-          (resolveBoardModel(station?.gear) || preferredBoardModel()) === "2000"
-            ? "Beastmaker 2000"
-            : "Beastmaker 1000";
-        const rx = getExercisePrescription(
-          resolvedTargetId,
-          station?.seconds || 180,
-          boardName,
-          state.profile.climbingGrade || "7a",
-          state.profile.benchmarks.bodyweightKg || 70,
-        );
-        const holdMeta =
-          meta?.gear?.startsWith("Beastmaker")
-            ? getFingerHoldMeta(
-                resolvedTargetId,
-                boardName,
-                state.profile.climbingGrade || "7a",
-                state.profile.benchmarks.bodyweightKg || 70,
-              )
-            : null;
-        return {
-          ...station,
-          ...(meta ? { id: meta.id, name: meta.name, cue: meta.cue, gear: meta.gear } : {}),
-          ...(rx || {}),
-          ...(holdMeta || {}),
-          originalId: baseOrigId,
-          swapped: targetId !== "__reset__",
-        };
-      };
-
-      const remainingIndices = [];
-      for (let idx = activePlayer.i; idx < activePlayer.exercises.length; idx++) {
-        const st = activePlayer.exercises[idx];
-        if (st.idx !== cur.idx) continue;
-        if ((st.originalId || st.id) !== baseOrigId) continue;
-        const hasLogged = (activePlayer.setsByIdx[idx] || []).some((s) => s?.logged);
-        if (idx === activePlayer.i || !hasLogged) remainingIndices.push(idx);
-      }
-
-      const matchingAdapted = blockExercises.filter(
-        (item) => (item.originalId || item.id) === baseOrigId,
-      );
-      const wasDeduplicated =
-        remainingIndices.length > 1 &&
-        matchingAdapted.length === 1 &&
-        matchingAdapted[0].round == null &&
-        matchingAdapted[0].superset == null;
-      const wasUnDeduplicated =
-        remainingIndices.length === 1 &&
-        cur.round == null &&
-        cur.superset == null &&
-        matchingAdapted.length > 1 &&
-        matchingAdapted.some((item) => item.round != null || item.superset != null);
-
-      activePlayer.session = adapted;
-
-      if (wasDeduplicated) {
-        const nextCur = findReplacement(cur);
-        activePlayer.exercises[activePlayer.i] = nextCur;
-        const existingSets = activePlayer.setsByIdx[activePlayer.i] || [];
-        const loggedSets = existingSets.filter((s) => s.logged);
-        const freshSets = createInitialSetsForExercise(nextCur);
-        activePlayer.setsByIdx[activePlayer.i] = loggedSets.length
-          ? [...loggedSets, ...freshSets.slice(loggedSets.length)]
-          : freshSets;
-        activePlayer.autoreg[activePlayer.i] = loggedSets.length
-          ? evaluateSetAutoregulation(nextCur, loggedSets)
-          : null;
-
-        const dropIndices = new Set(remainingIndices.slice(1));
-        activePlayer.exercises = activePlayer.exercises.filter((_, idx) => !dropIndices.has(idx));
-        activePlayer.setsByIdx = activePlayer.setsByIdx.filter((_, idx) => !dropIndices.has(idx));
-        activePlayer.autoreg = activePlayer.autoreg.filter((_, idx) => !dropIndices.has(idx));
-      } else if (wasUnDeduplicated) {
-        const restoredItems = matchingAdapted.map((item) => ({
-          ...item,
-          block: cur.block,
-          idx: cur.idx,
-        }));
-        const existingSets = activePlayer.setsByIdx[activePlayer.i] || [];
-        const loggedSets = existingSets.filter((s) => s.logged);
-        const restoredSets = restoredItems.map((item, k) => {
-          if (k === 0 && loggedSets.length) {
-            const freshFirst = createInitialSetsForExercise(item);
-            return [...loggedSets, ...freshFirst.slice(loggedSets.length)];
-          }
-          return createInitialSetsForExercise(item);
-        });
-        const restoredAutoreg = restoredItems.map((item, k) =>
-          k === 0 && loggedSets.length ? evaluateSetAutoregulation(item, loggedSets) : null,
-        );
-        activePlayer.exercises.splice(activePlayer.i, 1, ...restoredItems);
-        activePlayer.setsByIdx.splice(activePlayer.i, 1, ...restoredSets);
-        activePlayer.autoreg.splice(activePlayer.i, 1, ...restoredAutoreg);
-      } else {
-        for (const idx of remainingIndices) {
+      if (cur) {
+        const baseOrigId = cur.originalId || cur.id || origId;
+        clearReplaceFromOverride(origId);
+        clearReplaceFromOverride(baseOrigId);
+        clearReplaceFromOverride(cur.id);
+        const remainingRoundKeys = new Set();
+        const remainingBlockLocalPos = new Set();
+        let minLocalPos = Infinity;
+        for (let idx = activePlayer.i; idx < activePlayer.exercises.length; idx++) {
           const st = activePlayer.exercises[idx];
-          const updatedEx = findReplacement(st);
-          activePlayer.exercises[idx] = updatedEx;
-          const existingSets = activePlayer.setsByIdx[idx] || [];
-          const loggedSets = existingSets.filter((s) => s.logged);
-          const freshSets = createInitialSetsForExercise(updatedEx);
-          activePlayer.setsByIdx[idx] = loggedSets.length
-            ? [...loggedSets, ...freshSets.slice(loggedSets.length)]
-            : freshSets;
-          activePlayer.autoreg[idx] = loggedSets.length
-            ? evaluateSetAutoregulation(updatedEx, loggedSets)
-            : null;
+          if (st.idx !== cur.idx) continue;
+          if ((st.originalId || st.id) !== baseOrigId) continue;
+          const hasLogged = (activePlayer.setsByIdx[idx] || []).some((s) => s?.logged);
+          if (idx === activePlayer.i || !hasLogged) {
+            const localPos = activePlayer.exercises.slice(0, idx).filter((x) => x.idx === cur.idx).length;
+            minLocalPos = Math.min(minLocalPos, localPos);
+            remainingBlockLocalPos.add(localPos);
+            remainingRoundKeys.add(`${st.round ?? ""}|${st.superset ?? ""}`);
+          }
+        }
+        for (const localPos of remainingBlockLocalPos) {
+          clearReplaceFromOverride(`${cur.idx}:${localPos}`);
+        }
+        const blkList = activePlayer.session?.blocks?.[cur.idx]?.exercises || [];
+        for (let bExIdx = 0; bExIdx < blkList.length; bExIdx++) {
+          const blkItem = blkList[bExIdx];
+          if (!blkItem) continue;
+          const itemKey = `${blkItem.round ?? ""}|${blkItem.superset ?? ""}`;
+          if (
+            bExIdx >= minLocalPos &&
+            (blkItem.originalId || blkItem.id) === baseOrigId &&
+            remainingRoundKeys.has(itemKey)
+          ) {
+            clearReplaceFromOverride(`${cur.idx}:${bExIdx}`);
+          }
         }
       }
-
-      const nextEx = activePlayer.exercises[activePlayer.i];
-      initWorkPhase();
-      renderPlayerScreen();
-      if (targetId !== "__reset__" && nextEx.id !== targetId) {
+      const { nextEx, blockedByGear } = applyLivePlayerSwap(origId, targetId);
+      if (blockedByGear) {
+        viewerDialog.close();
+        return;
+      }
+      if (targetId !== "__reset__" && nextEx && nextEx.id !== targetId) {
         notice("Swap adjusted by tendon safety guardrail.");
         viewerDialog.close();
         return;
       }
     } else {
+      clearReplaceFromOverride(origId);
+      if (Array.isArray(currentAdaptive?.blocks)) {
+        currentAdaptive.blocks.forEach((b, bIdx) => {
+          (b?.exercises || []).forEach((ex, eIdx) => {
+            if ((ex?.originalId || ex?.id) === origId || ex?.id === origId) {
+              clearReplaceFromOverride(`${bIdx}:${eIdx}`);
+            }
+          });
+        });
+      }
       render();
     }
     viewerDialog.close();
@@ -2485,6 +2571,8 @@ function getCommandEntries() {
         activeStationIdx = -1;
         inspectedHoldKey = null;
         manualSwaps = {};
+        coachStationOverrides = {};
+        coachAddedExercises = [];
         persistState();
         location.hash = "today";
         render();
@@ -2495,11 +2583,16 @@ function getCommandEntries() {
       label: fw.name,
       meta: "Beastmaker",
       run: () => {
-        sessionPlanId = "fingers";
+        sessionPlanId = "climb";
+        sessionClimbFocus = "fingers";
         sessionFingerWorkout = fw.id;
+        state.profile.climbFocus = "fingers";
         state.profile.fingerWorkout = fw.id;
         activeStationIdx = -1;
         inspectedHoldKey = null;
+        manualSwaps = {};
+        coachStationOverrides = {};
+        coachAddedExercises = [];
         persistState();
         location.hash = "today";
         render();
@@ -2629,18 +2722,129 @@ if (typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElemen
 // Full-Screen "Action Mode" Live Player (#player) + Post-Session Debrief
 // ============================================================================
 
+const PREP_SECONDS = 10;
 let activePlayer = null;
 let playerTimerId = null;
+
+function savePlayerDraft() {
+  if (!activePlayer || activePlayer.mode === "summary") return;
+  try {
+    const draft = {
+      savedAt: Date.now(),
+      session: activePlayer.session,
+      exercises: activePlayer.exercises,
+      i: activePlayer.i,
+      accumulated: activePlayer.accumulated,
+      mode: activePlayer.mode === "debrief" ? "debrief" : "ready",
+      setsByIdx: activePlayer.setsByIdx,
+      autoreg: activePlayer.autoreg,
+      debrief: activePlayer.debrief,
+    };
+    localStorage.setItem("fieldwork.activeDraft", JSON.stringify(draft));
+  } catch {
+    // Ignore storage quota errors during draft auto-save
+  }
+}
+
+function loadPlayerDraft() {
+  try {
+    const raw = localStorage.getItem("fieldwork.activeDraft");
+    if (!raw) return null;
+    const draft = JSON.parse(raw);
+    if (!draft || !Array.isArray(draft.exercises) || !draft.exercises.length || !Array.isArray(draft.setsByIdx)) {
+      return null;
+    }
+    const loggedCount = draft.setsByIdx.reduce(
+      (sum, arr) => sum + (Array.isArray(arr) ? arr.filter((s) => s?.logged).length : 0),
+      0,
+    );
+    if (loggedCount === 0 && draft.mode !== "debrief") return null;
+    return { ...draft, loggedCount };
+  } catch {
+    return null;
+  }
+}
+
+function clearPlayerDraft() {
+  try {
+    localStorage.removeItem("fieldwork.activeDraft");
+  } catch {
+    // Ignore
+  }
+}
+
+function resumeSessionFromDraft(draft) {
+  if (!draft || !Array.isArray(draft.exercises) || !draft.exercises.length) return;
+  if (playerTimerId) {
+    clearInterval(playerTimerId);
+    playerTimerId = null;
+  }
+  clearPlayer3D();
+  clearStage3D();
+  if (viewerDialog?.open) viewerDialog.close();
+  if (cmdkDialog?.open) cmdkDialog.close();
+  const idx = Math.max(0, Math.min(draft.exercises.length - 1, Number(draft.i) || 0));
+  const curEx = draft.exercises[idx];
+  activePlayer = {
+    session: draft.session,
+    exercises: draft.exercises,
+    i: idx,
+    accumulated: Number(draft.accumulated) || 0,
+    mode: draft.mode === "debrief" ? "debrief" : "ready",
+    intervalQueue: buildIntervalQueue(curEx),
+    intervalIdx: 0,
+    sideCueFired: false,
+    timerTotal: curEx?.seconds || 60,
+    timerElapsed: 0,
+    timerSince: performance.now(),
+    lastBeepSec: 4,
+    paused: true,
+    skippedBoard: false,
+    setsByIdx: draft.setsByIdx,
+    autoreg: Array.isArray(draft.autoreg) ? draft.autoreg : draft.exercises.map(() => null),
+    debrief: draft.debrief || {
+      sessionRpe: 7,
+      fatigue: 3,
+      pump: 3,
+      sorenessTags: [],
+      notes: "",
+      format: "standard",
+      benchmarkName: null,
+      targetRounds: null,
+      roundsCompleted: null,
+      extraReps: 0,
+      finishSeconds: null,
+    },
+    savedResult: null,
+  };
+  if (activePlayer.mode !== "debrief") {
+    initReadyPhase();
+  }
+  if (!playerDialog.open) playerDialog.showModal();
+  requestScreenWakeLock();
+  if (activePlayer.mode === "debrief") renderDebriefScreen();
+  else renderPlayerScreen();
+  playerTimerId = setInterval(tickPlayer, 200);
+}
+
+function rpeZone(val) {
+  const n = Number(val) || 0;
+  if (n <= 3) return "easy";
+  if (n <= 6) return "mod";
+  if (n <= 8) return "hard";
+  return "max";
+}
 
 function createInitialSetsForExercise(ex) {
   const count = Math.max(1, ex.targetSets || 1);
   const isHold = ex.targetHoldSec != null && ex.targetReps == null;
   const usesLoad = ex.targetLoadKg != null || ex.recommendedLoadKg != null || Boolean(ex.loadEquipment) || ex.gear?.startsWith("Beastmaker");
+  const defaultRpe = ex.idx === 0 ? 3 : ex.idx === 2 ? 2 : (ex.targetRpe ? Math.round(ex.targetRpe * 2) / 2 : 7.5);
   return Array.from({ length: count }, () => ({
     reps: isHold ? null : (ex.targetReps ?? 8),
     holdSec: isHold ? (ex.targetHoldSec ?? 20) : null,
     loadKg: usesLoad ? (ex.targetLoadKg ?? ex.recommendedLoadKg ?? 0) : null,
-    rpe: ex.targetRpe ? Math.round(ex.targetRpe * 2) / 2 : 8,
+    rpe: defaultRpe,
     quality: "clean",
     logged: false,
   }));
@@ -2849,8 +3053,10 @@ function getIntervalHudState(a = activePlayer) {
   if (a.mode === "prep") {
     return {
       subphase: "prep",
-      hudText: a.intervalQueue ? "Get ready · structured interval queued" : "",
-      statusText: "Get ready.",
+      hudText: a.intervalQueue
+        ? "GET READY · Assume position · Interval queued"
+        : "GET READY · Assume position",
+      statusText: "Get ready — assume position.",
     };
   }
   if (a.mode === "rest" && a.restAdvanceAfter && a.restNextName) {
@@ -2869,6 +3075,13 @@ function getIntervalHudState(a = activePlayer) {
       subphase: "done",
       hudText: "Interval block complete",
       statusText: "Exercise timer complete.",
+    };
+  }
+  if (a.mode === "reps") {
+    return {
+      subphase: "reps",
+      hudText: "",
+      statusText: "Rep-based set active.",
     };
   }
   const step = currentIntervalStep(a);
@@ -3051,29 +3264,39 @@ function startLiveSession() {
   if (cmdkDialog?.open) cmdkDialog.close();
   const session = getAdaptiveSession();
   const exercises = session.blocks.flatMap((b, i) =>
-    b.exercises.map((e) => ({ ...e, block: blockLabels[i], idx: i })),
+    includedBlocks[i] === false
+      ? []
+      : b.exercises.map((e) => ({ ...e, block: blockLabels[i], idx: i })),
   );
+  if (!exercises.length) {
+    notice("Select at least one block to start training.");
+    return;
+  }
   const mainBlock = session.blocks?.[1];
   const mainFormat = mainBlock?.format || "standard";
   const benchmarkName = mainBlock?.benchmarkName || null;
   const targetRounds = mainBlock?.targetRounds ?? null;
   const isCondFmt =
     ["circuit", "emom", "amrap", "tabata"].includes(mainFormat) || Boolean(benchmarkName);
+  const firstIsReps = isRepBasedExercise(exercises[0]);
   activePlayer = {
     session,
     exercises,
     i: 0,
     accumulated: 0,
-    mode: "prep", // 'prep' | 'work' | 'rest' | 'done' | 'debrief' | 'summary'
+    mode: firstIsReps ? "reps" : "prep", // 'prep' | 'work' | 'reps' | 'rest' | 'done' | 'debrief' | 'summary'
     intervalQueue: buildIntervalQueue(exercises[0]),
     intervalIdx: 0,
     sideCueFired: false,
-    timerTotal: 3,
+    timerTotal: firstIsReps ? (exercises[0]?.seconds || 60) : PREP_SECONDS,
     timerElapsed: 0,
     timerSince: performance.now(),
-    lastBeepSec: 4,
-    paused: false,
+    repPhaseStartedAt: firstIsReps ? performance.now() : null,
+    lastBeepSec: Math.min(4, PREP_SECONDS),
+    paused: firstIsReps,
     skippedBoard: false,
+    warmupSkipped: !includedBlocks[0],
+    warmupWarnDismissed: false,
     setsByIdx: exercises.map(createInitialSetsForExercise),
     autoreg: exercises.map(() => null),
     debrief: {
@@ -3093,7 +3316,7 @@ function startLiveSession() {
     },
     savedResult: null,
   };
-  playerDialog.dataset.phase = "prep";
+  playerDialog.dataset.phase = firstIsReps ? "reps" : "prep";
   if (!playerDialog.open) playerDialog.showModal();
   requestScreenWakeLock();
   renderPlayerScreen();
@@ -3117,7 +3340,7 @@ function pausePlayer() {
 }
 
 function resumePlayer() {
-  if (!activePlayer || activePlayer.mode === "done" || activePlayer.mode === "debrief" || activePlayer.mode === "summary") return;
+  if (!activePlayer || activePlayer.mode === "reps" || activePlayer.mode === "done" || activePlayer.mode === "debrief" || activePlayer.mode === "summary") return;
   activePlayer.timerSince = performance.now();
   activePlayer.paused = false;
   if (shouldKeepScreenAwake() && !wakeLockSentinel) {
@@ -3130,6 +3353,21 @@ function initWorkPhase() {
   const ex = activePlayer.exercises[activePlayer.i];
   const queue = buildIntervalQueue(ex);
   delete activePlayer.restReturnMode;
+  delete activePlayer.restAdvanceAfter;
+  delete activePlayer.restNextName;
+  if (isRepBasedExercise(ex)) {
+    activePlayer.mode = "reps";
+    activePlayer.intervalQueue = queue;
+    activePlayer.intervalIdx = 0;
+    activePlayer.sideCueFired = false;
+    activePlayer.timerTotal = ex?.seconds || 60;
+    activePlayer.timerElapsed = 0;
+    activePlayer.timerSince = performance.now();
+    activePlayer.repPhaseStartedAt = performance.now();
+    activePlayer.paused = true;
+    playerDialog.dataset.phase = "reps";
+    return;
+  }
   activePlayer.mode = "work";
   activePlayer.intervalQueue = queue;
   activePlayer.intervalIdx = 0;
@@ -3137,18 +3375,285 @@ function initWorkPhase() {
   activePlayer.timerTotal = queue ? queue[0].duration : ex?.seconds || 60;
   activePlayer.timerElapsed = 0;
   activePlayer.timerSince = performance.now();
+  activePlayer.repPhaseStartedAt = null;
   activePlayer.lastBeepSec = Math.min(4, Math.ceil(activePlayer.timerTotal));
   activePlayer.paused = false;
   playerDialog.dataset.phase = "work";
 }
 
+function initPrepPhase() {
+  const a = activePlayer;
+  if (!a) return;
+  const ex = a.exercises[a.i];
+  delete a.restReturnMode;
+  delete a.restAdvanceAfter;
+  delete a.restNextName;
+  if (isRepBasedExercise(ex)) {
+    initWorkPhase();
+    return;
+  }
+  a.mode = "prep";
+  a.intervalQueue = buildIntervalQueue(ex);
+  a.intervalIdx = 0;
+  a.sideCueFired = false;
+  a.timerTotal = PREP_SECONDS;
+  a.timerElapsed = 0;
+  a.timerSince = performance.now();
+  a.repPhaseStartedAt = null;
+  a.lastBeepSec = Math.min(4, PREP_SECONDS);
+  a.paused = false;
+  playerDialog.dataset.phase = "prep";
+}
+
+function syncActivePlayerSessionBlocks(a = activePlayer) {
+  if (!a?.session?.blocks || !Array.isArray(a.exercises)) return;
+  a.session = {
+    ...a.session,
+    blocks: a.session.blocks.map((b, bIdx) => {
+      if (includedBlocks[bIdx] === false) return b;
+      const blockExercises = a.exercises
+        .filter((st) => (st?.idx ?? 1) === bIdx)
+        .map(({ block: _block, idx: _idx, ...rest }) => ({ ...rest }));
+      return { ...b, exercises: blockExercises };
+    }),
+  };
+}
+
+function applyLivePlayerSwap(origId, targetId, { overrideEx = null, blockIdx = null, inBlockIdx = null } = {}) {
+  if (!activePlayer) return { nextEx: null, targetId };
+  const cur = activePlayer.exercises[activePlayer.i];
+  if (!cur) return { nextEx: null, targetId };
+  const baseOrigId = cur?.originalId || cur?.id || origId;
+  const resolvedTargetId = targetId === "__reset__" ? baseOrigId : targetId;
+  const activeGearSet = new Set(getEffectiveSessionGear());
+  const targetMeta = overrideEx || getExerciseById(resolvedTargetId);
+  const targetForGearCheck = overrideEx
+    ? { ...(getExerciseById(overrideEx.id) || {}), ...overrideEx }
+    : targetMeta;
+  if (!targetForGearCheck || !isExerciseCompatibleWithGear(targetForGearCheck, activeGearSet)) {
+    syncActivePlayerSessionBlocks(activePlayer);
+    notice("Requires disabled equipment.");
+    return { nextEx: cur, targetId, blockedByGear: true };
+  }
+  const adapted = overrideEx ? null : getAdaptiveSession();
+  const blockExercises = adapted?.blocks?.[cur.idx]?.exercises || [];
+
+  const findReplacement = (station) => {
+    if (overrideEx) {
+      const next = {
+        ...overrideEx,
+        block: station.block,
+        idx: station.idx,
+        originalId: baseOrigId,
+        swapped: targetId !== "__reset__",
+      };
+      if (station.round != null) next.round = station.round;
+      else delete next.round;
+      if (station.rounds != null) next.rounds = station.rounds;
+      else delete next.rounds;
+      if (station.superset != null) next.superset = station.superset;
+      else delete next.superset;
+      return next;
+    }
+    const exact = blockExercises.find(
+      (item) =>
+        (item.originalId || item.id) === baseOrigId &&
+        (station.round == null || item.round === station.round) &&
+        (station.superset == null || item.superset === station.superset),
+    );
+    if (exact) return { ...exact, block: station.block, idx: station.idx };
+    const byOrig =
+      blockExercises.find((item) => (item.originalId || item.id) === baseOrigId) ||
+      blockExercises.find((item) => item.id === resolvedTargetId);
+    if (byOrig) return { ...byOrig, block: station.block, idx: station.idx };
+    const meta = getExerciseById(resolvedTargetId);
+    const activeGear = getEffectiveSessionGear();
+    const boardName =
+      (resolveBoardModel(station?.gear) || preferredBoardModel()) === "2000"
+        ? "Beastmaker 2000"
+        : "Beastmaker 1000";
+    if (!meta) {
+      return {
+        ...station,
+        originalId: baseOrigId,
+        swapped: targetId !== "__reset__",
+      };
+    }
+    let nextFallback = applySwappedExerciseMeta(
+      station,
+      meta,
+      boardName,
+      state.profile.climbingGrade || "7a",
+      state.profile.benchmarks.bodyweightKg || 70,
+      {
+        effortId: sessionEffort || "standard",
+        inventory: state.profile.inventory,
+        activeEquipment: activeGear,
+        allowVest: station.idx === 1 && ["climb", "run", "cali"].includes(sessionPlanId),
+      },
+    );
+    const parsedFallback = parseSetsAndTargetsFromDose(nextFallback);
+    const fallbackEx = {
+      ...nextFallback,
+      targetSets: parsedFallback.targetSets ?? station.targetSets,
+      targetReps: parsedFallback.targetReps !== undefined ? parsedFallback.targetReps : null,
+      targetHoldSec: parsedFallback.targetHoldSec !== undefined ? parsedFallback.targetHoldSec : null,
+      restSec: parsedFallback.restSec ?? station.restSec,
+      pattern: parsedFallback.profile?.pattern || EXERCISE_PROFILES[meta.id]?.pattern || station.pattern,
+      ...(nextFallback.recommendedLoadKg != null ? { targetLoadKg: nextFallback.recommendedLoadKg } : {}),
+      alternatives: buildAlternatives(
+        meta.id,
+        activeGear,
+        Number(checkIn?.soreness?.fingers || 0) >= 2,
+      ),
+      originalId: baseOrigId,
+      swapped: targetId !== "__reset__",
+    };
+    delete fallbackEx.coachSwappedFrom;
+    return fallbackEx;
+  };
+
+  const remainingIndices = [];
+  for (let idx = activePlayer.i; idx < activePlayer.exercises.length; idx++) {
+    const st = activePlayer.exercises[idx];
+    if (st.idx !== cur.idx) continue;
+    if ((st.originalId || st.id) !== baseOrigId) continue;
+    const hasLogged = (activePlayer.setsByIdx[idx] || []).some((s) => s?.logged);
+    if (idx === activePlayer.i || !hasLogged) remainingIndices.push(idx);
+  }
+
+  const matchingAdapted = blockExercises.filter(
+    (item) => (item.originalId || item.id) === baseOrigId,
+  );
+  const wasDeduplicated =
+    remainingIndices.length > 1 &&
+    matchingAdapted.length === 1 &&
+    matchingAdapted[0].round == null &&
+    matchingAdapted[0].superset == null;
+  const wasUnDeduplicated =
+    remainingIndices.length === 1 &&
+    cur.round == null &&
+    cur.superset == null &&
+    matchingAdapted.length > 1 &&
+    matchingAdapted.some((item) => item.round != null || item.superset != null);
+
+  if (overrideEx) {
+    const targetBlockIdx = blockIdx ?? cur.idx;
+    const blkList = activePlayer.session?.blocks?.[targetBlockIdx]?.exercises;
+    if (Array.isArray(blkList)) {
+      const remainingRoundKeys = new Set(
+        remainingIndices.map((idx) => `${activePlayer.exercises[idx]?.round ?? ""}|${activePlayer.exercises[idx]?.superset ?? ""}`),
+      );
+      const minBIdx = inBlockIdx ?? 0;
+      for (let bExIdx = 0; bExIdx < blkList.length; bExIdx++) {
+        const blkItem = blkList[bExIdx];
+        if (!blkItem) continue;
+        const isExactCur = inBlockIdx != null && bExIdx === inBlockIdx;
+        const itemKey = `${blkItem.round ?? ""}|${blkItem.superset ?? ""}`;
+        const matchesRemaining =
+          bExIdx >= minBIdx &&
+          (blkItem.originalId || blkItem.id) === baseOrigId &&
+          remainingRoundKeys.has(itemKey);
+        if (isExactCur || matchesRemaining) {
+          const synced = {
+            ...overrideEx,
+            originalId: baseOrigId,
+            swapped: targetId !== "__reset__",
+          };
+          if (blkItem.round != null) synced.round = blkItem.round;
+          else delete synced.round;
+          if (blkItem.rounds != null) synced.rounds = blkItem.rounds;
+          else delete synced.rounds;
+          if (blkItem.superset != null) synced.superset = blkItem.superset;
+          else delete synced.superset;
+          blkList[bExIdx] = synced;
+          if (targetId !== "__reset__") {
+            const ovKey = `${targetBlockIdx}:${bExIdx}`;
+            coachStationOverrides = {
+              ...coachStationOverrides,
+              [ovKey]: { ...(coachStationOverrides[ovKey] || {}), replaceId: overrideEx.id },
+            };
+          }
+        }
+      }
+    }
+  } else if (adapted) {
+    activePlayer.session = adapted;
+  }
+
+  if (wasDeduplicated) {
+    const nextCur = findReplacement(cur);
+    activePlayer.exercises[activePlayer.i] = nextCur;
+    const existingSets = activePlayer.setsByIdx[activePlayer.i] || [];
+    const loggedSets = existingSets.filter((s) => s.logged);
+    const freshSets = createInitialSetsForExercise(nextCur);
+    activePlayer.setsByIdx[activePlayer.i] = loggedSets.length
+      ? [...loggedSets, ...freshSets.slice(loggedSets.length)]
+      : freshSets;
+    activePlayer.autoreg[activePlayer.i] = loggedSets.length
+      ? evaluateSetAutoregulation(nextCur, loggedSets)
+      : null;
+
+    const dropIndices = new Set(remainingIndices.slice(1));
+    activePlayer.exercises = activePlayer.exercises.filter((_, idx) => !dropIndices.has(idx));
+    activePlayer.setsByIdx = activePlayer.setsByIdx.filter((_, idx) => !dropIndices.has(idx));
+    activePlayer.autoreg = activePlayer.autoreg.filter((_, idx) => !dropIndices.has(idx));
+  } else if (wasUnDeduplicated) {
+    const restoredItems = matchingAdapted.map((item) => ({
+      ...item,
+      block: cur.block,
+      idx: cur.idx,
+    }));
+    const existingSets = activePlayer.setsByIdx[activePlayer.i] || [];
+    const loggedSets = existingSets.filter((s) => s.logged);
+    const restoredSets = restoredItems.map((item, k) => {
+      if (k === 0 && loggedSets.length) {
+        const freshFirst = createInitialSetsForExercise(item);
+        return [...loggedSets, ...freshFirst.slice(loggedSets.length)];
+      }
+      return createInitialSetsForExercise(item);
+    });
+    const restoredAutoreg = restoredItems.map((item, k) =>
+      k === 0 && loggedSets.length ? evaluateSetAutoregulation(item, loggedSets) : null,
+    );
+    activePlayer.exercises.splice(activePlayer.i, 1, ...restoredItems);
+    activePlayer.setsByIdx.splice(activePlayer.i, 1, ...restoredSets);
+    activePlayer.autoreg.splice(activePlayer.i, 1, ...restoredAutoreg);
+  } else {
+    for (const idx of remainingIndices) {
+      const st = activePlayer.exercises[idx];
+      const updatedEx = findReplacement(st);
+      activePlayer.exercises[idx] = updatedEx;
+      const existingSets = activePlayer.setsByIdx[idx] || [];
+      const loggedSets = existingSets.filter((s) => s.logged);
+      const freshSets = createInitialSetsForExercise(updatedEx);
+      activePlayer.setsByIdx[idx] = loggedSets.length
+        ? [...loggedSets, ...freshSets.slice(loggedSets.length)]
+        : freshSets;
+      activePlayer.autoreg[idx] = loggedSets.length
+        ? evaluateSetAutoregulation(updatedEx, loggedSets)
+        : null;
+    }
+  }
+
+  syncActivePlayerSessionBlocks(activePlayer);
+  const nextEx = activePlayer.exercises[activePlayer.i];
+  initPrepPhase();
+  savePlayerDraft();
+  renderPlayerScreen();
+  return { nextEx, targetId };
+}
+
 function getNextPlayableStationIdx(a = activePlayer) {
   if (!a) return null;
-  let nextIdx = a.i + 1;
-  while (nextIdx < a.exercises.length && needsBoardSkip(a.exercises[nextIdx], a.accumulated)) {
-    nextIdx += 1;
-  }
+  const nextIdx = a.i + 1;
   return nextIdx < a.exercises.length ? nextIdx : null;
+}
+
+function shouldShowWarmupWarning(a = activePlayer, ex = a?.exercises?.[a?.i]) {
+  if (!a || !ex || a.warmupWarnDismissed) return false;
+  if (ex.idx !== 1 || !ex.gear?.startsWith("Beastmaker")) return false;
+  return Boolean(a.warmupSkipped || !includedBlocks[0] || a.accumulated < 300);
 }
 
 function getPlannedStationRestSec(ex, auto) {
@@ -3165,6 +3670,10 @@ function initReadyPhase() {
   delete a.restReturnMode;
   delete a.restAdvanceAfter;
   delete a.restNextName;
+  if (isRepBasedExercise(ex)) {
+    initWorkPhase();
+    return;
+  }
   a.mode = "ready";
   a.intervalQueue = queue;
   a.intervalIdx = 0;
@@ -3189,6 +3698,7 @@ function activateNextStationReady() {
   a.skippedBoard = nextIdx > prevIdx + 1;
   a.i = nextIdx;
   initReadyPhase();
+  savePlayerDraft();
   renderPlayerScreen();
   playerDialog.scrollTop = 0;
 }
@@ -3199,6 +3709,15 @@ function completeCurrentStation({ alreadyRested = false } = {}) {
   const nextIdx = getNextPlayableStationIdx(a);
   if (nextIdx == null) {
     playChime("complete");
+    if (isRepBasedExercise(a.exercises[a.i])) {
+      a.mode = "reps";
+      a.paused = true;
+      playerDialog.dataset.phase = "reps";
+      updateStageBottomUI();
+      updateTimerControlsUI();
+      updateIntervalHudUI();
+      return;
+    }
     a.timerElapsed = a.timerTotal;
     a.paused = true;
     a.mode = "done";
@@ -3221,7 +3740,82 @@ function completeCurrentStation({ alreadyRested = false } = {}) {
   }
 }
 
+function isRepBasedExercise(ex) {
+  if (!ex) return false;
+  const ivMode = ex.intervals?.mode;
+  if (ivMode && ["repeater", "hang", "emom", "tabata", "amrap"].includes(ivMode)) return false;
+  if (ex.targetHoldSec != null && ex.targetReps == null) return false;
+  if (ex.targetReps != null) return true;
+  return EXERCISE_PROFILES[ex.id]?.unit === "reps";
+}
+
+function getActiveSetInfo(a, e) {
+  const sets = a.setsByIdx[a.i] || [];
+  const nextUnloggedIdx = sets.findIndex((s) => !s.logged);
+  const activeSetIdx = nextUnloggedIdx >= 0 ? nextUnloggedIdx : Math.max(0, sets.length - 1);
+  return { sets, activeSetIdx, activeSet: sets[activeSetIdx] };
+}
+
+function renderStageBottomHTML(a, e) {
+  if (a.mode === "reps") {
+    const { sets, activeSetIdx, activeSet } = getActiveSetInfo(a, e);
+    const targetReps = activeSet?.reps ?? e.targetReps ?? 8;
+    return `
+      <div class="rep-target-panel" role="region" aria-label="Repetition target">
+        <span class="timer-phase">SET ${activeSetIdx + 1} OF ${sets.length}</span>
+        <div class="rep-target-value">${targetReps} <small>REPS${e.bothSides ? " / SIDE" : ""}</small></div>
+        <span class="help">${activeSet?.loadKg != null && activeSet.loadKg !== 0 ? `${activeSet.loadKg > 0 ? `+${activeSet.loadKg}` : activeSet.loadKg} kg · ` : ""}Target RPE ${activeSet?.rpe ?? e.targetRpe ?? 7.5}</span>
+      </div>
+      <div class="timer-controls">
+        ${renderTimerControlsHTML(a, e)}
+      </div>`;
+  }
+  const total = Math.max(1, a.timerTotal);
+  const rem = Math.max(0, Math.ceil(total - currentTimerElapsed()));
+  const progress = Math.max(0, Math.min(1, rem / total));
+  const step = a.mode === "work" ? currentIntervalStep(a) : null;
+  const ringMode =
+    a.mode === "ready"
+      ? "work"
+      : a.mode === "work" && step
+        ? step.ringMode
+        : a.mode;
+  return `
+    <div class="radial-timer">
+      ${timerRingSVG(progress, ringMode)}
+      <div class="timer-readout">
+        <span class="timer-phase">${a.mode === "ready" ? "READY" : a.mode === "prep" ? "GET READY" : a.mode === "rest" ? "REST" : a.mode === "done" ? "COMPLETE" : step ? step.phaseLabel : "WORK"}</span>
+        <span class="timer-digits" role="timer" aria-label="Timer countdown">${a.mode === "prep" ? String(rem) : fmtClock(rem)}</span>
+      </div>
+    </div>
+    <div class="timer-controls">
+      ${renderTimerControlsHTML(a, e)}
+    </div>`;
+}
+
+function updateStageBottomUI() {
+  if (!activePlayer) return;
+  const bottom = $(".stage-hud-bottom", playerDialog);
+  if (!bottom) return;
+  const ex = activePlayer.exercises[activePlayer.i];
+  bottom.innerHTML = renderStageBottomHTML(activePlayer, ex);
+}
+
 function renderTimerControlsHTML(a, e) {
+  if (a.mode === "reps") {
+    const { sets, activeSetIdx } = getActiveSetInfo(a, e);
+    const allLogged = sets.length > 0 && sets.every((s) => s.logged);
+    const isLastSet = activeSetIdx === sets.length - 1;
+    const ctaLabel = allLogged
+      ? "All sets logged"
+      : isLastSet
+        ? `Log Set ${activeSetIdx + 1}`
+        : `Log Set ${activeSetIdx + 1} & Rest`;
+    const primaryBtn = allLogged
+      ? `<button type="button" class="primary accent-cta stage-start-btn" data-action="player-next">${a.i === a.exercises.length - 1 ? "Finish & debrief" : "Next station"} ${icon("arrow", 14)}</button>`
+      : `<button type="button" class="primary accent-cta stage-start-btn" data-action="log-active-set">${icon("check", 15)} ${ctaLabel}</button>`;
+    return `${primaryBtn}<button type="button" class="tiny-btn" data-action="start-rest">Rest ${e?.restSec || 60}s</button>`;
+  }
   const pauseBtn = `<button type="button" class="neutral" data-action="player-pause">${icon(a.paused ? "play" : "pause", 13)} ${a.paused ? "Resume" : "Pause"}</button>`;
   if (a.mode === "ready") {
     return `<button type="button" class="primary accent-cta stage-start-btn" data-action="start-station">${icon("play", 15)} Start ${escapeHtml(e?.name || "station")}</button>`;
@@ -3265,12 +3859,30 @@ function updateIntervalHudUI() {
   }
 }
 
-function startWorkPhase() {
+function startPrepPhase() {
   if (!activePlayer) return;
-  initWorkPhase();
+  initPrepPhase();
+  const wantsReps = activePlayer.mode === "reps";
+  if ((wantsReps && !$(".rep-target-panel", playerDialog)) || (!wantsReps && !$(".radial-timer", playerDialog))) {
+    updateStageBottomUI();
+  }
   updateTimerUI();
   updateTimerControlsUI();
   updatePauseBtnUI();
+  updateIntervalHudUI();
+}
+
+function startWorkPhase() {
+  if (!activePlayer) return;
+  initWorkPhase();
+  const wantsReps = activePlayer.mode === "reps";
+  if ((wantsReps && !$(".rep-target-panel", playerDialog)) || (!wantsReps && !$(".radial-timer", playerDialog))) {
+    updateStageBottomUI();
+  }
+  updateTimerUI();
+  updateTimerControlsUI();
+  updatePauseBtnUI();
+  updateIntervalHudUI();
 }
 
 function startRestTimer(seconds, { advanceAfter = false, nextStationName = "" } = {}) {
@@ -3288,6 +3900,7 @@ function startRestTimer(seconds, { advanceAfter = false, nextStationName = "" } 
   activePlayer.lastBeepSec = Math.min(4, Math.ceil(dur));
   activePlayer.paused = false;
   playerDialog.dataset.phase = "rest";
+  updateStageBottomUI();
   updateTimerUI();
   updateTimerControlsUI();
   updatePauseBtnUI();
@@ -3298,9 +3911,30 @@ function resumeWorkFromRest(paused = false) {
   if (!a) return;
   const returnMode = a.restReturnMode;
   delete a.restReturnMode;
-  if (!a.intervalQueue?.length || returnMode === "done" || returnMode === "prep") {
+  delete a.restAdvanceAfter;
+  delete a.restNextName;
+  const curEx = a.exercises[a.i];
+  if (isRepBasedExercise(curEx) || returnMode === "reps") {
+    initWorkPhase();
+    updateStageBottomUI();
+    updateIntervalHudUI();
+    return;
+  }
+  if (returnMode === "ready") {
+    initReadyPhase();
+    updateStageBottomUI();
+    return;
+  }
+  if (returnMode === "prep" || returnMode === "done") {
+    initPrepPhase();
+    a.paused = paused;
+    updateStageBottomUI();
+    return;
+  }
+  if (!a.intervalQueue?.length) {
     initWorkPhase();
     a.paused = paused;
+    updateStageBottomUI();
     return;
   }
   let idx = Math.max(0, Math.min(a.intervalQueue.length - 1, a.intervalIdx || 0));
@@ -3366,7 +4000,10 @@ function updateTimerUI() {
   const digits = $(".timer-digits", playerDialog);
   const phaseEl = $(".timer-phase", playerDialog);
   const ringWrap = $(".radial-timer", playerDialog);
-  if (!digits || !ringWrap) return;
+  if (!digits || !ringWrap) {
+    updateIntervalHudUI();
+    return;
+  }
 
   const total = Math.max(1, activePlayer.timerTotal);
   const rem = Math.max(0, Math.ceil(total - currentTimerElapsed()));
@@ -3392,7 +4029,7 @@ function updateTimerUI() {
   const svg = $(".timer-ring-svg", ringWrap);
   if (svg) {
     svg.dataset.mode =
-      activePlayer.mode === "prep" || activePlayer.mode === "ready"
+      activePlayer.mode === "ready"
         ? "work"
         : activePlayer.mode === "work" && step
           ? step.ringMode
@@ -3410,6 +4047,7 @@ function tickPlayer() {
   if (
     !activePlayer ||
     activePlayer.mode === "ready" ||
+    activePlayer.mode === "reps" ||
     activePlayer.mode === "done" ||
     activePlayer.mode === "debrief" ||
     activePlayer.mode === "summary"
@@ -3436,7 +4074,7 @@ function tickPlayer() {
     !activePlayer.paused &&
     rem > 0 &&
     rem < activePlayer.lastBeepSec &&
-    (activePlayer.mode === "prep" || (step && activePlayer.timerTotal >= 5 && rem <= 3))
+    ((activePlayer.mode === "prep" && rem <= 3) || (step && activePlayer.timerTotal >= 5 && rem <= 3))
   ) {
     activePlayer.lastBeepSec = rem;
     playChime("tick");
@@ -3476,23 +4114,101 @@ function updatePauseBtnUI() {
   btn.innerHTML = `${icon(activePlayer.paused ? "play" : "pause", 13)} ${activePlayer.paused ? "Resume" : "Pause"}`;
 }
 
+function renderActionControlColHTML(a, e) {
+  if (!a || !e) return "";
+  const { sets, activeSetIdx, activeSet } = getActiveSetInfo(a, e);
+  const isHold = e.targetHoldSec != null && e.targetReps == null;
+  const usesLoad =
+    e.targetLoadKg != null || e.recommendedLoadKg != null || Boolean(e.loadEquipment) || e.gear?.startsWith("Beastmaker");
+  const discreteLoads = Array.isArray(e.availableLoadsKg) && e.availableLoadsKg.length > 0 ? e.availableLoadsKg : null;
+  const auto = a.autoreg[a.i];
+  return `
+        <div class="rpe-slider-wrap">
+          <div class="panel-head" style="margin-bottom:6px;">
+            <span class="micro">Set ${activeSetIdx + 1} RPE Tension</span>
+            <strong class="tabular" style="font-family:var(--mono);color:var(--accent-ink);">RPE ${activeSet?.rpe ?? 7.5}</strong>
+          </div>
+          <input type="range" class="rpe-slider" min="1" max="10" step="0.5" value="${activeSet?.rpe ?? 7.5}" style="--attr-min:1;--attr-max:10;--control-value:${activeSet?.rpe ?? 7.5}" data-rpe-slider="${activeSetIdx}" aria-label="Set ${activeSetIdx + 1} RPE slider" aria-valuetext="RPE ${activeSet?.rpe ?? 7.5} out of 10" />
+        </div>
+
+        <div class="panel-head" style="margin:12px 0 8px;">
+          <h3>Set-by-set log</h3>
+          <button type="button" class="tiny-btn" data-action="add-set">${icon("plus", 12)} Add set</button>
+        </div>
+
+        <div class="set-logger">
+          ${sets
+            .map(
+              (st, si) => `
+            <div class="set-row" data-set-idx="${si}" data-logged="${st.logged ? "true" : "false"}">
+              <span class="set-num">SET ${si + 1}</span>
+              <div class="mini-stepper" aria-label="${isHold ? "Hold seconds" : "Reps"}">
+                <button type="button" data-step="${si}:${isHold ? "holdSec" : "reps"}:-1" aria-label="Decrease">${icon("minus", 12)}</button>
+                <input type="number" min="0" max="300" data-input="${si}:${isHold ? "holdSec" : "reps"}" value="${isHold ? (st.holdSec ?? 0) : (st.reps ?? 0)}" aria-label="${isHold ? "Seconds" : "Reps"}" />
+                <button type="button" data-step="${si}:${isHold ? "holdSec" : "reps"}:1" aria-label="Increase">${icon("plus", 12)}</button>
+              </div>
+              ${
+                usesLoad
+                  ? `<div class="mini-stepper" aria-label="Added load kg">
+                      <button type="button" data-step="${si}:loadKg:-1" aria-label="Decrease load">${icon("minus", 12)}</button>
+                      <input type="number" step="0.5" data-input="${si}:loadKg" value="${st.loadKg ?? 0}" aria-label="Load kg" />
+                      <button type="button" data-step="${si}:loadKg:1" aria-label="Increase load">${icon("plus", 12)}</button>
+                    </div>`
+                  : `<span class="help" style="text-align:center;">${isHold ? "sec" : "reps"}</span>`
+              }
+              ${
+                discreteLoads
+                  ? `<div class="discrete-load-pills" role="group" aria-label="Select weight for set ${si + 1}">
+                      ${discreteLoads
+                        .map((w) => {
+                          const label = e.loadPair ? `2×${Math.round((w / 2) * 2) / 2}` : `${w}`;
+                          const active = Math.abs((Number(st.loadKg) || 0) - w) < 0.01;
+                          return `<button type="button" class="rpe-pill ${active ? "on" : ""}" data-set-load="${si}:${w}" aria-pressed="${active}">${label} kg</button>`;
+                        })
+                        .join("")}
+                    </div>`
+                  : ""
+              }
+              <div class="rpe-pills" role="group" aria-label="RPE for set ${si + 1}">
+                ${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+                  .map(
+                    (rpe) =>
+                      `<button type="button" class="rpe-pill ${Math.round(st.rpe) === rpe && st.quality !== "pain" ? "on" : ""}" data-set-rpe="${si}:${rpe}" data-rpe="${rpe}" data-rpe-zone="${rpeZone(rpe)}">${rpe}</button>`,
+                  )
+                  .join("")}
+                <button type="button" class="rpe-pill ${st.quality === "pain" ? "on" : ""}" data-set-pain="${si}" data-rpe="10" data-rpe-zone="max" title="Flag joint pain">!</button>
+              </div>
+              <button type="button" class="set-check" data-log-set="${si}" aria-pressed="${st.logged}" aria-label="Mark set ${si + 1} complete">${icon("check", 16)}</button>
+            </div>`,
+            )
+            .join("")}
+        </div>
+
+        ${
+          auto
+            ? `<div class="autoreg-alert" data-status="${auto.status}" role="status">
+                <div>
+                  <b>${escapeHtml(auto.headline)}</b>
+                  <div class="help" style="color:var(--ink-soft);margin-top:2px;">${escapeHtml(auto.adjustment)}</div>
+                </div>
+                ${
+                  auto.status === "stop_pain" && hasAlternatives(e)
+                    ? `<button type="button" class="tiny-btn" data-action="player-swap">${icon("swap", 12)} Swap now</button>`
+                    : ""
+                }
+              </div>`
+            : ""
+        }`;
+}
+
 function renderPlayerScreen() {
   const a = activePlayer;
   if (!a) return;
   const e = a.exercises[a.i];
   const last = a.i === a.exercises.length - 1;
-  const sets = a.setsByIdx[a.i];
-  const isHold = e.targetHoldSec != null && e.targetReps == null;
-  const usesLoad = e.targetLoadKg != null || e.recommendedLoadKg != null || Boolean(e.loadEquipment) || e.gear?.startsWith("Beastmaker");
-  const discreteLoads = Array.isArray(e.availableLoadsKg) && e.availableLoadsKg.length > 0 ? e.availableLoadsKg : null;
   const prevStr = formatPreviousBest(e.previousBest);
-  const auto = a.autoreg[a.i];
   const pct = Math.round(((a.i + 1) / a.exercises.length) * 100);
   const boardModel = resolveBoardModel(e.gear);
-  const nextUnloggedIdx = sets.findIndex((s) => !s.logged);
-  const activeSetIdx = nextUnloggedIdx >= 0 ? nextUnloggedIdx : sets.length - 1;
-  const activeSet = sets[activeSetIdx];
-
   const boardSpec = boardModel ? getBoardHoldSpec(boardModel, e.boardHoldKey || e.id) : null;
   const hud = getIntervalHudState(a);
 
@@ -3540,8 +4256,14 @@ function renderPlayerScreen() {
     <div class="session-progress"><i style="width:${pct}%"></i></div>
 
     ${
-      a.skippedBoard
-        ? '<p class="dose" role="status" style="margin-bottom:12px;">Board hangs skipped: complete at least 5 minutes of active warm-up (and ramp hang for max hangs) first.</p>'
+      shouldShowWarmupWarning(a, e)
+        ? `<div class="autoreg-alert" data-status="ease_off" role="status" style="margin-bottom:12px;">
+            <div>
+              <b>Warm-up skipped — protect your finger pulleys</b>
+              <div class="help" style="color:var(--ink-soft);margin-top:2px;">Ensure fingers and shoulders are warmed up (general movement + light ramp hangs) before loading hard Beastmaker edges.</div>
+            </div>
+            <button type="button" class="tiny-btn" data-action="dismiss-warmup-warn">Dismiss</button>
+          </div>`
         : ""
     }
 
@@ -3557,16 +4279,7 @@ function renderPlayerScreen() {
             </div>
           </div>
           <div class="stage-hud-bottom">
-            <div class="radial-timer">
-              ${timerRingSVG(1, a.mode === "prep" || a.mode === "ready" ? "work" : a.mode)}
-              <div class="timer-readout">
-                <span class="timer-phase">${a.mode === "ready" ? "READY" : a.mode === "prep" ? "GET READY" : a.mode === "rest" ? "REST" : a.mode === "done" ? "COMPLETE" : "WORK"}</span>
-                <span class="timer-digits" role="timer" aria-label="Timer countdown">${a.mode === "prep" ? "3" : fmtClock(a.timerTotal)}</span>
-              </div>
-            </div>
-            <div class="timer-controls">
-              ${renderTimerControlsHTML(a, e)}
-            </div>
+            ${renderStageBottomHTML(a, e)}
           </div>
         </div>
         ${
@@ -3578,83 +4291,7 @@ function renderPlayerScreen() {
       </div>
 
       <div class="action-control-col">
-
-        <div class="rpe-slider-wrap">
-          <div class="panel-head" style="margin-bottom:6px;">
-            <span class="micro">Set ${activeSetIdx + 1} RPE Tension</span>
-            <strong class="tabular" style="font-family:var(--mono);color:var(--accent-ink);">RPE ${activeSet?.rpe ?? 8}</strong>
-          </div>
-          <input type="range" class="rpe-slider" min="5" max="10" step="0.5" value="${activeSet?.rpe ?? 8}" style="--attr-min:5;--attr-max:10;--control-value:${activeSet?.rpe ?? 8}" data-rpe-slider="${activeSetIdx}" aria-label="Set ${activeSetIdx + 1} RPE slider" aria-valuetext="RPE ${activeSet?.rpe ?? 8} out of 10" />
-        </div>
-
-        <div class="panel-head" style="margin:12px 0 8px;">
-          <h3>Set-by-set log</h3>
-          <button type="button" class="tiny-btn" data-action="add-set">${icon("plus", 12)} Add set</button>
-        </div>
-
-        <div class="set-logger">
-          ${sets
-            .map(
-              (st, si) => `
-            <div class="set-row" data-set-idx="${si}" data-logged="${st.logged ? "true" : "false"}">
-              <span class="set-num">SET ${si + 1}</span>
-              <div class="mini-stepper" aria-label="${isHold ? "Hold seconds" : "Reps"}">
-                <button type="button" data-step="${si}:${isHold ? "holdSec" : "reps"}:-1" aria-label="Decrease">${icon("minus", 12)}</button>
-                <input type="number" min="0" max="300" data-input="${si}:${isHold ? "holdSec" : "reps"}" value="${isHold ? (st.holdSec ?? 0) : (st.reps ?? 0)}" aria-label="${isHold ? "Seconds" : "Reps"}" />
-                <button type="button" data-step="${si}:${isHold ? "holdSec" : "reps"}:1" aria-label="Increase">${icon("plus", 12)}</button>
-              </div>
-              ${
-                usesLoad
-                  ? `<div class="mini-stepper" aria-label="Added load kg">
-                      <button type="button" data-step="${si}:loadKg:-1" aria-label="Decrease load">${icon("minus", 12)}</button>
-                      <input type="number" step="0.5" data-input="${si}:loadKg" value="${st.loadKg ?? 0}" aria-label="Load kg" />
-                      <button type="button" data-step="${si}:loadKg:1" aria-label="Increase load">${icon("plus", 12)}</button>
-                    </div>`
-                  : `<span class="help" style="text-align:center;">${isHold ? "sec" : "reps"}</span>`
-              }
-              ${
-                discreteLoads
-                  ? `<div class="discrete-load-pills" role="group" aria-label="Select weight for set ${si + 1}">
-                      ${discreteLoads
-                        .map((w) => {
-                          const label = e.loadPair ? `2×${Math.round((w / 2) * 2) / 2}` : `${w}`;
-                          const active = Math.abs((Number(st.loadKg) || 0) - w) < 0.01;
-                          return `<button type="button" class="rpe-pill ${active ? "on" : ""}" data-set-load="${si}:${w}" aria-pressed="${active}">${label} kg</button>`;
-                        })
-                        .join("")}
-                    </div>`
-                  : ""
-              }
-              <div class="rpe-pills" role="group" aria-label="RPE for set ${si + 1}">
-                ${[6, 7, 8, 9, 10]
-                  .map(
-                    (rpe) =>
-                      `<button type="button" class="rpe-pill ${Math.round(st.rpe) === rpe && st.quality !== "pain" ? "on" : ""}" data-set-rpe="${si}:${rpe}" data-rpe="${rpe}">${rpe}</button>`,
-                  )
-                  .join("")}
-                <button type="button" class="rpe-pill ${st.quality === "pain" ? "on" : ""}" data-set-pain="${si}" data-rpe="10" title="Flag joint pain">!</button>
-              </div>
-              <button type="button" class="set-check" data-log-set="${si}" aria-pressed="${st.logged}" aria-label="Mark set ${si + 1} complete">${icon("check", 16)}</button>
-            </div>`,
-            )
-            .join("")}
-        </div>
-
-        ${
-          auto
-            ? `<div class="autoreg-alert" data-status="${auto.status}" role="status">
-                <div>
-                  <b>${escapeHtml(auto.headline)}</b>
-                  <div class="help" style="color:var(--ink-soft);margin-top:2px;">${escapeHtml(auto.adjustment)}</div>
-                </div>
-                ${
-                  auto.status === "stop_pain" && hasAlternatives(e)
-                    ? `<button type="button" class="tiny-btn" data-action="player-swap">${icon("swap", 12)} Swap now</button>`
-                    : ""
-                }
-              </div>`
-            : ""
-        }
+        ${renderActionControlColHTML(a, e)}
       </div>
     </div>
 
@@ -3667,6 +4304,7 @@ function renderPlayerScreen() {
 
     <div class="dialog-actions">
       ${a.i > 0 ? `<button type="button" class="ghost-btn" data-action="player-prev">${icon("chevronLeft", 14)} Previous</button>` : ""}
+      <button type="button" class="neutral" data-action="skip-block">${icon("skip", 13)} Skip ${escapeHtml(blockShort[e.idx] || "block")}</button>
       <button type="button" class="primary" data-action="player-next">${last ? "Finish & debrief" : "Next station"} ${icon("arrow", 14)}</button>
     </div>
     <span class="sr" role="status" id="player-timer-status"></span>`;
@@ -3735,10 +4373,10 @@ function renderDebriefScreen() {
         <div class="checkin-row">
           <span class="checkin-label">${icon("flame", 15)} Overall Session RPE (1–10)</span>
           <div class="scale-pills" role="group" aria-label="Session RPE">
-            ${[4, 5, 6, 7, 8, 9, 10]
+            ${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
               .map(
                 (v) =>
-                  `<button type="button" class="scale-pill ${d.sessionRpe === v ? "on" : ""}" aria-pressed="${d.sessionRpe === v}" data-debrief="sessionRpe" data-value="${v}">${v}</button>`,
+                  `<button type="button" class="scale-pill ${d.sessionRpe === v ? "on" : ""}" aria-pressed="${d.sessionRpe === v}" data-debrief="sessionRpe" data-value="${v}" data-rpe-zone="${rpeZone(v)}">${v}</button>`,
               )
               .join("")}
           </div>
@@ -3782,11 +4420,19 @@ function renderDebriefScreen() {
         <textarea class="field-textarea" id="debrief-notes" placeholder="e.g. Right ring finger felt snappy on 20 mm edge...">${escapeHtml(d.notes)}</textarea>
       </div>
 
+      <div id="debrief-error" class="autoreg-alert" data-status="stop_pain" role="alert" ${a.debriefError ? "" : "hidden"}>
+        <div>
+          <b>Could not save session</b>
+          <div class="help" style="color:var(--ink-soft);margin-top:2px;">${escapeHtml(a.debriefError || "")}</div>
+        </div>
+      </div>
+
       <div class="dialog-actions">
         <button type="button" class="primary" data-action="save-debrief">${icon("checkCircle", 15)} Save & compute next adaptations</button>
       </div>
     </div>`;
 
+  savePlayerDraft();
   playerDialog.querySelector("#player-title")?.focus({ preventScroll: true });
 }
 
@@ -3894,33 +4540,25 @@ function advancePlayerStation(delta) {
   const a = activePlayer;
   if (!a) return;
   if (delta < 0 && a.i > 0) {
-    let nextIdx = a.i - 1;
-    let skippedBack = false;
-    while (nextIdx >= 0 && needsBoardSkip(a.exercises[nextIdx], a.accumulated)) {
-      nextIdx -= 1;
-      skippedBack = true;
-    }
-    if (nextIdx >= 0) {
-      a.i = nextIdx;
-      a.skippedBoard = a.exercises[nextIdx]?.idx === 0 ? false : skippedBack;
-      initWorkPhase();
-      renderPlayerScreen();
-      playerDialog.scrollTop = 0;
-    }
+    a.i -= 1;
+    a.skippedBoard = false;
+    initPrepPhase();
+    renderPlayerScreen();
+    playerDialog.scrollTop = 0;
     return;
   }
   if (delta > 0) {
-    if (a.mode !== "prep" && a.mode !== "done") {
+    if (a.mode === "reps" && a.repPhaseStartedAt) {
+      a.accumulated += Math.max(0, Math.min(300, (performance.now() - a.repPhaseStartedAt) / 1000));
+      a.repPhaseStartedAt = null;
+    } else if (a.mode !== "prep" && a.mode !== "ready" && a.mode !== "done") {
       a.accumulated += Math.min(currentTimerElapsed(), a.timerTotal);
     }
     a.i += 1;
     a.skippedBoard = false;
-    while (a.i < a.exercises.length && needsBoardSkip(a.exercises[a.i], a.accumulated)) {
-      a.i += 1;
-      a.skippedBoard = true;
-    }
     if (a.i < a.exercises.length) {
-      initWorkPhase();
+      initPrepPhase();
+      savePlayerDraft();
       renderPlayerScreen();
       playerDialog.scrollTop = 0;
     } else {
@@ -3974,9 +4612,9 @@ playerDialog.addEventListener("input", (ev) => {
     if (st) {
       const n = Number(input.value);
       if (Number.isFinite(n)) {
-        st.rpe = Math.max(5, Math.min(10, n));
+        st.rpe = Math.max(1, Math.min(10, n));
         st.quality = st.rpe >= 9 ? "grind" : "clean";
-        input.style?.setProperty?.("--attr-min", input.min || "5");
+        input.style?.setProperty?.("--attr-min", input.min || "1");
         input.style?.setProperty?.("--attr-max", input.max || "10");
         input.style?.setProperty?.("--control-value", String(st.rpe));
         input.setAttribute("aria-valuetext", `RPE ${st.rpe} out of 10`);
@@ -4010,6 +4648,7 @@ playerDialog.addEventListener("click", async (ev) => {
   if (action === "player-close") {
     requestPlayerClose();
   } else if (action === "player-leave") {
+    clearPlayerDraft();
     stopPlayer();
     playerDialog.close();
     render();
@@ -4019,13 +4658,15 @@ playerDialog.addEventListener("click", async (ev) => {
     if (a.mode === "debrief") renderDebriefScreen();
     else renderPlayerScreen();
   } else if (action === "player-pause") {
-    if (a.mode === "done" || a.mode === "debrief" || a.mode === "summary") return;
+    if (a.mode === "reps" || a.mode === "done" || a.mode === "debrief" || a.mode === "summary") return;
     a.paused ? resumePlayer() : pausePlayer();
     updatePauseBtnUI();
     updateTimerUI();
-  } else if (action === "skip-prep" || action === "start-station") {
+  } else if (action === "skip-prep") {
     playChime("go");
     startWorkPhase();
+  } else if (action === "start-station") {
+    startPrepPhase();
   } else if (action === "start-rest") {
     startRestTimer(a.exercises[a.i]?.restSec || 60);
   } else if (action === "rest-plus") {
@@ -4044,7 +4685,7 @@ playerDialog.addEventListener("click", async (ev) => {
   } else if (action === "interval-skip") {
     advanceIntervalStep();
   } else if (action === "interval-reset") {
-    startWorkPhase();
+    startPrepPhase();
   } else if (action === "toggle-sound") {
     soundEnabled = !soundEnabled;
     writeStorage("sound", soundEnabled);
@@ -4098,6 +4739,26 @@ playerDialog.addEventListener("click", async (ev) => {
     playerCoachBusy = true;
     const replyEl = $(".player-coach-reply", playerDialog);
     if (replyEl) replyEl.textContent = "Coach is checking...";
+    const curEx = a.exercises[a.i];
+    const curBlockIdx = curEx?.idx ?? 1;
+    const curBlockList = a.session?.blocks?.[curBlockIdx]?.exercises || [];
+    const localPos = a.exercises.slice(0, a.i).filter((st) => st.idx === curBlockIdx).length;
+    const foundInBlockIdx =
+      curBlockList[localPos]?.id === curEx?.id &&
+      (curEx?.round == null || curBlockList[localPos]?.round === curEx.round) &&
+      (curEx?.superset == null || curBlockList[localPos]?.superset === curEx.superset)
+        ? localPos
+        : curBlockList.findIndex(
+            (item) =>
+              item.id === curEx?.id &&
+              (curEx?.round == null || item.round === curEx.round) &&
+              (curEx?.superset == null || item.superset === curEx.superset),
+          );
+    const inBlockIdx = foundInBlockIdx >= 0 ? foundInBlockIdx : -1;
+    const coachStationIdx =
+      (a.session?.blocks || [])
+        .slice(0, curBlockIdx)
+        .reduce((sum, b) => sum + (b.exercises?.length || 0), 0) + Math.max(0, inBlockIdx);
     runCoachTurn({
       userMessage: prompt,
       surface: "player",
@@ -4108,6 +4769,7 @@ playerDialog.addEventListener("click", async (ev) => {
         checkIn,
         sessionConfig: {
           planId: sessionPlanId,
+          climbFocus: sessionClimbFocus,
           minutes: sessionMinutes,
           variantId: sessionVariant,
           effortId: sessionEffort,
@@ -4117,7 +4779,8 @@ playerDialog.addEventListener("click", async (ev) => {
         gearMode: sessionGearMode,
         equipmentIds: sessionEquipment,
         stationOverrides: coachStationOverrides,
-        activeStationIndex: a.i,
+        addedExercises: coachAddedExercises,
+        activeStationIndex: coachStationIdx,
         currentSession: a.session,
         readinessScore: a.session?.readiness?.score ?? 80,
       },
@@ -4125,19 +4788,338 @@ playerDialog.addEventListener("click", async (ev) => {
       .then((res) => {
         playerCoachBusy = false;
         playerCoachReply = res.reply;
-        const curEx = a.exercises[a.i];
-        const nextFlat = res.session ? flattenStations(res.session) : [];
-        const updatedEx = nextFlat[a.i];
-        if (updatedEx && curEx && updatedEx.id !== curEx.id) {
-          applyLivePlayerSwap(curEx.id, updatedEx.id);
-          return;
+        if (res.sessionConfigChanged && res.sessionConfig) {
+          sessionPlanId = res.sessionConfig.planId === "fingers" ? "climb" : (res.sessionConfig.planId || sessionPlanId);
+          if (res.sessionConfig.planId === "fingers" || res.sessionConfig.climbFocus === "fingers") {
+            sessionClimbFocus = "fingers";
+          } else if (res.sessionConfig.climbFocus === "full") {
+            sessionClimbFocus = "full";
+          }
+          sessionMinutes = res.sessionConfig.minutes || sessionMinutes;
+          sessionVariant = res.sessionConfig.variantId || sessionVariant;
+          sessionEffort = res.sessionConfig.effortId || sessionEffort;
+          sessionFingerWorkout = res.sessionConfig.fingerWorkoutId || sessionFingerWorkout;
+          if (res.sessionConfig.climbingGrade && res.sessionConfig.climbingGrade !== state.profile.climbingGrade) {
+            state = { ...state, profile: { ...state.profile, climbingGrade: res.sessionConfig.climbingGrade } };
+          }
+          if (res.gearMode) sessionGearMode = res.gearMode;
+          if (Array.isArray(res.equipmentIds)) {
+            sessionEquipment = res.equipmentIds;
+            const firstBoard = res.equipmentIds.find((id) => id === "bm1000" || id === "bm2000");
+            activeBoardView = firstBoard === "bm2000" ? "2000" : firstBoard === "bm1000" ? "1000" : null;
+          }
+          customizeDirty = false;
+        }
+        if (res.checkinChanged && res.checkIn) {
+          checkIn = res.checkIn;
+          writeStorage("checkin", checkIn);
+        }
+        if (res.profileChanged && res.profile) {
+          state = { ...state, profile: res.profile };
+        }
+        if (res.stationOverrides) coachStationOverrides = res.stationOverrides;
+        const rebuiltSession = Boolean(res.trace?.toolCalls?.some((t) => t.name === "build_tailored_session"));
+        if (
+          res.sessionConfigChanged &&
+          (rebuiltSession || !(Array.isArray(res.addedExercises) && res.addedExercises.length > 0))
+        ) {
+          coachAddedExercises = [];
         }
         if (Array.isArray(res.addedExercises) && res.addedExercises.length > 0) {
           for (const added of res.addedExercises) {
-            const exObj = {
+            const idx = coachAddedExercises.findIndex(
+              (item) => item?.blockIdx === added?.blockIdx && item?.exercise?.id === added?.exercise?.id,
+            );
+            if (idx >= 0) {
+              coachAddedExercises = coachAddedExercises.map((item, k) => (k === idx ? added : item));
+            } else {
+              coachAddedExercises = [...coachAddedExercises, added];
+            }
+          }
+        }
+        if (res.sessionConfigChanged || res.profileChanged) {
+          persistState();
+        }
+        const liveCurEx = a.exercises[a.i];
+        const updatedEx =
+          inBlockIdx >= 0 ? res.session?.blocks?.[curBlockIdx]?.exercises?.[inBlockIdx] || null : null;
+        if (updatedEx && liveCurEx && updatedEx.id === liveCurEx.id) {
+          const addedMatchIdx = coachAddedExercises.findIndex(
+            (item) => item?.blockIdx === curBlockIdx && item?.exercise?.id === liveCurEx.id,
+          );
+          if (addedMatchIdx >= 0) {
+            coachAddedExercises = coachAddedExercises.map((item, idx) =>
+              idx === addedMatchIdx ? { ...item, exercise: { ...updatedEx } } : item,
+            );
+          }
+        }
+        const toolCalls = Array.isArray(res.trace?.toolCalls) ? res.trace.toolCalls : [];
+        const isDoseOnlyAdjustment =
+          !res.sessionConfigChanged &&
+          toolCalls.length > 0 &&
+          toolCalls.every((t) => t.name === "adjust_station_dose" || t.name === "get_athlete_context");
+        const hasExplicitSwap = toolCalls.some((t) => t.name === "swap_station_exercise");
+        let currentStationSwapped = false;
+        if (
+          !isDoseOnlyAdjustment &&
+          (!res.sessionConfigChanged || hasExplicitSwap) &&
+          updatedEx &&
+          liveCurEx &&
+          updatedEx.id !== liveCurEx.id
+        ) {
+          applyLivePlayerSwap(
+            liveCurEx.originalId || liveCurEx.id,
+            updatedEx.id,
+            rebuiltSession ? undefined : { overrideEx: updatedEx, blockIdx: curBlockIdx, inBlockIdx },
+          );
+          currentStationSwapped = true;
+        }
+        let staleReplacedCurrent = false;
+        if (res.sessionConfigChanged) {
+          const activeGearSet = new Set(getEffectiveSessionGear());
+          const isStaleGearStation = (st) => {
+            if (!st) return false;
+            if (!isExerciseCompatibleWithGear(st, activeGearSet)) return true;
+            if (isFingerHangExercise(st.id)) {
+              const g = String(st.gear || "");
+              if (g.includes("1000") && !activeGearSet.has("bm1000")) return true;
+              if (g.includes("2000") && !activeGearSet.has("bm2000")) return true;
+            }
+            return false;
+          };
+          const staleIndices = [];
+          for (let idx = a.i; idx < a.exercises.length; idx++) {
+            const st = a.exercises[idx];
+            const hasLogged = (a.setsByIdx[idx] || []).some((s) => s?.logged);
+            if ((idx === a.i || !hasLogged) && isStaleGearStation(st)) {
+              staleIndices.push(idx);
+            }
+          }
+          const adapted = getAdaptiveSession();
+          if (adapted) {
+            a.session = {
+              ...adapted,
+              blocks: a.session?.blocks || adapted.blocks,
+            };
+          }
+          if (staleIndices.length > 0) {
+            const staleIndexSet = new Set(staleIndices);
+            const soreZones = Object.entries(checkIn?.soreness || {})
+              .filter(([, lvl]) => Number(lvl) >= 2)
+              .map(([z]) => z);
+            const tendonBlocked = Boolean(
+              adapted?.readiness?.tendonGuardrail?.blocked || (checkIn?.soreness?.fingers || 0) >= 2,
+            );
+            const addedExerciseIds = new Set(
+              (Array.isArray(res.addedExercises) ? res.addedExercises : [])
+                .map((x) => x?.exercise?.id)
+                .filter(Boolean),
+            );
+            const usedIds = new Set([
+              ...a.exercises.filter((_, i) => !staleIndexSet.has(i)).map((x) => x.id),
+              ...addedExerciseIds,
+            ]);
+            const replacementByGroup = new Map();
+            const boardName =
+              activeGearSet.has("bm2000") && !activeGearSet.has("bm1000") ? "Beastmaker 2000" : "Beastmaker 1000";
+            for (const idx of staleIndices) {
+              const st = a.exercises[idx];
+              const baseOrigId = st.originalId || st.id;
+              const groupKey = `${st.idx}:${baseOrigId}`;
+              const blkExercises = adapted?.blocks?.[st.idx]?.exercises || [];
+              let template = replacementByGroup.get(groupKey) || null;
+              let nextSt = null;
+              if (template) {
+                nextSt =
+                  blkExercises.find(
+                    (item) =>
+                      item.id === template.id &&
+                      (st.round == null || item.round === st.round) &&
+                      (st.superset == null || item.superset === st.superset) &&
+                      !isStaleGearStation(item),
+                  ) || template;
+              } else {
+                nextSt =
+                  blkExercises.find(
+                    (item) =>
+                      !addedExerciseIds.has(item.id) &&
+                      (item.originalId || item.id) === baseOrigId &&
+                      (st.round == null || item.round === st.round) &&
+                      (st.superset == null || item.superset === st.superset) &&
+                      !isStaleGearStation(item),
+                  ) ||
+                  blkExercises.find(
+                    (item) =>
+                      !addedExerciseIds.has(item.id) &&
+                      (item.originalId || item.id) === baseOrigId &&
+                      !isStaleGearStation(item),
+                  ) ||
+                  null;
+                if (!nextSt) {
+                  nextSt =
+                    blkExercises.find(
+                      (item) =>
+                        !usedIds.has(item.id) &&
+                        !isStaleGearStation(item) &&
+                        (!st.pattern || (item.pattern || EXERCISE_PROFILES[item.id]?.pattern) === st.pattern),
+                    ) ||
+                    blkExercises.find((item) => !usedIds.has(item.id) && !isStaleGearStation(item)) ||
+                    null;
+                }
+                if (!nextSt) {
+                  const safeId = findSafeReplacement({
+                    exerciseId: st.id,
+                    soreZones,
+                    activeGearSet,
+                    tendonBlocked,
+                    excludeIds: usedIds,
+                    preferredPattern: st.pattern,
+                  });
+                  const meta = safeId ? getExerciseById(safeId) : null;
+                  if (meta) {
+                    const activeGear = getEffectiveSessionGear();
+                    let nextSafe = applySwappedExerciseMeta(
+                      st,
+                      meta,
+                      boardName,
+                      state.profile.climbingGrade || "7a",
+                      state.profile.benchmarks?.bodyweightKg || 70,
+                      {
+                        effortId: sessionEffort || "standard",
+                        inventory: state.profile.inventory,
+                        activeEquipment: activeGear,
+                        allowVest: st.idx === 1 && ["climb", "run", "cali"].includes(sessionPlanId),
+                      },
+                    );
+                    const parsedSafe = parseSetsAndTargetsFromDose(nextSafe);
+                    nextSt = {
+                      ...nextSafe,
+                      originalId: baseOrigId,
+                      swapped: true,
+                      targetSets: parsedSafe.targetSets ?? st.targetSets,
+                      targetReps: parsedSafe.targetReps !== undefined ? parsedSafe.targetReps : null,
+                      targetHoldSec: parsedSafe.targetHoldSec !== undefined ? parsedSafe.targetHoldSec : null,
+                      restSec: parsedSafe.restSec ?? st.restSec,
+                      pattern: parsedSafe.profile?.pattern || EXERCISE_PROFILES[meta.id]?.pattern || st.pattern,
+                      ...(nextSafe.recommendedLoadKg != null ? { targetLoadKg: nextSafe.recommendedLoadKg } : {}),
+                      alternatives: buildAlternatives(meta.id, activeGear, tendonBlocked),
+                    };
+                    delete nextSt.coachSwappedFrom;
+                  }
+                }
+                if (nextSt) {
+                  replacementByGroup.set(groupKey, nextSt);
+                  usedIds.add(nextSt.id);
+                }
+              }
+              if (nextSt) {
+                const updatedStation = {
+                  ...nextSt,
+                  block: st.block,
+                  idx: st.idx,
+                  originalId: baseOrigId,
+                  swapped: nextSt.id !== baseOrigId,
+                };
+                if (st.round != null) updatedStation.round = st.round;
+                else delete updatedStation.round;
+                if (st.rounds != null) updatedStation.rounds = st.rounds;
+                else delete updatedStation.rounds;
+                if (st.superset != null) updatedStation.superset = st.superset;
+                else delete updatedStation.superset;
+                a.exercises[idx] = updatedStation;
+                const existingSets = a.setsByIdx[idx] || [];
+                const loggedSets = existingSets.filter((s) => s.logged);
+                const freshSets = createInitialSetsForExercise(updatedStation);
+                a.setsByIdx[idx] = loggedSets.length
+                  ? [...loggedSets, ...freshSets.slice(loggedSets.length)]
+                  : freshSets;
+                a.autoreg[idx] = loggedSets.length
+                  ? evaluateSetAutoregulation(updatedStation, loggedSets)
+                  : null;
+              }
+            }
+          }
+          let currentRecipeChanged = false;
+          const staleIndexSet = new Set(staleIndices);
+          for (let idx = a.i; idx < a.exercises.length; idx++) {
+            const st = a.exercises[idx];
+            if (!st || staleIndexSet.has(idx) || !isFingerHangExercise(st.id)) continue;
+            const hasLogged = (a.setsByIdx[idx] || []).some((s) => s?.logged);
+            if (idx !== a.i && hasLogged) continue;
+            const hangLoadKg = Number(st.targetLoadKg ?? st.recommendedLoadKg);
+            const prevRecipe = st.loadRecipe || "";
+            if (hangLoadKg > 0 && (activeGearSet.has("plates") || activeGearSet.has("vest"))) {
+              const nextRecipe = formatPlateRecipe(hangLoadKg, state.profile?.inventory, activeGearSet);
+              if (nextRecipe) st.loadRecipe = nextRecipe;
+              else delete st.loadRecipe;
+            } else {
+              delete st.loadRecipe;
+            }
+            if ((st.loadRecipe || "") !== prevRecipe && idx === a.i) {
+              currentRecipeChanged = true;
+            }
+          }
+          syncActivePlayerSessionBlocks(a);
+          if (staleIndices.includes(a.i)) {
+            staleReplacedCurrent = true;
+            initPrepPhase();
+            savePlayerDraft();
+            renderPlayerScreen();
+          } else {
+            if (currentRecipeChanged) {
+              const curSt = a.exercises[a.i];
+              const topInfo = $(".player-top .help", playerDialog)?.parentNode || $(".player-top div", playerDialog);
+              if (topInfo && curSt) {
+                const existingSpecs = $(".finger-specs", topInfo);
+                const nextSpecsHtml = fingerSpecsMarkup(curSt);
+                if (existingSpecs && !nextSpecsHtml) {
+                  if (typeof existingSpecs.remove === "function") existingSpecs.remove();
+                  else existingSpecs.parentNode?.removeChild?.(existingSpecs);
+                } else if (nextSpecsHtml) {
+                  const tmp = document.createElement("div");
+                  tmp.innerHTML = nextSpecsHtml;
+                  const nextSpecs = tmp.childNodes?.[0];
+                  if (existingSpecs && nextSpecs) {
+                    existingSpecs.innerHTML = nextSpecs.innerHTML;
+                  } else if (nextSpecs) {
+                    topInfo.append(nextSpecs);
+                  }
+                }
+              }
+            }
+            savePlayerDraft();
+          }
+        }
+        if (Array.isArray(res.addedExercises) && res.addedExercises.length > 0) {
+          const activeGear =
+            res.gearMode === "equipment" && Array.isArray(res.equipmentIds)
+              ? res.equipmentIds
+              : getEffectiveSessionGear();
+          for (const added of res.addedExercises) {
+            const blkIdx = Number.isInteger(added.blockIdx) ? added.blockIdx : 1;
+            const parsedAdd = parseSetsAndTargetsFromDose(added.exercise);
+            const enrichedAdded = {
               ...added.exercise,
-              block: blockLabels[added.blockIdx] || blockLabels[1],
-              idx: added.blockIdx ?? 1,
+              targetSets: added.exercise.targetSets ?? parsedAdd.targetSets,
+              targetReps: added.exercise.targetReps !== undefined ? added.exercise.targetReps : parsedAdd.targetReps,
+              targetHoldSec: added.exercise.targetHoldSec !== undefined ? added.exercise.targetHoldSec : parsedAdd.targetHoldSec,
+              targetRpe: added.exercise.targetRpe ?? (blkIdx === 1 ? 7.5 : 6),
+              pattern: added.exercise.pattern || parsedAdd.profile?.pattern || EXERCISE_PROFILES[added.exercise.id]?.pattern || "mobility",
+              restSec: added.exercise.restSec ?? parsedAdd.restSec ?? 60,
+            };
+            const tempBlocks = [{ exercises: [] }, { exercises: [] }, { exercises: [] }];
+            tempBlocks[blkIdx] = { exercises: [enrichedAdded] };
+            const validatedAdd = validateAndRepairTailoring({
+              session: { blocks: tempBlocks },
+              state,
+              sessionGear: activeGear,
+              checkIn,
+            });
+            const repairedAdded = validatedAdd.session?.blocks?.[blkIdx]?.exercises?.[0] || enrichedAdded;
+            const exObj = {
+              ...repairedAdded,
+              block: blockLabels[blkIdx] || blockLabels[1],
+              idx: blkIdx,
             };
             if (a.exercises.some((x) => x.id === exObj.id)) continue;
             // Insert after the current station (end of target block or right after a.i) without erasing completed stations
@@ -4152,42 +5134,214 @@ playerDialog.addEventListener("click", async (ev) => {
             a.exercises.splice(insertAt, 0, exObj);
             a.setsByIdx.splice(insertAt, 0, createInitialSetsForExercise(exObj));
             a.autoreg.splice(insertAt, 0, null);
-            const blk = a.session?.blocks?.[exObj.idx];
-            if (blk && Array.isArray(blk.exercises)) {
-              blk.exercises.push(added.exercise);
-            }
           }
+          syncActivePlayerSessionBlocks(a);
           // Update station counter & progress bar in place without rebuilding #player-3d or touching timer
+          const curStation = a.exercises[a.i];
           const helpSpan = $(".player-top .help", playerDialog);
           if (helpSpan) {
-            const curPrev = formatPreviousBest(curEx?.previousBest);
-            helpSpan.textContent = `Station ${a.i + 1} of ${a.exercises.length} · ${curEx?.gear || ""}${curPrev ? ` · Last best: ${curPrev}` : ""}`;
+            const curPrev = formatPreviousBest(curStation?.previousBest);
+            helpSpan.textContent = `Station ${a.i + 1} of ${a.exercises.length} · ${curStation?.gear || ""}${curPrev ? ` · Last best: ${curPrev}` : ""}`;
           }
           const progBar = $(".session-progress i", playerDialog);
           if (progBar) {
             progBar.style.width = `${Math.round(((a.i + 1) / a.exercises.length) * 100)}%`;
           }
+          const isLast = a.i >= a.exercises.length - 1;
+          for (const nextBtn of playerDialog.querySelectorAll('[data-action="player-next"]')) {
+            nextBtn.innerHTML = `${isLast ? "Finish & debrief" : "Next station"} ${icon("arrow", 14)}`;
+          }
+          savePlayerDraft();
           notice(playerCoachReply);
         }
-        if (updatedEx && curEx && updatedEx.id === curEx.id) {
+        const postLiveCurEx = a.exercises[a.i];
+        const doseToolCall = toolCalls.find((t) => t.name === "adjust_station_dose" && t.result?.ok);
+        const doseResult = doseToolCall?.result || null;
+        const doseBlockIdx = Number.isInteger(doseResult?.blockIdx) ? doseResult.blockIdx : curBlockIdx;
+        const doseInBlockIdx = Number.isInteger(doseResult?.inBlockIdx) ? doseResult.inBlockIdx : inBlockIdx;
+        const doseUpdatedEx =
+          isDoseOnlyAdjustment && doseInBlockIdx >= 0
+            ? res.session?.blocks?.[doseBlockIdx]?.exercises?.[doseInBlockIdx] || updatedEx
+            : updatedEx;
+        if (
+          isDoseOnlyAdjustment &&
+          !currentStationSwapped &&
+          !staleReplacedCurrent &&
+          postLiveCurEx &&
+          doseUpdatedEx &&
+          doseUpdatedEx.id !== postLiveCurEx.id &&
+          isExerciseCompatibleWithGear(doseUpdatedEx, new Set(getEffectiveSessionGear()))
+        ) {
+          applyLivePlayerSwap(postLiveCurEx.originalId || postLiveCurEx.id, doseUpdatedEx.id, {
+            overrideEx: doseUpdatedEx,
+            blockIdx: doseBlockIdx,
+            inBlockIdx: doseInBlockIdx,
+          });
+          currentStationSwapped = true;
+        }
+        const canSyncStationFromCoach = Boolean(doseToolCall || !res.sessionConfigChanged || rebuiltSession);
+        const effectiveUpdatedEx =
+          !canSyncStationFromCoach
+            ? null
+            : doseUpdatedEx && postLiveCurEx && doseUpdatedEx.id === postLiveCurEx.id
+              ? doseUpdatedEx
+              : isDoseOnlyAdjustment && postLiveCurEx && doseResult
+                ? {
+                    ...postLiveCurEx,
+                    ...(doseResult.targetSets != null ? { targetSets: doseResult.targetSets } : {}),
+                    ...(doseResult.targetRpe != null ? { targetRpe: doseResult.targetRpe } : {}),
+                    ...(doseResult.targetLoadKg != null
+                      ? {
+                          targetLoadKg: doseResult.targetLoadKg,
+                          recommendedLoadKg:
+                            doseResult.recommendedLoadKg != null
+                              ? doseResult.recommendedLoadKg
+                              : doseResult.targetLoadKg,
+                        }
+                      : {}),
+                    ...(doseResult.recommendedLoadPctBw != null
+                      ? { recommendedLoadPctBw: doseResult.recommendedLoadPctBw }
+                      : {}),
+                    ...(doseResult.loadDisplay != null ? { loadDisplay: doseResult.loadDisplay } : {}),
+                    ...(doseResult.loadRecipe !== undefined
+                      ? { loadRecipe: doseResult.loadRecipe }
+                      : doseResult.targetLoadKg != null
+                        ? {
+                            loadRecipe:
+                              isFingerHangExercise(postLiveCurEx.id) && Number(doseResult.targetLoadKg) > 0
+                                ? formatPlateRecipe(
+                                    doseResult.targetLoadKg,
+                                    state.profile?.inventory,
+                                    new Set(getEffectiveSessionGear()),
+                                  ) || undefined
+                                : undefined,
+                          }
+                        : {}),
+                    ...(doseResult.dose ? { dose: doseResult.dose } : {}),
+                  }
+                : null;
+        if (effectiveUpdatedEx && postLiveCurEx && !currentStationSwapped && !staleReplacedCurrent) {
+          const syncFields = [
+            "targetSets",
+            "targetReps",
+            "targetHoldSec",
+            "targetRpe",
+            "targetLoadKg",
+            "recommendedLoadKg",
+            "recommendedLoadPctBw",
+            "loadDisplay",
+            "loadEquipment",
+            "availableLoadsKg",
+            "vestLoaded",
+            "loadRecipe",
+            "gear",
+            "dose",
+            "restSec",
+            "intervals",
+            "rationale",
+          ];
+          for (const key of syncFields) {
+            if (effectiveUpdatedEx[key] !== undefined) postLiveCurEx[key] = effectiveUpdatedEx[key];
+          }
+          if (
+            effectiveUpdatedEx.loadRecipe == null &&
+            (effectiveUpdatedEx === doseUpdatedEx || doseResult?.targetLoadKg != null)
+          ) {
+            delete postLiveCurEx.loadRecipe;
+          }
+          const syncBlockList = a.session?.blocks?.[doseBlockIdx]?.exercises;
+          if (
+            effectiveUpdatedEx === doseUpdatedEx &&
+            Array.isArray(syncBlockList) &&
+            doseInBlockIdx >= 0 &&
+            syncBlockList[doseInBlockIdx]?.id === effectiveUpdatedEx.id
+          ) {
+            syncBlockList[doseInBlockIdx] = effectiveUpdatedEx;
+          } else {
+            syncActivePlayerSessionBlocks(a);
+          }
           const curSets = a.setsByIdx[a.i];
-          if (Array.isArray(curSets) && updatedEx.targetRpe != null) {
+          if (Array.isArray(curSets) && effectiveUpdatedEx.targetRpe != null) {
             curSets.forEach((st) => {
-              if (!st.logged) st.rpe = updatedEx.targetRpe;
+              if (!st.logged) st.rpe = effectiveUpdatedEx.targetRpe;
             });
           }
-          if (Array.isArray(curSets) && Number.isInteger(updatedEx.targetSets)) {
+          const nextLoadKg =
+            effectiveUpdatedEx.targetLoadKg != null ? effectiveUpdatedEx.targetLoadKg : effectiveUpdatedEx.recommendedLoadKg;
+          if (
+            Array.isArray(curSets) &&
+            nextLoadKg != null &&
+            (effectiveUpdatedEx.targetLoadKg != null || effectiveUpdatedEx.vestLoaded)
+          ) {
+            curSets.forEach((st) => {
+              if (!st.logged) st.loadKg = nextLoadKg;
+            });
+          }
+          if (Array.isArray(curSets) && Number.isInteger(effectiveUpdatedEx.targetSets)) {
             const unloggedCount = curSets.filter((st) => !st.logged).length;
             const loggedCount = curSets.length - unloggedCount;
-            const desiredTotal = Math.max(loggedCount, updatedEx.targetSets);
-            while (curSets.length > desiredTotal && !curSets[curSets.length - 1].logged) {
-              curSets.pop();
+            const desiredTotal = Math.max(loggedCount, effectiveUpdatedEx.targetSets);
+            while (curSets.length > desiredTotal) {
+              const dropIdx = curSets.findLastIndex((st) => !st.logged);
+              if (dropIdx < 0) break;
+              curSets.splice(dropIdx, 1);
             }
             while (curSets.length < desiredTotal) {
-              const template = curSets[curSets.length - 1] || createInitialSetsForExercise(curEx)[0];
+              const template = curSets[curSets.length - 1] || createInitialSetsForExercise(postLiveCurEx)[0];
               curSets.push({ ...template, logged: false });
             }
           }
+          if (Array.isArray(curSets)) {
+            const loggedSets = curSets.filter((s) => s.logged);
+            a.autoreg[a.i] = loggedSets.length ? evaluateSetAutoregulation(postLiveCurEx, loggedSets) : null;
+          }
+          const topInfo = $(".player-top .help", playerDialog)?.parentNode || $(".player-top div", playerDialog);
+          if (topInfo) {
+            const helpSpan = $(".help", topInfo);
+            if (helpSpan) {
+              const curPrev = formatPreviousBest(postLiveCurEx.previousBest);
+              helpSpan.textContent = `Station ${a.i + 1} of ${a.exercises.length} · ${postLiveCurEx.gear || ""}${curPrev ? ` · Last best: ${curPrev}` : ""}`;
+            }
+            const existingSpecs = $(".finger-specs", topInfo);
+            const nextSpecsHtml = fingerSpecsMarkup(postLiveCurEx);
+            if (existingSpecs && !nextSpecsHtml) {
+              if (typeof existingSpecs.remove === "function") existingSpecs.remove();
+              else existingSpecs.parentNode?.removeChild?.(existingSpecs);
+            } else if (nextSpecsHtml) {
+              const tmp = document.createElement("div");
+              tmp.innerHTML = nextSpecsHtml;
+              const nextSpecs = tmp.childNodes?.[0];
+              if (existingSpecs && nextSpecs) {
+                existingSpecs.innerHTML = nextSpecs.innerHTML;
+              } else if (nextSpecs) {
+                topInfo.append(nextSpecs);
+              }
+            }
+          }
+          const targetLine = $(".stage-target-line", playerDialog);
+          if (targetLine) {
+            targetLine.innerHTML = `<b>Target:</b> ${escapeHtml(postLiveCurEx.dose || "")}${postLiveCurEx.bothSides ? " · <b>L+R</b>" : ""}`;
+          }
+          if (a.mode === "ready" || a.mode === "prep") {
+            a.intervalQueue = buildIntervalQueue(postLiveCurEx);
+            a.intervalIdx = 0;
+            updateIntervalHudUI();
+          } else if (Array.isArray(a.intervalQueue) && Number.isInteger(postLiveCurEx.targetSets)) {
+            const nextQueue = buildIntervalQueue(postLiveCurEx);
+            if (Array.isArray(nextQueue) && nextQueue.length > 0) {
+              a.intervalIdx = Math.max(0, Math.min(a.intervalIdx || 0, nextQueue.length - 1));
+              a.intervalQueue = nextQueue;
+              updateIntervalHudUI();
+            }
+          }
+          if (a.mode === "reps" || a.mode === "ready" || a.mode === "done") {
+            updateStageBottomUI();
+          }
+          const controlCol = $(".action-control-col", playerDialog);
+          if (controlCol) {
+            controlCol.innerHTML = renderActionControlColHTML(a, postLiveCurEx);
+          }
+          savePlayerDraft();
         }
         const existingReply = $(".player-coach-reply", playerDialog);
         if (existingReply) {
@@ -4199,7 +5353,7 @@ playerDialog.addEventListener("click", async (ev) => {
             replyNode.className = "player-coach-reply";
             replyNode.setAttribute("role", "status");
             replyNode.textContent = playerCoachReply;
-            sheet.appendChild(replyNode);
+            sheet.append(replyNode);
           }
         }
       })
@@ -4267,18 +5421,66 @@ playerDialog.addEventListener("click", async (ev) => {
       const ex = a.exercises[a.i];
       const loggedSets = a.setsByIdx[a.i].filter((s) => s.logged);
       a.autoreg[a.i] = loggedSets.length ? evaluateSetAutoregulation(ex, loggedSets) : null;
-      if (st.logged && a.autoreg[a.i]?.status !== "stop_pain") {
+      savePlayerDraft();
+      if (st.logged && a.mode !== "done" && a.autoreg[a.i]?.status !== "stop_pain") {
         const restDur = a.autoreg[a.i]?.nextSetTarget?.restSec || ex.restSec || 60;
         const allLogged = a.setsByIdx[a.i].every((s) => s.logged);
         const nextIdx = allLogged ? getNextPlayableStationIdx(a) : null;
-        startRestTimer(
-          restDur,
-          nextIdx != null
-            ? { advanceAfter: true, nextStationName: a.exercises[nextIdx]?.name || "" }
-            : {},
-        );
+        if (!(allLogged && nextIdx == null)) {
+          startRestTimer(
+            restDur,
+            nextIdx != null
+              ? { advanceAfter: true, nextStationName: a.exercises[nextIdx]?.name || "" }
+              : {},
+          );
+        }
       }
       renderPlayerScreen();
+    }
+  } else if (action === "log-active-set") {
+    const { sets, activeSetIdx, activeSet } = getActiveSetInfo(a, a.exercises[a.i]);
+    if (activeSet) {
+      if (a.mode === "reps" && a.repPhaseStartedAt) {
+        a.accumulated += Math.max(5, Math.min(300, (performance.now() - a.repPhaseStartedAt) / 1000));
+        a.repPhaseStartedAt = null;
+      }
+      activeSet.logged = true;
+      const ex = a.exercises[a.i];
+      const loggedSets = sets.filter((s) => s.logged);
+      a.autoreg[a.i] = loggedSets.length ? evaluateSetAutoregulation(ex, loggedSets) : null;
+      savePlayerDraft();
+      const allLogged = sets.every((s) => s.logged);
+      if (a.autoreg[a.i]?.status !== "stop_pain") {
+        const restDur = a.autoreg[a.i]?.nextSetTarget?.restSec || ex.restSec || 60;
+        const nextIdx = allLogged ? getNextPlayableStationIdx(a) : null;
+        if (allLogged && nextIdx == null) {
+          completeCurrentStation({ alreadyRested: true });
+        } else {
+          startRestTimer(
+            restDur,
+            nextIdx != null
+              ? { advanceAfter: true, nextStationName: a.exercises[nextIdx]?.name || "" }
+              : {},
+          );
+        }
+      }
+      renderPlayerScreen();
+    }
+  } else if (action === "dismiss-warmup-warn") {
+    a.warmupWarnDismissed = true;
+    renderPlayerScreen();
+  } else if (action === "skip-block") {
+    const curBlockIdx = a.exercises[a.i]?.idx;
+    if (curBlockIdx === 0) a.warmupSkipped = true;
+    const nextBlockStation = a.exercises.findIndex((ex, idx) => idx > a.i && ex.idx !== curBlockIdx);
+    if (nextBlockStation >= 0) {
+      a.i = nextBlockStation;
+      initPrepPhase();
+      savePlayerDraft();
+      renderPlayerScreen();
+      playerDialog.scrollTop = 0;
+    } else {
+      renderDebriefScreen();
     }
   } else if (action === "player-prev") {
     advancePlayerStation(-1);
@@ -4301,6 +5503,10 @@ playerDialog.addEventListener("click", async (ev) => {
           id: ex.id,
           name: ex.name,
           pattern: ex.pattern,
+          blockIdx: ex.idx,
+          blockName: ex.block,
+          loadEquipment: ex.loadEquipment || null,
+          availableLoadsKg: Array.isArray(ex.availableLoadsKg) ? ex.availableLoadsKg : null,
           sets: logged.map(({ reps, holdSec, loadKg, rpe, quality }) => ({
             reps,
             holdSec,
@@ -4314,6 +5520,7 @@ playerDialog.addEventListener("click", async (ev) => {
 
     const payload = {
       plan: a.session.planId,
+      climbFocus: a.session.climbFocus || "full",
       variantId: a.session.variantId,
       effortId: a.session.effortId,
       fingerWorkoutId: a.session.fingerWorkoutId,
@@ -4346,24 +5553,39 @@ playerDialog.addEventListener("click", async (ev) => {
       return result;
     };
 
-    const result = navigator.locks
-      ? await navigator.locks.request("fieldwork.sessions", commit)
-      : commit();
+    try {
+      const result = navigator.locks
+        ? await navigator.locks.request("fieldwork.sessions", commit)
+        : commit();
 
-    a.mode = "summary";
-    a.savedResult = result;
-    clearInterval(playerTimerId);
-    playerTimerId = null;
-    releaseScreenWakeLock();
-    renderSummaryScreen(result);
-    render();
-    if (coachSettings.apiKey) {
-      generatePostSessionDebrief({ result, settings: coachSettings }).then((debrief) => {
-        if (activePlayer && activePlayer.mode === "summary" && activePlayer.savedResult === result) {
-          result.coachDebrief = debrief;
-          renderSummaryScreen(result);
-        }
-      });
+      delete a.debriefError;
+      clearPlayerDraft();
+      a.mode = "summary";
+      a.savedResult = result;
+      clearInterval(playerTimerId);
+      playerTimerId = null;
+      releaseScreenWakeLock();
+      renderSummaryScreen(result);
+      render();
+      if (coachSettings.apiKey) {
+        generatePostSessionDebrief({ result, settings: coachSettings }).then((debrief) => {
+          if (activePlayer && activePlayer.mode === "summary" && activePlayer.savedResult === result) {
+            result.coachDebrief = debrief;
+            renderSummaryScreen(result);
+          }
+        });
+      }
+    } catch (err) {
+      const msg = err?.message || "Unexpected error saving session. Your logged sets are preserved.";
+      a.debriefError = msg;
+      savePlayerDraft();
+      const errBox = $("#debrief-error", playerDialog);
+      if (errBox) {
+        errBox.hidden = false;
+        const msgEl = $(".help", errBox);
+        if (msgEl) msgEl.textContent = msg;
+      }
+      notice(msg);
     }
   } else if (action === "player-finish-close" || action === "player-finish-today") {
     stopPlayer();
@@ -4618,10 +5840,12 @@ window.addEventListener("keydown", (ev) => {
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (ev.code === "Space") {
       ev.preventDefault();
-      if (activePlayer.mode === "prep" || activePlayer.mode === "ready") {
+      if (activePlayer.mode === "prep") {
         playChime("go");
         startWorkPhase();
-      } else if (activePlayer.mode !== "done") {
+      } else if (activePlayer.mode === "ready") {
+        startPrepPhase();
+      } else if (activePlayer.mode !== "done" && activePlayer.mode !== "reps") {
         activePlayer.paused ? resumePlayer() : pausePlayer();
         updatePauseBtnUI();
         updateTimerUI();
@@ -4811,6 +6035,14 @@ main.addEventListener("click", (ev) => {
     inspectedHoldKey = null;
     render();
     notice("Station swapped to inspected hold.");
+  } else if (d.action === "resume-draft") {
+    const draft = loadPlayerDraft();
+    if (draft) resumeSessionFromDraft(draft);
+    else render();
+  } else if (d.action === "discard-draft") {
+    clearPlayerDraft();
+    render();
+    notice("Unsaved draft discarded.");
   } else if (d.action === "open-profile") {
     showProfileModal();
   } else if (d.action === "open-coach-settings") {
@@ -4847,6 +6079,7 @@ main.addEventListener("click", (ev) => {
     inspectedHoldKey = null;
     manualSwaps = {};
     coachStationOverrides = {};
+    coachAddedExercises = [];
     persistState();
     const gear = getEffectiveSessionGear();
     const gearLabel =
@@ -4932,8 +6165,48 @@ main.addEventListener("click", (ev) => {
     checkIn.soreness = {};
     writeStorage("checkin", checkIn);
     render();
+  } else if (d.toggleBlock !== undefined) {
+    const bIdx = Number(d.toggleBlock);
+    if (bIdx >= 0 && bIdx <= 2) {
+      const next = [...includedBlocks];
+      next[bIdx] = !next[bIdx];
+      if (!next.some(Boolean)) {
+        notice("Keep at least one block active.");
+      } else {
+        includedBlocks = next;
+        activeStationIdx = -1;
+        persistState();
+        render();
+      }
+    }
+  } else if (d.blockPreset === "warmup-only") {
+    includedBlocks = [true, false, false];
+    activeStationIdx = -1;
+    persistState();
+    render();
+  } else if (d.blockPreset === "full") {
+    includedBlocks = [true, true, true];
+    activeStationIdx = -1;
+    persistState();
+    render();
   } else if (d.plan) {
-    sessionPlanId = d.plan;
+    if (d.plan === "fingers") {
+      sessionPlanId = "climb";
+      sessionClimbFocus = "fingers";
+    } else {
+      sessionPlanId = d.plan;
+    }
+    activeStationIdx = -1;
+    inspectedHoldKey = null;
+    manualSwaps = {};
+    coachStationOverrides = {};
+    coachAddedExercises = [];
+    customizeDirty = true;
+    persistState();
+    render();
+  } else if (d.climbFocus) {
+    sessionClimbFocus = d.climbFocus === "fingers" ? "fingers" : "full";
+    state.profile.climbFocus = sessionClimbFocus;
     activeStationIdx = -1;
     inspectedHoldKey = null;
     manualSwaps = {};
@@ -4948,12 +6221,15 @@ main.addEventListener("click", (ev) => {
     activeStationIdx = -1;
     inspectedHoldKey = null;
     coachStationOverrides = {};
+    coachAddedExercises = [];
     customizeDirty = true;
     persistState();
     render();
   } else if (d.variant) {
     sessionVariant = d.variant;
     activeStationIdx = -1;
+    coachStationOverrides = {};
+    coachAddedExercises = [];
     customizeDirty = true;
     persistState();
     render();
@@ -4985,6 +6261,7 @@ main.addEventListener("click", (ev) => {
     }
   } else if (d.gear) {
     coachStationOverrides = {};
+    coachAddedExercises = [];
     customizeDirty = true;
     if (d.gear === "none") {
       if (sessionGearMode === "bodyweight") {
@@ -5087,7 +6364,13 @@ main.addEventListener("click", (ev) => {
     const wk = state.mesocycle.weeks.find((w) => w.week === wNum);
     const day = wk?.days?.find((x, idx) => (Number.isInteger(Number(x?.dayIndex)) ? Number(x.dayIndex) : idx) === dayIdx) ?? wk?.days?.[dayIdx];
     if (day && !day.isRest) {
-      if (plans.some((p) => p.id === day.planId)) sessionPlanId = day.planId;
+      if (day.planId === "fingers") {
+        sessionPlanId = "climb";
+        sessionClimbFocus = "fingers";
+      } else if (plans.some((p) => p.id === day.planId)) {
+        sessionPlanId = day.planId;
+        if (day.planId === "climb") sessionClimbFocus = day.climbFocus === "fingers" ? "fingers" : "full";
+      }
       sessionVariant = sessionVariants.some((v) => v.id === day.variantId) ? day.variantId : "classic";
       if (day.fingerWorkoutId) sessionFingerWorkout = day.fingerWorkoutId;
       const rawMins = day.minutes != null && day.minutes !== "" ? Number(day.minutes) : NaN;
@@ -5097,6 +6380,8 @@ main.addEventListener("click", (ev) => {
       activeStationIdx = -1;
       inspectedHoldKey = null;
       manualSwaps = {};
+      coachStationOverrides = {};
+      coachAddedExercises = [];
       persistState();
       location.hash = "today";
       render();
@@ -5142,23 +6427,48 @@ main.addEventListener("change", async (e) => {
       }
       const prevState = state;
       const prevPlanId = sessionPlanId;
+      const prevClimbFocus = sessionClimbFocus;
       const prevMinutes = sessionMinutes;
+      const prevFingerWorkout = sessionFingerWorkout;
       const prevWeek = selectedWeek;
       const prevStationIdx = activeStationIdx;
+      const prevEquipment = sessionEquipment;
+      const prevGearMode = sessionGearMode;
+      const prevBoardView = activeBoardView;
+      const prevManualSwaps = manualSwaps;
+      const prevCoachOverrides = coachStationOverrides;
+      const prevCoachAdded = coachAddedExercises;
       state = res.state;
       sessionPlanId = state.profile.primaryPlan;
+      sessionClimbFocus = state.profile.climbFocus === "fingers" ? "fingers" : "full";
       sessionMinutes = state.profile.sessionMinutes;
+      sessionFingerWorkout = state.profile.fingerWorkout || sessionFingerWorkout;
       selectedWeek = state.mesocycle.currentWeek;
       activeStationIdx = -1;
+      manualSwaps = {};
+      coachStationOverrides = {};
+      coachAddedExercises = [];
+      sessionEquipment = [...(state.profile.equipment || [])];
+      sessionGearMode = sessionEquipment.length ? "equipment" : "bodyweight";
+      const firstBoard = sessionEquipment.find((eqId) => eqId === "bm1000" || eqId === "bm2000");
+      activeBoardView = firstBoard === "bm2000" ? "2000" : firstBoard === "bm1000" ? "1000" : null;
       try {
         render();
         persistState();
       } catch (renderErr) {
         state = prevState;
         sessionPlanId = prevPlanId;
+        sessionClimbFocus = prevClimbFocus;
         sessionMinutes = prevMinutes;
+        sessionFingerWorkout = prevFingerWorkout;
         selectedWeek = prevWeek;
         activeStationIdx = prevStationIdx;
+        sessionEquipment = prevEquipment;
+        sessionGearMode = prevGearMode;
+        activeBoardView = prevBoardView;
+        manualSwaps = prevManualSwaps;
+        coachStationOverrides = prevCoachOverrides;
+        coachAddedExercises = prevCoachAdded;
         throw renderErr;
       }
       notice(`Restored ${state.sessions.length} sessions from backup.`);
@@ -5215,7 +6525,7 @@ function renderEquipPrompt() {
     </div>
 
     ${
-      sessionPlanId !== "fingers"
+      !(sessionPlanId === "climb" && sessionClimbFocus === "fingers")
         ? `<div class="equip-prompt-section">
             <span class="micro">Expected effort (scales weights &amp; reps)</span>
             <div class="hardware-pills" role="group" aria-label="Expected effort">
@@ -5229,6 +6539,11 @@ function renderEquipPrompt() {
           </div>`
         : ""
     }
+
+    <div class="equip-prompt-section">
+      <span class="micro">Blocks to include</span>
+      ${renderBlockSelectorStrip(true)}
+    </div>
 
     <div class="equip-preview-box">
       <div class="equip-preview-row">
@@ -5278,11 +6593,15 @@ equipPromptDialog?.addEventListener("click", (ev) => {
     startLiveSession();
   } else if (d.promptMode === "bodyweight") {
     sessionGearMode = "bodyweight";
+    coachStationOverrides = {};
+    coachAddedExercises = [];
     persistState();
     render();
     renderEquipPrompt();
   } else if (d.promptMode === "equipment") {
     sessionGearMode = "equipment";
+    coachStationOverrides = {};
+    coachAddedExercises = [];
     if (!sessionEquipment.length && state.profile.equipment.length) {
       sessionEquipment = [...state.profile.equipment];
     }
@@ -5290,6 +6609,8 @@ equipPromptDialog?.addEventListener("click", (ev) => {
     render();
     renderEquipPrompt();
   } else if (d.promptGear) {
+    coachStationOverrides = {};
+    coachAddedExercises = [];
     const wasBw = sessionGearMode === "bodyweight";
     sessionGearMode = "equipment";
     if (wasBw) {
@@ -5307,6 +6628,33 @@ equipPromptDialog?.addEventListener("click", (ev) => {
     renderEquipPrompt();
   } else if (d.promptEffort) {
     sessionEffort = d.promptEffort;
+    persistState();
+    render();
+    renderEquipPrompt();
+  } else if (d.toggleBlock !== undefined) {
+    const bIdx = Number(d.toggleBlock);
+    if (bIdx >= 0 && bIdx <= 2) {
+      const next = [...includedBlocks];
+      next[bIdx] = !next[bIdx];
+      if (!next.some(Boolean)) {
+        notice("Keep at least one block active.");
+      } else {
+        includedBlocks = next;
+        activeStationIdx = -1;
+        persistState();
+        render();
+        renderEquipPrompt();
+      }
+    }
+  } else if (d.blockPreset === "warmup-only") {
+    includedBlocks = [true, false, false];
+    activeStationIdx = -1;
+    persistState();
+    render();
+    renderEquipPrompt();
+  } else if (d.blockPreset === "full") {
+    includedBlocks = [true, true, true];
+    activeStationIdx = -1;
     persistState();
     render();
     renderEquipPrompt();
@@ -5490,4 +6838,4 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("./sw.js").catch(() => {});
 }
 
-export { buildIntervalQueue, getIntervalHudState };
+export { PREP_SECONDS, buildIntervalQueue, getIntervalHudState };

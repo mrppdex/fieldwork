@@ -1,5 +1,5 @@
 const PREFIX = `fieldwork:${self.registration.scope}:`,
-  CACHE = PREFIX + "25";
+  CACHE = PREFIX + "36";
 const shell = [
   "./",
   "index.html",
@@ -10,6 +10,11 @@ const shell = [
   "demos.mjs",
   "viewer3d.mjs",
   "motions3d.mjs",
+  "vendor/three/three.module.min.js",
+  "vendor/three/GLTFLoader.js",
+  "vendor/three/SkeletonUtils.js",
+  "vendor/three/BufferGeometryUtils.js",
+  "assets/human_rig.glb",
   "coach/deepseek.mjs",
   "coach/skills.mjs",
   "coach/validator.mjs",
@@ -66,6 +71,11 @@ self.addEventListener("fetch", (event) => {
         const fresh = await fetch(event.request);
         if (fresh && fresh.ok && typeof cache.put === "function") {
           cache.put(event.request, fresh.clone()).catch(() => {});
+          return fresh;
+        }
+        if (fresh && !fresh.ok && fresh.status >= 500) {
+          const cached = await cache.match(event.request, { ignoreSearch: true });
+          if (cached) return cached;
         }
         return fresh;
       } catch {

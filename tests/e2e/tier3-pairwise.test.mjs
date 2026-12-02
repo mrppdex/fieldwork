@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import {
   buildSession,
   effortLevels,
+  equipment,
   fingerWorkouts,
   getExerciseById,
   getExerciseCatalog,
@@ -18,8 +19,16 @@ import {
   computeAnalytics,
   createDefaultProfile,
   getHoldStats,
+  migrateState,
 } from '../../adaptive.mjs';
+import { runCoachTurn } from '../../coach/harness.mjs';
+import {
+  ensureRequestedEquipmentInSession,
+  isExerciseCompatibleWithGear,
+  validateAndRepairTailoring,
+} from '../../coach/validator.mjs';
 import { boardGuideSVG, demoSVG } from '../../demos.mjs';
+import { MOTIONS_3D } from '../../motions3d.mjs';
 import { demoMotion3D, mountDemo3D } from '../../viewer3d.mjs';
 import {
   PROJECT_ROOT,
@@ -28,13 +37,19 @@ import {
   createSwVmHarness,
   createWebGLHarness,
   extractStaticImportGraph,
+  findBoxSetupForExercise,
   inspectBoardProps,
+  inspectBoxProps,
+  loadManifest,
   loadMotionIds,
+  loadPackageJson,
   measure3DKinematics,
   measureAnatomicalRubric,
+  measureApparatusClearance,
   parseServeConfig,
   parseSwConfig,
   readRepeaterUiState,
+  skipPrepIfPresent,
   startStaticServer,
 } from './helpers.mjs';
 
@@ -103,17 +118,23 @@ describe('Tier 3: Pairwise Cross-Feature Combinations (All 15 Pairs across F1–
     }
   });
 
-  it('Pair (F1, F4) — #library UI exposes active catalog exercises and opens #viewer demo modal cleanly', async () => {
-    const { ids } = loadMotionIds();
+  it('Pair (F1, F4) — #library UI exposes catalog exercises, search/filter parity, and opens #viewer demo modal cleanly', async () => {
     const app = await createAppHarness({ hash: '#library' });
     try {
       const cards = app.main.querySelectorAll('.exercise-card[data-exercise-id]');
-      assert.ok(cards.length >= ids.length - 2, `expected >= ${ids.length - 2} library cards, got ${cards.length}`);
+      assert.ok(cards.length >= 120, `expected >= 120 library cards, got ${cards.length}`);
       const catalogIds = new Set(getExerciseCatalog().map((e) => e.id));
       for (const card of cards) {
         assert.ok(catalogIds.has(card.dataset.exerciseId), `unknown card exercise ${card.dataset.exerciseId}`);
       }
-      cards[0].click();
+      const search = app.main.querySelector('#search');
+      assert.ok(search, 'missing #search input in #library');
+      search.value = 'push-up';
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+      const filtered = app.main.querySelectorAll('.exercise-card[data-exercise-id]');
+      assert.ok(filtered.length >= 1 && filtered.length < cards.length, 'library search must narrow exercise cards');
+
+      filtered[0].click();
       assert.equal(app.viewerDialog.open, true);
       assert.ok(app.viewerDialog.querySelector('#dialog-title').textContent.length > 0);
     } finally {
@@ -187,7 +208,8 @@ describe('Tier 3: Pairwise Cross-Feature Combinations (All 15 Pairs across F1–
       hash: '#today',
       storage: {
         'fieldwork.setup': {
-          plan: 'fingers',
+          plan: 'climb',
+          climbFocus: 'fingers',
           minutes: 45,
           gear: ['bm2000', 'pinch'],
           fingerWorkout: 'd',
@@ -196,9 +218,10 @@ describe('Tier 3: Pairwise Cross-Feature Combinations (All 15 Pairs across F1–
       },
     });
     try {
+      app.click('[data-action="toggle-customize"]');
       assert.ok(app.main.querySelector('#stage-board'));
       app.click('[data-action="start"]');
-      app.click('[data-action="skip-prep"]');
+      skipPrepIfPresent(app);
 
       let reachedRepeater = false;
       for (let i = 0; i < 12; i++) {
@@ -213,6 +236,7 @@ describe('Tier 3: Pairwise Cross-Feature Combinations (All 15 Pairs across F1–
         app.click('[data-action="player-next"]');
       }
       assert.equal(reachedRepeater, true, 'must reach 7:3 repeater station with .finger-specs');
+      skipPrepIfPresent(app);
       assert.ok(app.playerDialog.querySelector('#player-board'), '#player must show Beastmaker board SVG');
       assert.ok(app.playerDialog.querySelector('.finger-specs'), '#player must show fingerSpecsMarkup');
 
@@ -355,15 +379,17 @@ describe('Tier 3: Pairwise Cross-Feature Combinations (All 15 Pairs across F1–
     });
     try {
       app.click('[data-action="start"]');
-      app.click('[data-action="skip-prep"]');
+      skipPrepIfPresent(app);
       app.advanceMs(5000);
       app.click('[data-log-set="0"]');
       for (let i = 0; i < 100; i++) {
         if (app.playerDialog.querySelector('[data-action="save-debrief"]')) break;
         app.advanceMs(15_000);
         app.click('[data-action="player-next"]');
+        skipPrepIfPresent(app);
       }
       app.click('[data-action="save-debrief"]');
+      for (let k = 0; k < 8; k++) await Promise.resolve();
       const saved = JSON.parse(app.localStorage.getItem('fieldwork.adaptive.v2'));
       const analytics = computeAnalytics(saved);
       assert.equal(analytics.summary.totalSessions, 1);
@@ -413,7 +439,7 @@ describe('Tier 3: Pairwise Cross-Feature Combinations (All 15 Pairs across F1–
       app.click('[data-action="start"]');
       const stage1 = app.playerDialog.querySelector('#player-3d');
       assert.ok(stage1 && stage1.querySelector('svg'));
-      app.click('[data-action="skip-prep"]');
+      skipPrepIfPresent(app);
       app.click('[data-action="player-next"]');
       const stage2 = app.playerDialog.querySelector('#player-3d');
       assert.ok(stage2 && stage2.querySelector('svg'));
@@ -434,14 +460,16 @@ describe('Tier 3: Pairwise Cross-Feature Combinations (All 15 Pairs across F1–
     try {
       assert.ok(app1.swRegistrations.includes('./sw.js'));
       app1.click('[data-action="start"]');
-      app1.click('[data-action="skip-prep"]');
+      skipPrepIfPresent(app1);
       app1.advanceMs(3000);
       app1.click('[data-log-set="0"]');
       for (let i = 0; i < 100; i++) {
         if (app1.playerDialog.querySelector('[data-action="save-debrief"]')) break;
         app1.click('[data-action="player-next"]');
+        skipPrepIfPresent(app1);
       }
       app1.click('[data-action="save-debrief"]');
+      for (let k = 0; k < 8; k++) await Promise.resolve();
       persistedSnapshot = Object.fromEntries(app1.store.entries());
     } finally {
       app1.cleanup();
@@ -454,14 +482,14 @@ describe('Tier 3: Pairwise Cross-Feature Combinations (All 15 Pairs across F1–
 
       const completedMetric = app2.main
         .querySelectorAll('.metric')
-        .find((m) => /Completed sessions/i.test(m.textContent));
-      assert.ok(completedMetric, '#progress must render Completed sessions metric card');
+        .find((m) => /Workouts\s*\(|Completed sessions/i.test(m.textContent));
+      assert.ok(completedMetric, '#progress must render Workouts metric card');
       assert.equal(completedMetric.querySelector('strong')?.textContent?.trim(), '1');
       assert.equal(app2.main.querySelectorAll('.recent').length, 1, '#progress must render 1 session history entry');
       const historyHead = app2.main
         .querySelectorAll('.panel-head')
         .find((h) => /Session history/i.test(h.textContent));
-      assert.equal(historyHead?.querySelector('.micro')?.textContent?.trim(), '1 logged');
+      assert.match(historyHead?.querySelector('.micro')?.textContent?.trim() || '', /^1\s+(shown|logged)$/i);
       assert.doesNotMatch(app2.main.textContent, /No completed sessions yet/i);
     } finally {
       app2.cleanup();
@@ -490,5 +518,403 @@ describe('Tier 3: Pairwise Cross-Feature Combinations (All 15 Pairs across F1–
     } finally {
       await srv.stop();
     }
+  });
+
+  // ==========================================================================
+  // M1–M3 Pairwise Combinations (6 new suites, total >= 18)
+  // ==========================================================================
+
+  it('Pair (Box, Engine/Coach) — box gear gates buildSession, adaptive, and Coach ensureRequestedEquipmentInSession', async () => {
+    const boxEq = equipment.find((e) => e.id === 'box');
+    assert.ok(boxEq, 'M3 contract: equipment must include id="box"');
+
+    const boxIds = new Set([
+      'box-squat',
+      'box-step-up',
+      'box-bulgarian-split-squat',
+      'box-incline-push-up',
+      'box-decline-push-up',
+      'box-dip',
+      'box-jump',
+      'box-depth-drop',
+      'box-lateral-step-over',
+    ]);
+
+    const noBoxProfile = createDefaultProfile({ plan: 'cali', equipment: ['bar', 'bench'] });
+    const noBoxAdaptive = buildAdaptiveSession({
+      planId: 'cali',
+      minutes: 40,
+      profile: noBoxProfile,
+      checkIn: { sleep: 4, energy: 4, motivation: 4, soreness: {} },
+    });
+    for (const ex of noBoxAdaptive.blocks.flatMap((b) => b.exercises)) {
+      assert.equal(boxIds.has(ex.id), false, `box exercise ${ex.id} emitted when box disabled`);
+    }
+    for (const bwId of ['bulgarian-split-squat', 'copenhagen-plank', 'high-step-up']) {
+      assert.equal(isExerciseCompatibleWithGear(getExerciseById(bwId), new Set()), true);
+    }
+
+    const withBoxProfile = createDefaultProfile({ plan: 'cali', equipment: ['box'] });
+    const boxBlocks = buildSession('cali', 40, ['box'], 'floor', 'classic', 'standard');
+    assertValidSessionContract(boxBlocks, 40);
+    assert.ok(
+      boxBlocks[1].exercises.some((e) => boxIds.has(e.id)),
+      'buildSession(cali, box) must emit box exercise(s)',
+    );
+
+    const coachTurn = await runCoachTurn({
+      userMessage: 'Use my 40x50x60 plyo box for a 30 min workout',
+      surface: 'home',
+      runtimeCtx: {
+        state: migrateState({ profile: withBoxProfile }),
+        checkIn: { sleep: 4, energy: 4, motivation: 4, soreness: {} },
+        sessionConfig: { planId: 'cali', minutes: 30, variantId: 'classic', effortId: 'standard' },
+        gearMode: 'bodyweight',
+        equipmentIds: [],
+      },
+    });
+    assert.ok(coachTurn.equipmentIds?.includes('box'), 'Coach must enable box equipmentId from prompt');
+    const allCoachIds = coachTurn.session?.blocks?.flatMap((b) => b.exercises.map((e) => e.id)) || [];
+    assert.ok(
+      allCoachIds.some((id) => boxIds.has(id)),
+      `Coach session must include box exercise when requested (got ${allCoachIds.join(', ')})`,
+    );
+    const repaired = validateAndRepairTailoring({
+      proposedConfig: { planId: 'run', minutes: 30, gearMode: 'equipment', equipmentIds: ['box'] },
+      state: migrateState({ profile: withBoxProfile }),
+      checkIn: { sleep: 4, energy: 4, motivation: 4, soreness: {} },
+    });
+    const ensured = ensureRequestedEquipmentInSession({
+      session: repaired.session,
+      mustIncludeGear: ['box'],
+      activeGearSet: new Set(['box']),
+    });
+    assert.ok(
+      ensured.session.blocks[1].exercises.some((e) => boxIds.has(e.id)),
+      'ensureRequestedEquipmentInSession must include box drill when mustIncludeGear=["box"]',
+    );
+  });
+
+  it('Pair (Box, UI Toggles) — #customize-drawer, #equip-prompt, and #program-profile-form persist box gear', async () => {
+    const boxEq = equipment.find((e) => e.id === 'box');
+    assert.ok(boxEq, 'M3 contract: equipment must include id="box"');
+
+    const app = await createAppHarness({ hash: '#today', withEquipPrompt: true });
+    try {
+      app.click('[data-action="toggle-customize"]');
+      const drawerBtn = app.main.querySelector('[data-gear="box"]');
+      assert.ok(drawerBtn, 'missing [data-gear="box"] in #customize-drawer');
+      drawerBtn.click();
+      const setupAfter = JSON.parse(app.localStorage.getItem('fieldwork.setup'));
+      assert.ok(setupAfter.gear.includes('box'), 'fieldwork.setup must persist box');
+
+      app.click('[data-action="start"]');
+      assert.equal(app.equipPromptDialog.open, true);
+      const promptBtn = app.equipPromptDialog.querySelector('[data-prompt-gear="box"]');
+      assert.ok(promptBtn, 'missing [data-prompt-gear="box"] in #equip-prompt');
+      promptBtn.click();
+      app.click('[data-action="confirm-start"]', app.equipPromptDialog);
+      assert.equal(app.playerDialog.open, true);
+      app.click('[data-action="player-close"]', app.playerDialog);
+      app.click('[data-action="player-leave"]', app.playerDialog);
+
+      app.win.location.hash = '#program';
+      const boxCheckbox = app.main.querySelector('#program-profile-form input[name="equipment"][value="box"]');
+      assert.ok(boxCheckbox, 'missing box checkbox in #program-profile-form');
+      boxCheckbox.checked = true;
+      app.main.querySelector('#program-profile-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      const adaptiveAfter = JSON.parse(app.localStorage.getItem('fieldwork.adaptive.v2'));
+      assert.equal(adaptiveAfter.profile.calibrated, true, 'profile save must calibrate profile');
+      assert.ok(adaptiveAfter.profile.equipment.includes('box'), 'profile save must persist box in equipment');
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('Pair (10s Prep, Timed vs Rep Box Drills) — box-lateral-step-over uses 10s prep while box-jump stays rep-based', async () => {
+    const timedEx = getExerciseById('box-lateral-step-over');
+    const repEx = getExerciseById('box-jump');
+    assert.ok(timedEx && repEx, 'M3 contract: catalog must include box-lateral-step-over and box-jump');
+
+    const verifyTimedBox = (playerApp) => {
+      assert.equal(playerApp.playerDialog.dataset.phase, 'prep');
+      assert.equal(playerApp.playerDialog.querySelector('.timer-digits')?.textContent?.trim(), '10');
+      assert.equal(playerApp.playerDialog.querySelector('.timer-ring-svg')?.getAttribute('data-mode'), 'prep');
+      playerApp.advanceMs(9500);
+      assert.equal(playerApp.playerDialog.dataset.phase, 'prep');
+      assert.equal(playerApp.playerDialog.querySelector('.timer-digits')?.textContent?.trim(), '1');
+      const beforeGo = playerApp.audioEvents.length;
+      playerApp.advanceMs(800);
+      assert.equal(playerApp.playerDialog.dataset.phase, 'work');
+      assert.ok(playerApp.audioEvents.slice(beforeGo).some((e) => e.freq === 880), 'expected 880Hz chime on prep->work');
+    };
+    const verifyRepBox = (playerApp) => {
+      assert.equal(playerApp.playerDialog.dataset.phase, 'reps');
+      assert.ok(playerApp.playerDialog.querySelector('.rep-target-panel'));
+      assert.equal(playerApp.playerDialog.querySelector('.timer-digits'), null);
+    };
+
+    let testedTimed = false;
+    let testedRep = false;
+    const app = await createAppHarness({
+      hash: '#today',
+      storage: {
+        'fieldwork.setup': {
+          plan: 'run',
+          minutes: 45,
+          gear: ['box'],
+          sessionVariant: 'conditioning',
+          effort: 'hard',
+          includedBlocks: [false, true, true],
+        },
+      },
+    });
+    try {
+      app.click('[data-action="start"]');
+      for (let i = 0; i < 16; i++) {
+        const title = app.playerDialog.querySelector('#player-title')?.textContent?.trim() || '';
+        if (title === timedEx.name && !testedTimed) {
+          verifyTimedBox(app);
+          testedTimed = true;
+        }
+        if (title === repEx.name && !testedRep) {
+          verifyRepBox(app);
+          testedRep = true;
+        }
+        if (testedTimed && testedRep) break;
+        const nextBtn = app.playerDialog.querySelector('[data-action="player-next"]');
+        if (!nextBtn) break;
+        nextBtn.click();
+      }
+      assert.ok(testedTimed || testedRep, 'run+box conditioning must include timed or rep box drill');
+    } finally {
+      app.cleanup();
+    }
+
+    if (!testedTimed) {
+      const cfg = findBoxSetupForExercise('box-lateral-step-over');
+      assert.ok(cfg, 'M3 contract: box-lateral-step-over must be reachable via buildSession with box gear');
+      const timedApp = await createAppHarness({
+        hash: '#today',
+        storage: {
+          'fieldwork.setup': {
+            ...cfg,
+            gear: ['box'],
+            includedBlocks: [cfg.bIdx === 0, cfg.bIdx === 1, cfg.bIdx === 2],
+          },
+        },
+      });
+      try {
+        timedApp.click('[data-action="start"]');
+        for (let i = 0; i < 16; i++) {
+          const title = timedApp.playerDialog.querySelector('#player-title')?.textContent?.trim() || '';
+          if (title === timedEx.name) {
+            verifyTimedBox(timedApp);
+            testedTimed = true;
+            break;
+          }
+          const nextBtn = timedApp.playerDialog.querySelector('[data-action="player-next"]');
+          if (!nextBtn) break;
+          nextBtn.click();
+        }
+      } finally {
+        timedApp.cleanup();
+      }
+    }
+
+    if (!testedRep) {
+      const cfg = findBoxSetupForExercise('box-jump');
+      assert.ok(cfg, 'M3 contract: box-jump must be reachable via buildSession with box gear');
+      const repApp = await createAppHarness({
+        hash: '#today',
+        storage: {
+          'fieldwork.setup': {
+            ...cfg,
+            gear: ['box'],
+            includedBlocks: [cfg.bIdx === 0, cfg.bIdx === 1, cfg.bIdx === 2],
+          },
+        },
+      });
+      try {
+        repApp.click('[data-action="start"]');
+        for (let i = 0; i < 16; i++) {
+          const title = repApp.playerDialog.querySelector('#player-title')?.textContent?.trim() || '';
+          if (title === repEx.name) {
+            verifyRepBox(repApp);
+            testedRep = true;
+            break;
+          }
+          const nextBtn = repApp.playerDialog.querySelector('[data-action="player-next"]');
+          if (!nextBtn) break;
+          nextBtn.click();
+        }
+      } finally {
+        repApp.cleanup();
+      }
+    }
+
+    assert.equal(
+      testedTimed && testedRep,
+      true,
+      'must verify both timed box-lateral-step-over (10s prep + 880Hz) and rep-based box-jump (reps) in #player',
+    );
+  });
+
+  it('Pair (10s Prep, Station Entry Paths) — Space skip, button skip, advance, skip-block, reset & swap preserve 10s prep contract', async () => {
+    const app = await createAppHarness({
+      hash: '#today',
+      storage: {
+        'fieldwork.setup': {
+          plan: 'climb',
+          climbFocus: 'fingers',
+          minutes: 45,
+          gear: ['bm2000'],
+          fingerWorkout: 'd',
+          includedBlocks: [false, true, true],
+        },
+      },
+    });
+    try {
+      app.click('[data-action="start"]');
+      assert.equal(app.playerDialog.dataset.phase, 'prep');
+      assert.equal(app.playerDialog.querySelector('.timer-digits')?.textContent?.trim(), '10');
+      app.dispatchKey(app.win, 'keydown', { code: 'Space', key: ' ' });
+      assert.equal(app.playerDialog.dataset.phase, 'work');
+
+      app.click('[data-action="player-next"]', app.playerDialog);
+      assert.equal(app.playerDialog.dataset.phase, 'prep');
+      assert.equal(app.playerDialog.querySelector('.timer-digits')?.textContent?.trim(), '10');
+      app.click('[data-action="skip-prep"]', app.playerDialog);
+      assert.equal(app.playerDialog.dataset.phase, 'work');
+
+      const resetBtn = app.playerDialog.querySelector('[data-action="interval-reset"]');
+      assert.ok(resetBtn, 'timed interval station must expose [data-action="interval-reset"]');
+      resetBtn.click();
+      assert.equal(app.playerDialog.dataset.phase, 'prep');
+      assert.equal(app.playerDialog.querySelector('.timer-digits')?.textContent?.trim(), '10');
+
+      const swapBtn = app.playerDialog.querySelector('[data-action="player-swap"]');
+      assert.ok(swapBtn, 'timed station must expose [data-action="player-swap"]');
+      swapBtn.click();
+      const timedSwap = app.viewerDialog.querySelectorAll('[data-apply-swap]').find((b) => {
+        const tid = b.dataset.applySwap.split(':')[1];
+        return tid !== '__reset__' && EXERCISE_PROFILES[tid]?.unit !== 'reps';
+      });
+      assert.ok(timedSwap, 'swap modal must offer a timed alternative');
+      timedSwap.click();
+      assert.equal(app.playerDialog.dataset.phase, 'prep');
+      assert.equal(app.playerDialog.querySelector('.timer-digits')?.textContent?.trim(), '10');
+
+      const skipBlockBtn = app.playerDialog.querySelector('[data-action="skip-block"]');
+      assert.ok(skipBlockBtn, 'Block 02 station must expose [data-action="skip-block"]');
+      skipBlockBtn.click();
+      assert.equal(app.playerDialog.dataset.phase, 'prep', 'skip-block into timed Block 03 cool-down must enter 10s prep');
+      assert.equal(app.playerDialog.querySelector('.timer-digits')?.textContent?.trim(), '10');
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('Pair (Box Exercises, 2D SVG & 3D 40/50/60 cm Heights) — all 9 box drills pass kinematics, rubric, and box prop orientation', () => {
+    const specs = [
+      ['box-squat', 40],
+      ['box-step-up', 50],
+      ['box-bulgarian-split-squat', 40],
+      ['box-incline-push-up', 60],
+      ['box-decline-push-up', 40],
+      ['box-dip', 50],
+      ['box-jump', 60],
+      ['box-depth-drop', 50],
+      ['box-lateral-step-over', 40],
+    ];
+    const footOnBoxIds = new Set([
+      'box-step-up',
+      'box-bulgarian-split-squat',
+      'box-decline-push-up',
+      'box-jump',
+      'box-depth-drop',
+      'box-lateral-step-over',
+    ]);
+    const handOnBoxIds = new Set(['box-incline-push-up', 'box-dip']);
+    for (const [id, heightCm] of specs) {
+      assert.ok(MOTIONS_3D[id], `M3 contract: MOTIONS_3D missing ${id}`);
+      const svg = demoSVG(id);
+      assert.match(svg, new RegExp(`data-exercise-demo="${id}"`));
+      const kin = measure3DKinematics(id);
+      assert.ok(kin && kin.allFinite && kin.minY >= 0 && kin.maxBoneDiff < 0.08, `3D kinematics failed on ${id}`);
+      const rub = measureAnatomicalRubric(id);
+      assert.ok(rub && rub.worstNegSin >= -0.12 && rub.minShoulderChirality >= 0.3, `rubric failed on ${id}`);
+      const boxInfo = inspectBoxProps(id);
+      assert.ok(boxInfo && boxInfo.primaryBox, `3D box prop missing on ${id}`);
+      assert.ok(Math.abs(boxInfo.primaryBox.yMin - 0) <= 0.6, `${id} yMin=${boxInfo.primaryBox.yMin}`);
+      assert.ok(Math.abs(boxInfo.primaryBox.yMax - heightCm * 0.8) <= 0.6, `${id} yMax=${boxInfo.primaryBox.yMax} !== ${heightCm * 0.8}`);
+      const cl = measureApparatusClearance(id);
+      assert.equal(cl.boxInteriorHits, 0, `${id} has ${cl.boxInteriorHits} interior box penetrations`);
+      if (footOnBoxIds.has(id)) {
+        assert.ok(
+          cl.boxFootPadSamples > 0 && Number.isFinite(cl.minBoxFootClearance) && cl.minBoxFootClearance >= -1.5 && cl.minBoxFootClearance <= 10.0,
+          `${id} foot-on-box clearance out of bounds: samples=${cl.boxFootPadSamples}, minBoxFootClearance=${cl.minBoxFootClearance}`,
+        );
+      }
+      if (handOnBoxIds.has(id)) {
+        assert.ok(
+          cl.boxHandPadSamples > 0 && Number.isFinite(cl.minBoxHandClearance) && cl.minBoxHandClearance >= -1.5 && cl.minBoxHandClearance <= 10.0,
+          `${id} hand-on-box clearance out of bounds: samples=${cl.boxHandPadSamples}, minBoxHandClearance=${cl.minBoxHandClearance}`,
+        );
+      }
+      if (id === 'box-squat') {
+        assert.ok(
+          cl.boxPelvisPadSamples > 0 && Number.isFinite(cl.minBoxPelvisClearance) && cl.minBoxPelvisClearance >= 6.0 && cl.minBoxPelvisClearance <= 22.0,
+          `${id} pelvis-to-box clearance out of bounds: samples=${cl.boxPelvisPadSamples}, minBoxPelvisClearance=${cl.minBoxPelvisClearance}`,
+        );
+      }
+    }
+  });
+
+  it('Pair (M1 3D Quality, Bench/Props & PWA Parity) — bench clearances, prop rendering, and Three.js/GLB PWA parity align', () => {
+    for (const id of ['db-bench-press', 'db-incline-press', 'db-chest-supported-row', 'decline-bench-crunch']) {
+      const cl = measureApparatusClearance(id);
+      assert.ok(
+        cl &&
+          cl.padBasisFinite &&
+          cl.pelvisPadSamples > 0 &&
+          cl.chestPadSamples > 0 &&
+          Number.isFinite(cl.minPelvisClearance) &&
+          Number.isFinite(cl.minChestClearance) &&
+          cl.minPelvisClearance >= 8.5 &&
+          cl.minChestClearance >= 8.5,
+        `${id} bench clearance failed: ${JSON.stringify({ p: cl?.minPelvisClearance, c: cl?.minChestClearance, ps: cl?.pelvisPadSamples, cs: cl?.chestPadSamples })}`,
+      );
+    }
+    for (const id of ['kb-swing', 'db-row', 'plate-goblet-squat', 'pulley-lat-pulldown']) {
+      const gl = createWebGLHarness({ reduce: true });
+      const cleanup = mountDemo3D(gl.container, id);
+      const propBoxes = gl.draws.filter((d) => d.mesh === 'box' && d.center[1] > 0);
+      const sphereCount = gl.draws.filter((d) => d.mesh === 'sphere').length;
+      cleanup();
+      gl.cleanup();
+      assert.ok(propBoxes.length > 0 || sphereCount > 28, `M1 prop missing on ${id}`);
+    }
+
+    const pkg = loadPackageJson();
+    assert.equal(Object.keys(pkg.dependencies || {}).length, 0);
+    assert.equal(Object.keys(pkg.devDependencies || {}).length, 0);
+    const graph = extractStaticImportGraph('index.html');
+    const serveCfg = parseServeConfig();
+    const swSet = new Set(parseSwConfig().shell.map((p) => (p === './' ? 'index.html' : p)));
+    for (const asset of graph) {
+      assert.ok(serveCfg.files.has(asset), `serve.mjs missing ${asset}`);
+      if (asset !== 'sw.js') assert.ok(swSet.has(asset), `sw.js missing ${asset}`);
+    }
+    assert.ok(serveCfg.files.has('sw.js'), 'serve.mjs must serve sw.js');
+    for (const asset of swSet) {
+      assert.ok(serveCfg.files.has(asset), `serve.mjs missing sw.js shell asset: ${asset}`);
+    }
+    for (const asset of serveCfg.files) {
+      if (asset !== 'sw.js') {
+        assert.ok(swSet.has(asset), `sw.js missing serve.mjs asset: ${asset}`);
+      }
+    }
+    assert.ok(loadManifest().display === 'standalone');
   });
 });

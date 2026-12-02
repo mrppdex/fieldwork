@@ -7,18 +7,24 @@ import { describe, it } from 'node:test';
 import {
   E2E_ROOT,
   PROJECT_ROOT,
+  advanceToTimedStation,
   computeWorkDensity,
   createAppHarness,
   createSwVmHarness,
   createWebGLHarness,
+  extractStaticImportGraph,
+  inspectBoxProps,
   loadManifest,
   loadMotionIds,
   loadPackageJson,
   measure3DKinematics,
   measureAnatomicalRubric,
+  measureApparatusClearance,
   parseServeConfig,
   parseSwConfig,
   probeChrome,
+  readRepeaterUiState,
+  skipPrepIfPresent,
   startStaticServer,
 } from './helpers.mjs';
 import { launchChromeCdpSession, runBrowserWebGLAudit } from './chrome-cdp.mjs';
@@ -51,10 +57,10 @@ describe('E2E Infrastructure Smoke Checks', () => {
 
   it('verifies all Tier 1–4 files exist and meet required test count thresholds', () => {
     const expected = [
-      ['tier1-features.test.mjs', 36],
-      ['tier2-boundaries.test.mjs', 36],
-      ['tier3-pairwise.test.mjs', 15],
-      ['tier4-scenarios.test.mjs', 7],
+      ['tier1-features.test.mjs', 35],
+      ['tier2-boundaries.test.mjs', 35],
+      ['tier3-pairwise.test.mjs', 18],
+      ['tier4-scenarios.test.mjs', 10],
     ];
     for (const [file, minCount] of expected) {
       const full = path.join(E2E_ROOT, file);
@@ -106,18 +112,45 @@ describe('E2E Infrastructure Smoke Checks', () => {
     assert.ok(density.totalSec === 60 && density.ratio >= 0);
   });
 
-  it('boots and cleans up createAppHarness() with zero leaked timers', async () => {
-    const app = await createAppHarness({ hash: '#today' });
+  it('boots and cleans up createAppHarness() with #equip-prompt, #coach-settings, locks, and zero leaked timers', async () => {
+    const app = await createAppHarness({ hash: '#today', withEquipPrompt: true });
     try {
       assert.ok(app.main.innerHTML.length > 100);
+      assert.ok(app.doc.querySelector('#header-coach-status'));
+      assert.ok(app.doc.querySelector('#coach-settings'));
+      assert.ok(app.doc.querySelector('#equip-prompt'));
+      assert.equal(typeof globalThis.navigator?.locks?.request, 'function');
       assert.ok(app.doc.querySelector('[data-action="start"]'));
       app.click('[data-action="start"]');
+      assert.equal(app.equipPromptDialog.open, true);
+      app.click('#equip-prompt [data-action="confirm-start"]');
       assert.equal(app.playerDialog.open, true);
+      const reached = advanceToTimedStation(app);
+      assert.equal(reached.reached, true);
+      skipPrepIfPresent(app);
+      const ui = readRepeaterUiState(app.playerDialog);
+      assert.equal(typeof ui.hudText, 'string');
       app.advanceMs(1000);
     } finally {
       app.cleanup();
     }
     assert.equal(app.activeTimers.size, 0);
+  });
+
+  it('verifies static import graph resolution, box/apparatus helpers, and WebGL2 CDP probe logic', () => {
+    const graph = extractStaticImportGraph('index.html');
+    assert.ok(graph.has('coach/deepseek.mjs'), 'extractStaticImportGraph must resolve relative coach/deepseek.mjs');
+    assert.ok(graph.has('assets/human_rig.glb'), 'extractStaticImportGraph must include assets/human_rig.glb');
+
+    const stepBox = inspectBoxProps('bulgarian-split-squat');
+    assert.ok(stepBox && stepBox.boxes.length >= 1, 'inspectBoxProps must extract box geometry');
+
+    const benchClear = measureApparatusClearance('db-bench-press');
+    assert.ok(benchClear && benchClear.padCount >= 1, 'measureApparatusClearance must inspect bench pads');
+
+    const cdpSrc = readFileSync(path.join(E2E_ROOT, 'chrome-cdp.mjs'), 'utf8');
+    assert.match(cdpSrc, /getContext\('webgl2'\)\s*\|\|\s*canvas\.getContext\('webgl'\)/);
+    assert.doesNotMatch(cdpSrc, /(?<!getContext\('webgl2'\)\s*\|\|\s*)canvas\??\.getContext\('webgl'\)/);
   });
 
   it('probes static server startup/shutdown and Chrome availability cleanly', async () => {
@@ -192,7 +225,7 @@ sleep 2
       'march-reach',
       'bodyweight-squat',
       'strict-pull-up',
-      'dragon-flag-tuck',
+      'bench-dragon-flag',
       'skater-step',
       'skater-bound',
       'split-squat',

@@ -1,9 +1,13 @@
 export const plans = [
-  { id: 'climb', name: 'Climbing strength', category: 'Climbing', description: 'Build Beastmaker finger strength, shoulder control, pulling power, and conditioning for climbing.', focus: 'Beastmaker grip, pulling and shoulders', level: 'All levels' },
+  { id: 'climb', name: 'Climbing & finger strength', category: 'Climbing', description: 'Unified climbing and Beastmaker finger training: edge strength, repeaters, pinch, pulling power, steep-wall core, and slab control.', focus: 'Beastmaker grip, pulling, core & climbing strength', level: 'All levels' },
   { id: 'run', name: 'Runner’s strength', category: 'Running', description: 'Build single-leg strength, eccentric hamstring resilience, reactive plyometrics, and trunk control for running.', focus: 'Single-leg power, hips, calves and plyometrics', level: 'All levels' },
   { id: 'cali', name: 'Calisthenics strength & conditioning', category: 'Calisthenics', description: 'Build demanding full-body calisthenics strength and sweat-inducing conditioning across squat, push, pull, and core.', focus: 'Full-body strength & conditioning', level: 'Beginner to advanced' },
   { id: 'hands', name: 'Handstand walking', category: 'Handstands', description: 'Build from floor weight shifts to controlled handstand steps.', focus: 'Balance, shoulder support and weight transfer', level: 'Progressive' },
-  { id: 'fingers', name: 'Beastmaker finger strength', category: 'Fingers', description: 'Written max-hang, repeater, and minimum-edge programs on the Beastmaker 1000 or 2000, plus pocket work and pinch lifts.', focus: 'Finger strength and tendon resilience', level: 'Beginner to advanced' },
+];
+
+export const climbFocuses = [
+  { id: 'full', name: 'Full Climbing' },
+  { id: 'fingers', name: 'Fingerboard Focus' },
 ];
 
 // Climbing grade scale (French 6a–8c) calibrating Beastmaker load targets, edge depths, and hold complexity.
@@ -559,11 +563,13 @@ export const equipment = [
   { id: 'pinch', name: 'Pinch block' },
   { id: 'bar', name: 'Pull-up bar' },
   { id: 'band', name: 'Resistance band' },
+  { id: 'bench', name: 'Training bench' },
   { id: 'plates', name: 'Weight plates' },
   { id: 'dumbbells', name: 'Dumbbells' },
   { id: 'kettlebells', name: 'Kettlebells' },
   { id: 'vest', name: 'Weighted vest' },
   { id: 'pulley', name: 'Pulley + bar' },
+  { id: 'box', name: 'Plyo box (40×50×60 cm)' },
 ];
 
 export const DEFAULT_EQUIPMENT_INVENTORY = {
@@ -805,18 +811,17 @@ const drills = {
   'jump-squat': ['Explosive jump squat', 'Sit smoothly to parallel, explode upward with a sharp arm swing, and land softly into the next squat.', sets('8–12 explosive jump squats', 35, 45, 5)],
   'archer-push-up': ['Archer push-up', 'Set hands wide, lower your chest toward one hand while extending the other arm straight, then press back up; switch sides.', sets('4–6 reps per side', 45, 60)],
   'pseudo-planche-push-up': ['Pseudo-planche push-up', 'Turn fingers outward near your waist and lean shoulders well ahead of your wrists before lowering chest smoothly and pressing up.', sets('5–8 leaned reps', 40, 60)],
-  'bar-dip': ['Straight-bar dip', 'Press to top support on a straight bar, lower shoulders smoothly below elbow height with elbows tucked, and press to full lockout.', sets('6–10 bar dips', 40, 60), 'Pull-up bar'],
+  'bar-dip': ['Parallel-bars dip', 'Press to top support between two parallel dip bars on either side of your body, lower shoulders smoothly below elbow height with elbows tucked, and press to full lockout.', sets('6–10 bar dips', 40, 60), 'Pull-up bar'],
   'wall-hspu': ['Wall handstand push-up', 'In a chest-to-wall handstand on clear floor, lower your head ahead of your hands to a controlled tripod touch and press tall. Skip if not ready.', sets('3–6 wall HSPUs', 40, 75), 'Clear wall'],
   'archer-pull-up': ['Archer pull-up', 'Take a wide grip on the bar, pull toward one hand while keeping the opposite arm straight, then lower under control; switch sides.', sets('3–5 reps per side', 45, 75), 'Pull-up bar'],
   'explosive-pull-up': ['Explosive chest-to-bar pull-up', 'From a dead hang, drive elbows forcefully down to bring your sternum to the bar, then lower under control.', sets('4–6 chest-to-bar pulls', 35, 75), 'Pull-up bar'],
   'pistol-squat': ['Pistol squat', 'Balance on one leg with the free leg extended forward, descend all the way under control, and drive up without bouncing; switch sides.', sets('3–5 reps per side', 50, 60)],
   'v-up': ['Full V-up', 'Start supine in a hollow body, snap torso and straight legs up together to touch your toes, and lower under control without slapping heels.', sets('8–12 crisp V-ups', 35, 45)],
   'l-sit-hold': ['Floor L-sit hold', 'Press palms into the floor beside your hips, depress shoulders strongly, and lift hips and straight legs horizontal.', sets('10–20 s per hold', 25, 60)],
-  'dragon-flag-tuck': ['Tuck dragon flag', 'Lie supine gripping a sturdy anchor behind your head, press to your upper back with knees tucked, and lower a rigid trunk slowly.', sets('4–6 slow lowers', 40, 60)],
   // Screenshot additions (20 exercises)
   'scorpions': ['Scorpions', 'Lie face down with arms out in a T. Lift one leg and sweep your foot across toward the opposite hand while keeping both shoulders down; alternate sides.', easy('10–12 alternating reps', 15)],
   'inchworm-push-up': ['Inchworm push-up', 'Hinge to place hands on the floor, walk out to a high plank, perform one controlled push-up, then walk hands back to your feet and stand.', easy('6–8 slow reps', 20)],
-  'assisted-stand-up': ['Assisted stand-up', 'From a seated crouch with hands behind your hips on the mat, press through your palms and shift weight over your feet to stand tall, then lower smoothly.', easy('8–10 smooth reps', 15)],
+  'assisted-stand-up': ['Assisted stand-up', 'Lie supine on the mat with your hands stretched overhead, swing your arms forward to roll onto your feet and stand tall, then lower smoothly back to lying.', easy('8–10 smooth reps', 15)],
   'table-twist': ['Table twist', 'From a reverse tabletop bridge, lift one hand and reach overhead across your torso as your chest rotates, then return and alternate sides.', easy('8 alternating reps', 15)],
   'ground-superman': ['Ground superman', 'Lie face down with arms extended overhead and legs straight. Simultaneously lift chest, arms, and legs off the mat, pause, and lower gently.', easy('8–10 controlled reps', 15)],
   'supine-side-stretch': ['Supine side stretch', 'Lie on your back with arms in a T. Bend one knee and sweep it across your body toward the floor while keeping both shoulders grounded; switch sides.', easy('30 s per side', 15)],
@@ -849,6 +854,32 @@ const drills = {
   'plate-halo': ['Plate halo', 'Stand tall with ribs down, orbit a weight plate closely around your head keeping elbows tight and torso braced; alternate directions.', sets('8–10 alternating halos', 40, 50), 'Weight plates'],
   'pulley-lat-pulldown': ['Kneeling lat pulldown', 'Kneel tall beneath the pulley bar with an overhand grip, depress shoulder blades, drive elbows smoothly toward your ribs to upper chest, and control the return.', sets('8–12 controlled reps', 40, 65), 'Pulley + bar'],
   'pulley-cable-row': ['Seated pulley row', 'Sit tall facing the pulley anchor with knees slightly bent, draw the bar smoothly to your lower ribs keeping shoulders down, and extend with control.', sets('8–12 controlled reps', 40, 60), 'Pulley + bar'],
+  // Climbing core & doc-inspired drills (6)
+  'wall-slides': ['Forearm wall slides', 'Stand with back and forearms lightly against a clear wall. Slide arms overhead keeping ribs down and shoulders relaxed, then lower smoothly.', easy('8 slow wall slides', 15)],
+  'hollow-body-hold': ['Hollow-body hold', 'Lie supine, press your lower back gently into the floor, lift shoulder blades and extend legs to a controllable height while breathing.', sets('15–25 s hollow holds', 25, 45)],
+  'plank-shoulder-tap': ['High-plank shoulder taps', 'From a high plank with feet steady, tap opposite shoulder slowly without letting your hips twist; switch sides.', sets('6–8 slow taps per side', 35, 45)],
+  'bear-hover-switch': ['Bear hover foot switch', 'Hover knees just off the floor, take 4 slow steps forward and 4 back, then lift alternating feet for 3 s without tipping hips.', sets('3–4 controlled rounds', 40, 50)],
+  'high-step-up': ['High foothold step-up', 'Place one foot on a high box or bench, shift weight onto the front leg without pushing off the back toe, stand tall, and lower for 3 s; switch sides.', sets('5–6 controlled reps per side', 45, 60)],
+  'hip-compression': ['Seated hip compression lift', 'Sit tall with one leg straight and the other bent. Lift the straight heel cleanly over a low floor marker and back without rounding your spine; switch sides.', sets('6–8 lifts per side', 40, 45)],
+  // Adjustable training bench & bench core drills (8)
+  'db-bench-press': ['Flat dumbbell bench press', 'Lie supine on a flat bench with feet planted, lower dumbbells to chest level at 45° elbows, pause, and press to lockout.', sets('8–12 controlled reps', 40, 60), 'Training bench'],
+  'db-incline-press': ['Incline dumbbell press', 'Set bench to 30–45° incline, lower dumbbells with elbows tucked 45° to upper chest, and press smoothly overhead.', sets('8–12 controlled reps', 40, 60), 'Training bench'],
+  'db-chest-supported-row': ['Chest-supported incline row', 'Lie chest-down on a 30–45° incline bench, pull both dumbbells toward your hips with a 1 s squeeze, and lower under control.', sets('8–12 controlled reps', 40, 60), 'Training bench'],
+  'bench-dip': ['Bench triceps dip', 'Place palms on the bench edge behind hips, lower shoulders smoothly to 90° elbows keeping torso close to the bench, and press tall.', sets('8–12 controlled reps', 35, 50), 'Training bench'],
+  'bench-hip-thrust': ['Bench hip thrust', 'Rest upper back across the bench edge with knees bent, drive through heels to full hip extension with ribs down, pause 1 s, and lower.', sets('8–12 controlled reps', 40, 55), 'Training bench'],
+  'bench-dragon-flag': ['Bench dragon flag', 'Lie supine on a flat bench gripping the bench behind your head, press hips up, and lower a rigid trunk slowly without arching.', sets('4–6 slow lowers', 45, 60), 'Training bench'],
+  'bench-reverse-crunch': ['Incline bench reverse crunch', 'Lie on an incline bench gripping the top edge, curl pelvis toward ribs smoothly, and lower legs with control.', sets('8–12 controlled reps', 35, 45), 'Training bench'],
+  'decline-bench-crunch': ['Decline bench crunch', 'Anchor feet on a decline bench, brace ribs down, curl torso up smoothly without pulling on your neck, and lower for 3 s.', sets('10–14 controlled reps', 35, 45), 'Training bench'],
+  // 40×50×60 cm plyo box drills (9)
+  'box-squat': ['Box squat (40 cm)', 'Stand in front of the 40 cm box face, sit hips back to a soft, controlled touch on top without relaxing your brace, then drive tall.', sets('8–12 controlled reps', 40, 55), 'Plyo box (40×50×60 cm)'],
+  'box-step-up': ['Box step-up (50 cm)', 'Place one whole foot onto the 50 cm box face, drive smoothly through the top heel without pushing off the back toe, stand tall, and lower for 3 s; switch sides.', sets('6–8 reps per side', 45, 60), 'Plyo box (40×50×60 cm)'],
+  'box-bulgarian-split-squat': ['Box Bulgarian split squat (40 cm)', 'Rest your rear laces on the 40 cm box face, keep torso stacked over the front midfoot, lower until the back knee hovers above the floor, and drive up; switch sides.', sets('6–10 reps per side', 50, 60), 'Plyo box (40×50×60 cm)'],
+  'box-incline-push-up': ['Incline box push-up (60 cm)', 'Place hands shoulder-width on the 60 cm box face in a rigid plank, lower chest to the box edge with elbows at 45°, and press cleanly to lockout.', sets('10–14 controlled reps', 35, 45), 'Plyo box (40×50×60 cm)'],
+  'box-decline-push-up': ['Decline box push-up (40 cm)', 'Elevate feet on the 40 cm box face with hands stacked under shoulders, lower chest smoothly toward the floor with ribs braced, and press tall.', sets('8–12 controlled reps', 40, 55), 'Plyo box (40×50×60 cm)'],
+  'box-dip': ['Box dip (50 cm)', 'Support palms on the 50 cm box edge behind your hips with shoulders packed down, bend elbows to 90° keeping torso close to the box, and press to straight arms.', sets('8–12 controlled reps', 35, 50), 'Plyo box (40×50×60 cm)'],
+  'box-jump': ['Box jump (60 cm)', 'Load hips back before the 60 cm box face, swing arms forcefully to jump onto the top with soft knees, stand to full hip extension, and step down one foot at a time.', sets('5–8 crisp jumps', 35, 60, 4), 'Plyo box (40×50×60 cm)'],
+  'box-depth-drop': ['Box depth drop (50 cm)', 'Step quietly off the 50 cm box face without jumping up, absorb the landing into an athletic quarter-squat with knees tracking toes, and freeze for 2 s.', sets('5–6 stick landings', 35, 60, 4), 'Plyo box (40×50×60 cm)'],
+  'box-lateral-step-over': ['Lateral box step-over (40 cm)', 'Stand beside the 40 cm box face, plant the inside foot firmly on top, drive across cleanly to touch down on the opposite side, and repeat briskly.', sets('20–30 s brisk step-overs', 30, 45, 4), 'Plyo box (40×50×60 cm)'],
 };
 
 const progressions = {
@@ -915,7 +946,6 @@ const targets = {
   'pistol-squat': ['reps per side', 7, 2, 5, 8],
   'v-up': ['crisp V-ups', 3, 5, 12, 16],
   'l-sit-hold': ['s per hold', 1, 8, 20, 30],
-  'dragon-flag-tuck': ['slow lowers', 5, 3, 6, 9],
   'bicycle-crunch': ['alternating reps', 2, 8, 16, 22],
   'chin-up': ['strict chin-ups', 4, 3, 8, 12],
   'dumbbell-crunch': ['controlled reps', 3, 6, 12, 16],
@@ -933,9 +963,31 @@ const targets = {
   'plate-halo': ['alternating halos', 4, 6, 10, 14],
   'pulley-lat-pulldown': ['controlled reps', 3, 8, 12, 15],
   'pulley-cable-row': ['controlled reps', 3, 8, 12, 15],
+  'hollow-body-hold': ['s per hold', 1, 12, 25, 35],
+  'plank-shoulder-tap': ['slow taps per side', 4, 4, 8, 12],
+  'bear-hover-switch': ['controlled rounds', 8, 2, 4, 5],
+  'high-step-up': ['reps per side', 6, 4, 6, 8],
+  'hip-compression': ['lifts per side', 4, 4, 8, 10],
+  'db-bench-press': ['controlled reps', 3, 8, 12, 15],
+  'db-incline-press': ['controlled reps', 3, 8, 12, 15],
+  'db-chest-supported-row': ['controlled reps', 3, 8, 12, 15],
+  'bench-dip': ['controlled reps', 3, 8, 12, 16],
+  'bench-hip-thrust': ['controlled reps', 3, 8, 12, 16],
+  'bench-dragon-flag': ['slow lowers', 5, 3, 6, 9],
+  'bench-reverse-crunch': ['controlled reps', 3, 8, 12, 16],
+  'decline-bench-crunch': ['controlled reps', 3, 8, 14, 18],
+  'box-squat': ['controlled reps', 3, 6, 10, 12],
+  'box-step-up': ['reps per side', 4, 5, 7, 9],
+  'box-bulgarian-split-squat': ['reps per side', 4, 5, 8, 10],
+  'box-incline-push-up': ['controlled reps', 2.5, 8, 12, 16],
+  'box-decline-push-up': ['controlled reps', 3, 6, 10, 12],
+  'box-dip': ['controlled reps', 3, 6, 10, 12],
+  'box-jump': ['crisp jumps', 4, 4, 6, 8],
+  'box-depth-drop': ['stick landings', 5, 4, 5, 6],
+  'box-lateral-step-over': ['s brisk', 1, 20, 25, 30],
 };
 
-const WEIGHTED_EXERCISE_SPECS = {
+export const WEIGHTED_EXERCISE_SPECS = {
   'kb-swing': { loadEquipment: 'kettlebells', effortKg: { easy: 6, standard: 12, hard: 20, advanced: 20 } },
   'kb-goblet-squat': { loadEquipment: 'kettlebells', effortKg: { easy: 6, standard: 12, hard: 20, advanced: 20 } },
   'kb-rdl': { loadEquipment: 'kettlebells', effortKg: { easy: 6, standard: 12, hard: 20, advanced: 20 } },
@@ -943,6 +995,9 @@ const WEIGHTED_EXERCISE_SPECS = {
   'db-split-squat': { loadEquipment: 'dumbbells', pair: true, effortKg: { easy: 10, standard: 10, hard: 20, advanced: 20 } },
   'db-row': { loadEquipment: 'dumbbells', pair: true, effortKg: { easy: 10, standard: 10, hard: 20, advanced: 20 } },
   'db-floor-press': { loadEquipment: 'dumbbells', pair: true, effortKg: { easy: 10, standard: 10, hard: 20, advanced: 20 } },
+  'db-bench-press': { loadEquipment: 'dumbbells', pair: true, effortKg: { easy: 10, standard: 10, hard: 20, advanced: 20 } },
+  'db-incline-press': { loadEquipment: 'dumbbells', pair: true, effortKg: { easy: 10, standard: 10, hard: 20, advanced: 20 } },
+  'db-chest-supported-row': { loadEquipment: 'dumbbells', pair: true, effortKg: { easy: 10, standard: 10, hard: 20, advanced: 20 } },
   'dumbbell-crunch': { loadEquipment: 'dumbbells', pair: false, effortKg: { easy: 5, standard: 5, hard: 10, advanced: 10 } },
   'plate-goblet-squat': { loadEquipment: 'plates', singlePlate: true, effortKg: { easy: 5, standard: 10, hard: 10, advanced: 20 } },
   'plate-halo': { loadEquipment: 'plates', singlePlate: true, effortKg: { easy: 5, standard: 5, hard: 10, advanced: 10 } },
@@ -951,10 +1006,10 @@ const WEIGHTED_EXERCISE_SPECS = {
   'pulley-cable-row': { loadEquipment: 'pulley', effortKg: { easy: 10, standard: 15, hard: 25, advanced: 30 } },
 };
 
-const VEST_UPPER_IDS = new Set(['push-up', 'tempo-push-up', 'pike-push-up', 'archer-push-up', 'strict-pull-up', 'chin-up', 'lock-off-pull-up', 'bar-dip']);
-const VEST_LOWER_IDS = new Set(['bodyweight-squat', 'reverse-lunge', 'split-squat', 'bulgarian-split-squat', 'squat-reverse-lunge']);
-const VEST_EFFORT_UPPER = { easy: 6, standard: 7, hard: 8, advanced: 10 };
-const VEST_EFFORT_LOWER = { easy: 6, standard: 8, hard: 9, advanced: 10 };
+export const VEST_UPPER_IDS = new Set(['push-up', 'tempo-push-up', 'pike-push-up', 'archer-push-up', 'strict-pull-up', 'chin-up', 'lock-off-pull-up', 'bar-dip']);
+export const VEST_LOWER_IDS = new Set(['bodyweight-squat', 'reverse-lunge', 'split-squat', 'bulgarian-split-squat', 'squat-reverse-lunge']);
+export const VEST_EFFORT_UPPER = { easy: 6, standard: 7, hard: 8, advanced: 10 };
+export const VEST_EFFORT_LOWER = { easy: 6, standard: 8, hard: 9, advanced: 10 };
 
 function prescribe(exercise, level, bar, recovery) {
   const { seconds } = exercise;
@@ -1284,13 +1339,18 @@ function mainBlock(name, seconds, ids, fixed, board, level, bar, variantId = 'cl
   return planned;
 }
 
-function buildWarmupIds(planId, variantId, effortId, hasBoard) {
+function buildWarmupIds(planId, variantId, effortId, hasBoard, climbFocus = 'full') {
   const highPace = effortId === 'hard' || effortId === 'advanced';
   switch (planId) {
     case 'climb':
-      if (variantId === 'variety') return ['wrist-rock', 'cat-cow', 'down-dog-to-cobra', 'lunge-and-reach', 'table-twist', 'scapular-push-up'];
-      if (variantId === 'conditioning') return ['cat-cow', 'inchworm-push-up', 'down-dog-to-cobra', 'assisted-stand-up', 'diving-push-up', 'step-jack'];
-      return ['cat-cow', 'inchworm-push-up', 'down-dog-to-cobra', 'diving-push-up', 'ground-superman', highPace ? 'step-jack' : 'table-twist'];
+      if (climbFocus === 'fingers') {
+        return hasBoard
+          ? ['wrist-rock', 'wall-slides', 'cat-cow', 'inchworm-push-up', 'down-dog-to-cobra', 'table-twist']
+          : ['wrist-rock', 'wall-slides', 'cat-cow', 'arm-circles', 'down-dog-to-cobra', 'table-twist'];
+      }
+      if (variantId === 'variety') return ['wrist-rock', 'wall-slides', 'cat-cow', 'down-dog-to-cobra', 'lunge-and-reach', 'scapular-push-up'];
+      if (variantId === 'conditioning') return ['cat-cow', 'wall-slides', 'inchworm-push-up', 'down-dog-to-cobra', 'diving-push-up', 'step-jack'];
+      return ['cat-cow', 'wall-slides', 'inchworm-push-up', 'down-dog-to-cobra', 'diving-push-up', highPace ? 'step-jack' : 'table-twist'];
     case 'run':
       if (variantId === 'variety') return ['ankle-rock', '90-to-90', 'standing-knee-hug', 'lunge-and-reach', 'squat-reverse-lunge', 'bodyweight-squat'];
       if (variantId === 'conditioning') return ['scorpions', '90-to-90', 'lunge-and-reach', 'assisted-stand-up', 'squat-reverse-lunge', 'pogo-hop'];
@@ -1303,10 +1363,6 @@ function buildWarmupIds(planId, variantId, effortId, hasBoard) {
       if (variantId === 'variety') return ['wrist-rock', 'cat-cow', 'table-twist', 'down-dog-to-cobra', 'inchworm-push-up', 'ground-superman'];
       if (variantId === 'conditioning') return ['wrist-rock', 'cat-cow', 'inchworm-push-up', 'assisted-stand-up', 'diving-push-up', 'step-jack'];
       return ['wrist-rock', 'cat-cow', 'down-dog-to-cobra', 'inchworm-push-up', 'scapular-push-up', 'diving-push-up'];
-    case 'fingers':
-      return hasBoard
-        ? ['wrist-rock', 'cat-cow', 'inchworm-push-up', 'down-dog-to-cobra', 'ground-superman', 'table-twist']
-        : ['wrist-rock', 'cat-cow', 'arm-circles', 'inchworm-push-up', 'down-dog-to-cobra', 'table-twist'];
     default:
       return ['cat-cow', 'inchworm-push-up', 'down-dog-to-cobra', 'assisted-stand-up', 'diving-push-up'];
   }
@@ -1373,12 +1429,70 @@ const WEIGHTED_SWAP_CANDIDATES = {
       { from: ['prone-t-raise', 'pike-push-up'], to: 'plate-halo' },
     ],
   },
+  bench: {
+    climb: [
+      { from: ['push-up', 'archer-push-up'], to: 'bench-dip' },
+      { from: ['dead-bug', 'hollow-body-hold', 'plank-shoulder-tap'], to: 'bench-dragon-flag', condTo: 'bench-reverse-crunch' },
+      { from: ['high-step-up', 'single-leg-bridge'], to: 'bench-hip-thrust' },
+    ],
+    run: [
+      { from: ['single-leg-bridge', 'single-leg-deadlift'], to: 'bench-hip-thrust' },
+      { from: ['side-plank', 'copenhagen-plank'], to: 'decline-bench-crunch' },
+    ],
+    cali: [
+      { from: ['push-up', 'pike-push-up', 'archer-push-up'], to: 'bench-dip' },
+      { from: ['single-leg-bridge', 'hamstring-walkout'], to: 'bench-hip-thrust' },
+      { from: ['dead-bug', 'v-up', 'tuck-hollow-hold'], to: 'bench-dragon-flag', condTo: 'decline-bench-crunch' },
+      { from: ['bicycle-crunch', 'hollow-body-hold'], to: 'bench-reverse-crunch' },
+    ],
+  },
+  bench_db: {
+    climb: [
+      { from: ['push-up', 'archer-push-up', 'bench-dip'], to: 'db-incline-press' },
+      { from: ['prone-w-pull', 'band-row', 'scapular-pull-up'], to: 'db-chest-supported-row' },
+    ],
+    run: [
+      { from: ['reverse-lunge', 'lateral-lunge'], to: 'db-split-squat' },
+    ],
+    cali: [
+      { from: ['push-up', 'pike-push-up', 'bench-dip'], to: 'db-bench-press', condTo: 'db-incline-press' },
+      { from: ['prone-w-pull', 'band-row', 'scapular-pull-up'], to: 'db-chest-supported-row' },
+    ],
+  },
+  box: {
+    climb: [
+      { from: ['high-step-up'], to: 'box-step-up' },
+      { from: ['push-up'], to: 'box-incline-push-up', condTo: 'box-dip' },
+      { from: ['tempo-push-up', 'archer-push-up'], to: 'box-decline-push-up', condTo: 'box-dip' },
+      { from: ['sprawl-jump', 'slow-mountain-climber', 'mountain-climber-sprint', 'hollow-body-hold'], to: 'box-lateral-step-over' },
+    ],
+    run: [
+      { from: ['high-knee-sprint', 'pogo-hop'], to: 'box-lateral-step-over' },
+      { from: ['mountain-climber-sprint'], to: 'box-jump' },
+      { from: ['bulgarian-split-squat'], to: 'box-bulgarian-split-squat' },
+      { from: ['single-leg-pogo', 'skater-bound'], to: 'box-depth-drop' },
+      { from: ['reverse-lunge', 'lateral-lunge'], to: 'box-squat' },
+      { from: ['calf-raise', 'bent-knee-calf-raise'], to: 'box-step-up' },
+    ],
+    cali: [
+      { from: ['bodyweight-squat'], to: 'box-squat', condTo: 'box-jump' },
+      { from: ['jump-squat', 'sprawl-jump'], to: 'box-jump' },
+      { from: ['split-squat', 'pistol-squat'], to: 'box-bulgarian-split-squat' },
+      { from: ['jump-lunge'], to: 'box-depth-drop', condTo: 'box-lateral-step-over' },
+      { from: ['push-up', 'pike-push-up'], to: 'box-dip' },
+      { from: ['tempo-push-up', 'archer-push-up', 'pseudo-planche-push-up'], to: 'box-decline-push-up' },
+      { from: ['mountain-climber-sprint', 'jumping-jack'], to: 'box-lateral-step-over' },
+    ],
+  },
 };
 
 function applyWeightedAccents(work, planId, variantId, gear, duration, fixed) {
   if (!['climb', 'run', 'cali'].includes(planId)) return 0;
   const maxSlots = duration < 25 ? 1 : 2;
-  const nonVestTools = ['kettlebells', 'dumbbells', 'pulley', 'plates'].filter(id => gear.has(id));
+  const nonVestTools = ['kettlebells', 'dumbbells', 'bench', 'pulley', 'plates', 'box'].filter(id => gear.has(id));
+  if (gear.has('bench') && gear.has('dumbbells')) {
+    nonVestTools.unshift('bench_db');
+  }
   if (!nonVestTools.length) return 0;
 
   const targetNonVestSlots = gear.has('vest') && maxSlots >= 2 ? 1 : maxSlots;
@@ -1413,7 +1527,7 @@ function applyWeightedAccents(work, planId, variantId, gear, duration, fixed) {
   return swappedCount;
 }
 
-function decorateExerciseWithLoad(ex, loadEquipment, loadKg, availableLoadsKg, opts = {}, isVest = false) {
+export function decorateExerciseWithLoad(ex, loadEquipment, loadKg, availableLoadsKg, opts = {}, isVest = false) {
   const loadDisplay = formatLoadDisplay(loadKg, loadEquipment, opts);
   const prefix = isVest ? `Weighted vest (${loadDisplay})` : loadDisplay;
   const cleanDose = String(ex.dose || '').startsWith(prefix) ? ex.dose : `${prefix}: ${ex.dose}`;
@@ -1477,11 +1591,13 @@ function attachDiscreteLoads(sections, planId, gear, effortId, inventory, accent
   });
 }
 
-export function buildSession(planId, minutes, equipmentIds, handstandStage = 'floor', variantId = 'classic', effortId = 'standard', fingerWorkoutId = 'a', climbingGrade = '7a', bodyweightKg = 70, inventoryInput = DEFAULT_EQUIPMENT_INVENTORY) {
+export function buildSession(planId, minutes, equipmentIds, handstandStage = 'floor', variantId = 'classic', effortId = 'standard', fingerWorkoutId = 'a', climbingGrade = '7a', bodyweightKg = 70, inventoryInput = DEFAULT_EQUIPMENT_INVENTORY, climbFocus = 'full') {
   const input = typeof minutes === 'string' && minutes.trim() ? Number(minutes) : minutes;
   const duration = Number.isFinite(input) ? Math.max(15, Math.min(90, Math.round(input))) : 30;
   const gear = new Set(Array.isArray(equipmentIds) ? equipmentIds : []);
-  const plan = plans.find(plan => plan.id === planId) ?? plans[0];
+  const isLegacyFingers = planId === 'fingers';
+  const resolvedClimbFocus = isLegacyFingers || climbFocus === 'fingers' ? 'fingers' : 'full';
+  const plan = plans.find(p => p.id === (isLegacyFingers ? 'climb' : planId)) ?? plans[0];
   const grade = gradeById.get(climbingGrade) ?? gradeById.get('7a');
   const bw = Number.isFinite(Number(bodyweightKg)) && Number(bodyweightKg) > 0 ? Math.max(30, Math.min(200, Number(bodyweightKg))) : 70;
   const inventory = normalizeInventory(inventoryInput);
@@ -1491,14 +1607,14 @@ export function buildSession(planId, minutes, equipmentIds, handstandStage = 'fl
   const variety = resolvedVariant === 'variety';
   const conditioning = resolvedVariant === 'conditioning';
   // A board session needs a 5–6 min active warm-up, ramp hang at the start of the main block, and room for the rest of the plan.
-  const board = (plan.id === 'climb' || plan.id === 'fingers') && duration >= 30
+  const board = plan.id === 'climb' && duration >= 30
     ? equipment.find(({ id }) => (id === 'bm1000' || id === 'bm2000') && gear.has(id))?.name
     : undefined;
   const pull = gear.has('band') ? 'band-row' : gear.has('bar') ? 'scapular-pull-up' : 'prone-w-pull';
 
   const warm = duration <= 20 ? 300 : duration <= 35 ? 330 : 360;
   const cool = 60 * Math.max(3, Math.min(8, Math.floor(duration / 7)));
-  const warmup = buildWarmupIds(plan.id, resolvedVariant, resolvedEffort, Boolean(board));
+  const warmup = buildWarmupIds(plan.id, resolvedVariant, resolvedEffort, Boolean(board), resolvedClimbFocus);
   const work = [];
   const recovery = ['childs-pose'];
   const fixed = {};
@@ -1506,6 +1622,26 @@ export function buildSession(planId, minutes, equipmentIds, handstandStage = 'fl
 
   switch (plan.id) {
     case 'climb':
+      if (resolvedClimbFocus === 'fingers') {
+        if (board) {
+          fingerExtras = {};
+          const rampStep = { id: 'bm-ramp-hang', sets: 3, work: 10, rest: 60 };
+          fingerExtras['bm-ramp-hang'] = buildHangExerciseExtra(rampStep, board, grade, bw);
+          work.push('bm-ramp-hang');
+          fixed['bm-ramp-hang'] = 210;
+          const session = fingerSession(fingerWorkoutId, duration * 60 - warm - cool - 210, gear, board, grade.id, bw);
+          Object.assign(fingerExtras, Object.fromEntries(session.exercises.map(e => [e.id, e])));
+          for (const exercise of session.exercises) {
+            work.push(exercise.id);
+            fixed[exercise.id] = exercise.seconds;
+          }
+        } else {
+          if (gear.has('pinch')) work.push('plate-pinch');
+          work.push(pull, 'push-up', 'prone-t-raise', 'hollow-body-hold');
+        }
+        recovery.push('forearm-release');
+        break;
+      }
       if (board) {
         fingerExtras = fingerExtras || {};
         if (resolvedEffort !== 'easy') {
@@ -1590,23 +1726,24 @@ export function buildSession(planId, minutes, equipmentIds, handstandStage = 'fl
         work.push('push-up');
       }
       if (variety) {
-        work.push('prone-t-raise', 'bird-dog');
+        work.push('prone-t-raise', resolvedEffort === 'easy' ? 'bird-dog' : 'plank-shoulder-tap', 'high-step-up');
         if (gear.has('bar') && resolvedEffort !== 'easy') work.push('hanging-knee-to-bar');
         if (gear.has('bar') && resolvedEffort !== 'easy' && duration >= 50) work.push('alternating-one-arm-hang');
         recovery.push('open-book', 'forearm-stretch');
       } else if (conditioning) {
         if (resolvedEffort === 'easy') {
-          work.push('slow-mountain-climber', 'dead-bug');
+          work.push('slow-mountain-climber', 'hollow-body-hold');
         } else if (resolvedEffort === 'standard') {
-          work.push('mountain-climber-sprint', gear.has('bar') ? 'hanging-knee-to-bar' : 'v-up');
+          work.push('mountain-climber-sprint', gear.has('bar') ? 'hanging-knee-to-bar' : 'bear-hover-switch');
         } else if (resolvedEffort === 'hard') {
           work.push('sprawl-jump', 'mountain-climber-sprint', gear.has('bar') ? 'hanging-knee-to-bar' : 'v-up');
         } else {
-          work.push('sprawl-jump', 'burpee', gear.has('bar') ? 'hanging-knee-to-bar' : 'v-up');
+          work.push('sprawl-jump', 'burpee', gear.has('bar') ? 'hanging-knee-to-bar' : 'hip-compression');
         }
         if (duration >= 50) recovery.push('wall-lat-stretch');
       } else {
-        work.push(gear.has('bar') && resolvedEffort !== 'easy' ? 'hanging-knee-to-bar' : 'dead-bug');
+        work.push(gear.has('bar') && resolvedEffort !== 'easy' ? 'hanging-knee-to-bar' : 'hollow-body-hold');
+        if (duration >= 45) work.push('hip-compression');
       }
       recovery.push('forearm-release');
       break;
@@ -1668,7 +1805,7 @@ export function buildSession(planId, minutes, equipmentIds, handstandStage = 'fl
           work.push('jump-lunge', 'archer-push-up', gear.has('bar') ? 'explosive-pull-up' : pull, 'l-sit-hold', 'nordic-hamstring');
           if (duration >= 50) work.push('v-up');
         } else {
-          work.push('pistol-squat', 'wall-hspu', gear.has('bar') ? 'archer-pull-up' : pull, 'dragon-flag-tuck', 'nordic-hamstring');
+          work.push('pistol-squat', 'wall-hspu', gear.has('bar') ? 'archer-pull-up' : pull, 'v-up', 'nordic-hamstring');
         }
       } else {
         if (resolvedEffort === 'standard') {
@@ -1678,32 +1815,12 @@ export function buildSession(planId, minutes, equipmentIds, handstandStage = 'fl
         } else if (resolvedEffort === 'hard') {
           work.push('bodyweight-squat', 'push-up', pull, gear.has('bar') ? 'bar-dip' : 'pike-push-up', 'l-sit-hold', 'nordic-hamstring');
         } else {
-          work.push('pistol-squat', 'pseudo-planche-push-up', gear.has('bar') ? 'archer-pull-up' : pull, gear.has('bar') ? 'bar-dip' : 'pike-push-up', 'dragon-flag-tuck', 'v-up');
+          work.push('pistol-squat', 'pseudo-planche-push-up', gear.has('bar') ? 'archer-pull-up' : pull, gear.has('bar') ? 'bar-dip' : 'pike-push-up', 'nordic-hamstring', 'v-up');
         }
       }
       if (variety) recovery.push('supine-side-stretch');
       if (conditioning) recovery.push('worlds-greatest-stretch');
       recovery.push('hip-flexor-stretch');
-      break;
-    case 'fingers':
-      if (board) {
-        fingerExtras = {};
-        const rampStep = { id: 'bm-ramp-hang', sets: 3, work: 10, rest: 60 };
-        fingerExtras['bm-ramp-hang'] = buildHangExerciseExtra(rampStep, board, grade, bw);
-        work.push('bm-ramp-hang');
-        fixed['bm-ramp-hang'] = 210;
-        const session = fingerSession(fingerWorkoutId, duration * 60 - warm - cool - 210, gear, board, grade.id, bw);
-        Object.assign(fingerExtras, Object.fromEntries(session.exercises.map(e => [e.id, e])));
-        for (const exercise of session.exercises) {
-          work.push(exercise.id);
-          fixed[exercise.id] = exercise.seconds;
-        }
-      } else {
-        // No board or too little time: keep the wrists and shoulders working instead.
-        if (gear.has('pinch')) work.push('plate-pinch');
-        work.push(pull, 'push-up', 'prone-t-raise', 'dead-bug');
-      }
-      recovery.push('forearm-release');
       break;
     case 'hands':
       work.push('bear-weight-shift', 'pike-shoulder-tap');
@@ -1738,7 +1855,7 @@ export function buildSession(planId, minutes, equipmentIds, handstandStage = 'fl
 
   const rawSections = [
     block('Warm-up', warm, warmup, fixed, board, resolvedEffort),
-    mainBlock(plan.id === 'hands' ? 'Skill practice' : 'Strength', duration * 60 - warm - cool, work, fixed, board, level, gear.has('bar'), resolvedVariant, plan.id, resolvedEffort),
+    mainBlock(plan.id === 'hands' ? 'Skill practice' : 'Strength', duration * 60 - warm - cool, work, fixed, board, level, gear.has('bar'), resolvedVariant, resolvedClimbFocus === 'fingers' ? 'fingers' : plan.id, resolvedEffort),
     block('Cool-down', cool, recovery),
   ].map(section => ({
     ...section,
@@ -1777,6 +1894,18 @@ function isBilateralText(text) {
   return typeof text === 'string' && !text.includes('if single-leg') && /\bper (side|hand|arm)\b/i.test(text);
 }
 
+const BOX_HEIGHTS_CM = {
+  'box-squat': 40,
+  'box-step-up': 50,
+  'box-bulgarian-split-squat': 40,
+  'box-incline-push-up': 60,
+  'box-decline-push-up': 40,
+  'box-dip': 50,
+  'box-jump': 60,
+  'box-depth-drop': 50,
+  'box-lateral-step-over': 40,
+};
+
 const exerciseCatalog = [
   ...Object.entries(drills).map(([id, [name, cue, doseSpec, gear = 'Bodyweight']]) => {
     const doseLabel = typeof doseSpec === 'function' ? doseSpec.work : doseSpec;
@@ -1788,6 +1917,7 @@ const exerciseCatalog = [
       isHang: hangDrills.has(id),
       isProgression: false,
       bothSides: isBilateralText(doseLabel),
+      ...(BOX_HEIGHTS_CM[id] ? { boxHeightCm: BOX_HEIGHTS_CM[id] } : {}),
     };
   }),
   ...Object.entries(progressions).map(([id, [name, cue, gear = 'Bodyweight']]) => ({

@@ -84,17 +84,16 @@ jump-lunge — Drop into a split lunge and explode upward, switching legs cleanl
 jump-squat — Squat to parallel with control, then drive powerfully through the floor into a vertical jump and absorb softly.
 archer-push-up — Wide-hand push-up shifting chest toward one hand while keeping the opposite arm straight; switch sides.
 pseudo-planche-push-up — Hands turned out near the waist with shoulders leaned well ahead of the wrists; lower chest smoothly and press back up.
-bar-dip — From top support on a straight pull-up bar, lower shoulders smoothly below elbows and press back to full lockout.
+bar-dip — From top support between two parallel dip bars on either side of the body, lower shoulders smoothly below elbows and press back to full lockout.
 wall-hspu — In a chest-to-wall handstand, lower head with elbows tucked to a controlled tripod touch and press back to tall overhead lockout.
 archer-pull-up — Wide grip on the pull-up bar, pull chest toward one hand while keeping the opposite arm straight; switch sides.
 explosive-pull-up — From a dead hang, drive elbows forcefully down to bring sternum to the bar with an athletic hollow snap, then lower under control.
 pistol-squat — Balance on one leg with the free leg extended forward, squat all the way down under control, and stand tall; switch sides.
 v-up — From a supine hollow position, snap torso and straight legs up together to touch toes at the peak, then lower under control.
 l-sit-hold — Seated with palms pressed into the floor beside hips, depress shoulders and lift hips and straight legs into an L-hold.
-dragon-flag-tuck — Supine holding a sturdy anchor behind head, press into upper-back shoulder stand with tucked knees and lower a rigid trunk slowly.
 scorpions — Lie face down with arms out in a T, lift one leg and sweep the foot across toward the opposite hand while keeping shoulders grounded, then alternate sides.
 inchworm-push-up — From standing, hinge to touch the floor, walk hands out to a high plank, perform a controlled push-up, and walk hands back to stand.
-assisted-stand-up — From a seated deep crouch with hands behind hips on the mat, press through hands and shift weight forward over feet to stand tall, then lower with control.
+assisted-stand-up — Lie supine on the mat with arms stretched overhead, swing arms forward to roll onto your feet and stand tall, then lower smoothly back to supine.
 table-twist — From a reverse tabletop bridge, lift one hand and reach overhead across the chest while rotating the torso, then return and alternate sides.
 ground-superman — Lie face down with arms extended overhead and legs straight, simultaneously lift chest, arms, and legs off the mat, pause, and lower.
 supine-side-stretch — Lie on your back with arms in a T, bend one knee and sweep it across the body toward the floor while keeping both shoulders grounded; switch sides.
@@ -125,3 +124,26 @@ plate-goblet-squat — Pinch a weight plate firmly at chest height, sit to contr
 plate-halo — Stand tall with ribs down, orbit a weight plate closely around your head keeping elbows tight, and alternate directions.
 pulley-lat-pulldown — Kneel tall beneath the pulley bar, depress shoulder blades, drive elbows toward your ribs to upper chest, and control the return.
 pulley-cable-row — Sit tall facing the pulley anchor, draw the bar smoothly to your lower ribs keeping shoulders down, and extend with control.
+wall-slides — Stand with back and forearms lightly against a clear wall, slide arms overhead keeping ribs down, and lower smoothly.
+hollow-body-hold — Lie supine, press your lower back gently into the floor, lift shoulder blades and extend legs to a controllable height.
+plank-shoulder-tap — From a high plank with feet steady, tap opposite shoulder slowly without letting your hips twist; switch sides.
+bear-hover-switch — Hover knees just off the floor, step forward and back, then lift alternating feet for 3 s without tipping hips.
+high-step-up — Place one foot on a high box or bench, shift weight onto the front leg without pushing off the back toe, stand tall, and lower; switch sides.
+hip-compression — Sit tall with one leg straight and the other bent, lift the straight heel cleanly over a low floor marker and back; switch sides.
+db-bench-press — Lie supine on a flat bench with feet planted, lower dumbbells to chest level at 45° elbows, pause, and press to lockout.
+db-incline-press — Set bench to 30–45° incline, lower dumbbells with elbows tucked 45° to upper chest, and press smoothly overhead.
+db-chest-supported-row — Lie chest-down on an incline bench, pull both dumbbells toward your hips with a 1 s squeeze, and lower under control.
+bench-dip — Place palms on the bench edge behind hips, lower shoulders smoothly to 90° elbows keeping torso close, and press tall.
+bench-hip-thrust — Rest upper back across the bench edge with knees bent, drive through heels to full hip extension, pause, and lower.
+bench-dragon-flag — Lie supine on a flat bench gripping behind your head, press hips up, and lower a rigid trunk slowly without arching.
+bench-reverse-crunch — Lie on an incline bench gripping the top edge, curl pelvis toward ribs smoothly, and lower legs with control.
+decline-bench-crunch — Anchor feet on a decline bench, brace ribs down, curl torso up smoothly, and lower for 3 s.
+box-squat — Stand in front of the 40 cm plyo box face, sit hips back to a soft touch on top without relaxing your brace, then drive tall.
+box-step-up — Place one whole foot onto the 50 cm plyo box face, drive smoothly through the top heel to stand tall, lower for 3 s, and switch sides.
+box-bulgarian-split-squat — Rest your rear laces on the 40 cm plyo box face, lower until the back knee hovers above the floor, and drive up; switch sides.
+box-incline-push-up — Place hands shoulder-width on the 60 cm plyo box face in a rigid plank, lower chest to the edge, and press cleanly to lockout.
+box-decline-push-up — Elevate feet on the 40 cm plyo box face with hands stacked under shoulders, lower chest toward the floor, and press tall.
+box-dip — Support palms on the 50 cm plyo box edge behind your hips, bend elbows to 90° keeping torso close to the box, and press to straight arms.
+box-jump — Load hips back before the 60 cm plyo box face, jump onto the top with soft knees, stand to full extension, and step down one foot at a time.
+box-depth-drop — Step quietly off the 50 cm plyo box face, absorb the landing into an athletic quarter-squat with knees aligned, and stick for 2 s.
+box-lateral-step-over — Stand beside the 40 cm plyo box face, plant the inside foot on top, drive across to touch down on the opposite side, and repeat briskly.

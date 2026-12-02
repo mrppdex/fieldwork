@@ -7,7 +7,7 @@ import vm from 'node:vm';
 
 import { TIMER_RING_RADIUS, mesocycleWaveSVG, timerRingSVG } from './icons.mjs';
 import { buildSession } from './engine.mjs';
-import { generateMesocycle } from './adaptive.mjs';
+import { createDefaultProfile, exportBackup, generateMesocycle } from './adaptive.mjs';
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname);
 
@@ -60,7 +60,7 @@ function collectRuntimeGraph() {
     }
   };
   walkModule('app.mjs');
-  for (const id of ['climb', 'run', 'cali', 'hands', 'fingers']) {
+  for (const id of ['climb', 'run', 'cali', 'hands']) {
     seen.add(`art/${id}.svg`);
   }
   return seen;
@@ -191,6 +191,15 @@ function createMiniDom() {
       child.parentNode = this;
       this.childNodes.push(child);
       return child;
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (typeof n === 'string') {
+          this.appendChild(new Text(n));
+        } else if (n) {
+          this.appendChild(n);
+        }
+      }
     }
     remove() {
       if (!this.parentNode) return;
@@ -472,7 +481,7 @@ function createMiniDom() {
 }
 
 let harnessSeq = 0;
-async function bootAppHarness({ hash = '#today', setup = null, adaptiveState = null, checkinState = null, withEquipPrompt = false, wakeLock = undefined } = {}) {
+async function bootAppHarness({ hash = '#today', setup = null, adaptiveState = null, checkinState = null, extraStorage = null, withEquipPrompt = false, wakeLock = undefined } = {}) {
   const doc = createMiniDom();
   doc.visibilityState = 'visible';
   if (withEquipPrompt) {
@@ -484,6 +493,11 @@ async function bootAppHarness({ hash = '#today', setup = null, adaptiveState = n
   if (setup) store.set('fieldwork.setup', JSON.stringify(setup));
   if (adaptiveState) store.set('fieldwork.adaptive.v2', typeof adaptiveState === 'string' ? adaptiveState : JSON.stringify(adaptiveState));
   if (checkinState) store.set('fieldwork.checkin', typeof checkinState === 'string' ? checkinState : JSON.stringify(checkinState));
+  if (extraStorage) {
+    for (const [k, v] of Object.entries(extraStorage)) {
+      store.set(k, typeof v === 'string' ? v : JSON.stringify(v));
+    }
+  }
   const audioEvents = [];
   let fakeNow = 1000;
   let nextTimerId = 1;
@@ -504,6 +518,7 @@ async function bootAppHarness({ hash = '#today', setup = null, adaptiveState = n
     setTimeout: Object.getOwnPropertyDescriptor(globalThis, 'setTimeout'),
     clearTimeout: Object.getOwnPropertyDescriptor(globalThis, 'clearTimeout'),
     scrollTo: Object.getOwnPropertyDescriptor(globalThis, 'scrollTo'),
+    FormData: Object.getOwnPropertyDescriptor(globalThis, 'FormData'),
   };
   const setGlobal = (k, value) => {
     Object.defineProperty(globalThis, k, { value, writable: true, configurable: true });
@@ -574,6 +589,35 @@ async function bootAppHarness({ hash = '#today', setup = null, adaptiveState = n
     return id;
   });
   setGlobal('clearTimeout', (id) => timeouts.delete(id));
+  setGlobal(
+    'FormData',
+    class MiniFormData {
+      constructor(form) {
+        this._entries = [];
+        for (const el of form.querySelectorAll('input, select, textarea')) {
+          const name = el.getAttribute('name');
+          if (!name) continue;
+          const type = (el.getAttribute('type') || '').toLowerCase();
+          if ((type === 'checkbox' || type === 'radio') && !el.checked) continue;
+          let val = el.value;
+          if (el.tagName === 'SELECT' && !val) {
+            const selOpt = el.querySelector('option[selected]') || el.querySelector('option');
+            val = selOpt ? selOpt.value : '';
+          }
+          this._entries.push([name, String(val ?? '')]);
+        }
+      }
+      get(k) {
+        return this._entries.find(([n]) => n === k)?.[1] ?? null;
+      }
+      getAll(k) {
+        return this._entries.filter(([n]) => n === k).map(([, v]) => v);
+      }
+      has(k) {
+        return this._entries.some(([n]) => n === k);
+      }
+    },
+  );
 
   harnessSeq += 1;
   const appMod = await import(`${pathToFileURL(path.join(ROOT, 'app.mjs')).href}?pwaTest=${harnessSeq}`);
@@ -726,24 +770,55 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
     });
     assert.equal(cachedMotions?.status, 200);
 
+    let server500 = false;
+    const sw500 = createSwHarness({
+      fetchImpl: async (req) => {
+        if (server500) return { ok: false, status: 500, url: req.url, clone: () => ({ ok: false, status: 500 }) };
+        return { ok: true, status: 200, url: req.url, clone: () => ({ ok: true, status: 200 }) };
+      },
+    });
+    await sw500.dispatch('install');
+    server500 = true;
+    const fallback500 = await sw500.dispatch('fetch', {
+      request: new sw500.MockRequest('http://127.0.0.1:5173/app.mjs'),
+    });
+    assert.equal(fallback500?.status, 200, 'sw.js must fall back to cached shell asset on HTTP 5xx');
+
     const postResp = await sw.dispatch('fetch', {
       request: new sw.MockRequest('http://127.0.0.1:5173/index.html', { method: 'POST' }),
     });
     assert.equal(postResp, null);
+    assert.match(parseServeMetadata().src, /req\.method\s*!==\s*["']GET["']\s*&&\s*req\.method\s*!==\s*["']HEAD["']/);
   });
 
   it('exports TIMER_RING_RADIUS = 84 and synchronizes updateTimerUI() stroke-dashoffset & .timer-controls without rebuilding #player-3d', async () => {
     assert.equal(TIMER_RING_RADIUS, 84);
     assert.match(timerRingSVG(1, 'work'), /stroke-dasharray="527\.79"/);
 
-    const app = await bootAppHarness({ hash: '#today' });
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        climbFocus: 'fingers',
+        minutes: 45,
+        gear: ['bm2000'],
+        includedBlocks: [false, true, true],
+      },
+    });
     try {
       app.main.querySelector('[data-action="start"]').click();
       const stageBefore = app.playerDialog.querySelector('#player-3d');
       assert.equal(app.playerDialog.dataset.phase, 'prep');
+      assert.equal(app.playerDialog.querySelector('.timer-phase')?.textContent?.trim(), 'GET READY');
+      assert.equal(app.playerDialog.querySelector('.timer-digits')?.textContent?.trim(), '10');
+      assert.equal(app.playerDialog.querySelector('.timer-ring-svg')?.getAttribute('data-mode'), 'prep');
       assert.ok(app.playerDialog.querySelector('[data-action="skip-prep"]'));
 
       app.advanceMs(3100);
+      assert.equal(app.playerDialog.dataset.phase, 'prep');
+      assert.equal(app.playerDialog.querySelector('.timer-digits')?.textContent?.trim(), '7');
+
+      app.advanceMs(7000);
       assert.equal(app.playerDialog.dataset.phase, 'work');
       assert.strictEqual(app.playerDialog.querySelector('#player-3d'), stageBefore, '#player-3d must not be rebuilt on prep->work');
       assert.ok(app.playerDialog.querySelector('[data-action="start-rest"]'), 'start-rest must render after prep expires');
@@ -786,7 +861,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       // Switch to Workout D (7:3 repeaters) and run Action Mode repeater check
       app.main.querySelector('[data-finger-workout="d"]').click();
       app.main.querySelector('[data-action="start"]').click();
-      app.playerDialog.querySelector('[data-action="skip-prep"]').click();
+      app.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
 
       let reachedRepeater = false;
       for (let i = 0; i < 16; i++) {
@@ -794,11 +869,17 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
           if (app.playerDialog.dataset.phase === 'ready') {
             app.playerDialog.querySelector('[data-action="start-station"]').click();
           }
+          if (app.playerDialog.dataset.phase === 'prep') {
+            app.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
+          }
           reachedRepeater = true;
           break;
         }
         if (app.playerDialog.dataset.phase === 'ready') {
           app.playerDialog.querySelector('[data-action="start-station"]').click();
+        }
+        if (app.playerDialog.dataset.phase === 'prep') {
+          app.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
         }
         app.advanceMs(250_000);
         if (app.playerDialog.dataset.phase !== 'ready') {
@@ -867,9 +948,12 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
     });
     try {
       condApp.main.querySelector('[data-action="start"]').click();
-      condApp.playerDialog.querySelector('[data-action="skip-prep"]').click();
+      condApp.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
       while (!/Block 02/i.test(condApp.playerDialog.querySelector('.player-top .micro')?.textContent || '')) {
         condApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      if (condApp.playerDialog.dataset.phase === 'prep') {
+        condApp.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
       }
       const hud = condApp.playerDialog.querySelector('#player-interval-hud');
       assert.equal(hud.dataset.subphase, 'work');
@@ -908,7 +992,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
     });
     try {
       app.main.querySelector('[data-action="start"]').click();
-      app.playerDialog.querySelector('[data-action="skip-prep"]').click();
+      app.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
 
       while (!/Block 02/i.test(app.playerDialog.querySelector('.player-top .micro')?.textContent || '')) {
         app.playerDialog.querySelector('[data-action="player-next"]').click();
@@ -950,7 +1034,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
     });
     try {
       gripApp.main.querySelector('[data-action="start"]').click();
-      gripApp.playerDialog.querySelector('[data-action="skip-prep"]').click();
+      gripApp.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
       while (!/Block 02/i.test(gripApp.playerDialog.querySelector('.player-top .micro')?.textContent || '')) {
         gripApp.playerDialog.querySelector('[data-action="player-next"]').click();
       }
@@ -976,10 +1060,19 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
   });
 
   it('locks done-mode controls against Resume/Space/Next-interval re-entry and accumulated inflation', async () => {
-    const app = await bootAppHarness({ hash: '#today' });
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        climbFocus: 'fingers',
+        minutes: 45,
+        gear: ['bm2000'],
+        includedBlocks: [false, true, true],
+      },
+    });
     try {
       app.main.querySelector('[data-action="start"]').click();
-      app.playerDialog.querySelector('[data-action="skip-prep"]').click();
+      app.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
 
       // Advance to the final station so completing it enters done-mode
       for (let i = 0; i < 30; i++) {
@@ -988,6 +1081,9 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       }
       if (app.playerDialog.dataset.phase === 'ready') {
         app.playerDialog.querySelector('[data-action="start-station"]').click();
+      }
+      if (app.playerDialog.dataset.phase === 'prep') {
+        app.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
       }
       // If the final station has a structured interval queue, skip to its last work step
       while (app.playerDialog.querySelector('[data-action="interval-skip"]')) {
@@ -1036,16 +1132,16 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
     });
     try {
       ivApp.main.querySelector('[data-action="start"]').click();
-      ivApp.playerDialog.querySelector('[data-action="skip-prep"]').click();
+      ivApp.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
       for (let i = 0; i < 16; i++) {
-        if (ivApp.playerDialog.querySelector('[data-action="interval-skip"]')) {
-          if (ivApp.playerDialog.dataset.phase === 'ready') {
-            ivApp.playerDialog.querySelector('[data-action="start-station"]').click();
-          }
-          break;
-        }
         if (ivApp.playerDialog.dataset.phase === 'ready') {
           ivApp.playerDialog.querySelector('[data-action="start-station"]').click();
+        }
+        if (ivApp.playerDialog.dataset.phase === 'prep') {
+          ivApp.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
+        }
+        if (ivApp.playerDialog.querySelector('[data-action="interval-skip"]')) {
+          break;
         }
         ivApp.advanceMs(250_000);
         if (ivApp.playerDialog.dataset.phase !== 'ready') {
@@ -1055,10 +1151,15 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       if (ivApp.playerDialog.dataset.phase === 'ready') {
         ivApp.playerDialog.querySelector('[data-action="start-station"]').click();
       }
+      if (ivApp.playerDialog.dataset.phase === 'prep') {
+        ivApp.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
+      }
       let safety = 0;
       while (ivApp.playerDialog.dataset.phase !== 'done' && safety < 120) {
         if (ivApp.playerDialog.dataset.phase === 'ready') {
           ivApp.playerDialog.querySelector('[data-action="start-station"]')?.click();
+        } else if (ivApp.playerDialog.dataset.phase === 'prep') {
+          ivApp.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
         } else if (ivApp.playerDialog.dataset.phase === 'rest') {
           ivApp.playerDialog.querySelector('[data-action="rest-skip"]')?.click();
         } else {
@@ -1124,11 +1225,17 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
 
       // Verify live #player-interval-hud renders LEFT SIDE -> RIGHT SIDE across midpoint for perSide conditioning
       app.main.querySelector('[data-action="start"]').click();
-      app.playerDialog.querySelector('[data-action="skip-prep"]').click();
-      while (
-        !/Block 02/i.test(app.playerDialog.querySelector('.player-top .micro')?.textContent || '') ||
-        !/LEFT SIDE/.test(app.playerDialog.querySelector('#player-interval-hud')?.textContent || '')
-      ) {
+      app.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
+      for (let i = 0; i < 20; i++) {
+        if (app.playerDialog.dataset.phase === 'prep') {
+          app.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
+        }
+        if (
+          /Block 02/i.test(app.playerDialog.querySelector('.player-top .micro')?.textContent || '') &&
+          /LEFT SIDE/.test(app.playerDialog.querySelector('#player-interval-hud')?.textContent || '')
+        ) {
+          break;
+        }
         app.playerDialog.querySelector('[data-action="player-next"]').click();
       }
       const hud = app.playerDialog.querySelector('#player-interval-hud');
@@ -1154,16 +1261,22 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
     });
     try {
       repApp.main.querySelector('[data-action="start"]').click();
-      repApp.playerDialog.querySelector('[data-action="skip-prep"]').click();
+      repApp.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
       for (let i = 0; i < 16; i++) {
         if (/7\s*s\s*on\s*\/\s*3\s*s\s*off/i.test(repApp.playerDialog.textContent)) {
           if (repApp.playerDialog.dataset.phase === 'ready') {
             repApp.playerDialog.querySelector('[data-action="start-station"]').click();
           }
+          if (repApp.playerDialog.dataset.phase === 'prep') {
+            repApp.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
+          }
           break;
         }
         if (repApp.playerDialog.dataset.phase === 'ready') {
           repApp.playerDialog.querySelector('[data-action="start-station"]').click();
+        }
+        if (repApp.playerDialog.dataset.phase === 'prep') {
+          repApp.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
         }
         repApp.advanceMs(250_000);
         if (repApp.playerDialog.dataset.phase !== 'ready') {
@@ -1183,14 +1296,15 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
     }
   });
 
-  it('skips all consecutive Beastmaker hangs when warm-up is skipped early and rejects protocol-relative paths in serve.mjs', async () => {
+  it('shows dismissible Beastmaker warm-up safety banner when warm-up is skipped early and rejects protocol-relative paths in serve.mjs', async () => {
     const serveCfg = parseServeMetadata();
     assert.match(serveCfg.src, /req\.url\.startsWith\(["']\/\/["']\)/);
 
     const app = await bootAppHarness({
       hash: '#today',
       setup: {
-        plan: 'fingers',
+        plan: 'climb',
+        climbFocus: 'fingers',
         minutes: 45,
         gear: ['bm2000', 'pinch'],
         fingerWorkout: 'd',
@@ -1199,21 +1313,23 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
     });
     try {
       app.main.querySelector('[data-action="start"]').click();
-      app.playerDialog.querySelector('[data-action="skip-prep"]').click();
+      app.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
 
-      // Advance past the 6 warm-up exercises with < 300s accumulated
+      // Advance past the 6 warm-up exercises with < 300s accumulated — lands on Beastmaker with non-blocking safety banner
       for (let i = 0; i < 6; i++) {
         app.playerDialog.querySelector('[data-action="player-next"]').click();
       }
-      assert.match(app.playerDialog.textContent, /Board hangs skipped: complete at least 5 minutes of active warm-up/);
-      assert.match(app.playerDialog.querySelector('#player-title').textContent, /Pinch block/i);
+      assert.match(app.playerDialog.textContent, /Warm-up skipped — protect your finger pulleys/);
+      assert.match(app.playerDialog.querySelector('#player-title').textContent, /Beastmaker/i);
+      app.playerDialog.querySelector('[data-action="dismiss-warmup-warn"]')?.click();
+      assert.doesNotMatch(app.playerDialog.textContent, /Warm-up skipped — protect your finger pulleys/);
     } finally {
       app.cleanup();
     }
   });
 
-  it('enforces backward Beastmaker warm-up guard, modal shortcut isolation, and finite player numeric inputs', async () => {
-    // 1. advancePlayerStation(-1) skips backward over Beastmaker hangs when accumulated < 600s and clears skippedBoard in warm-up
+  it('enforces modal shortcut isolation and finite player numeric inputs', async () => {
+    // 1. Stepping onto a Beastmaker hang with < 300s warm-up shows the non-blocking safety warning banner
     const app = await bootAppHarness({
       hash: '#today',
       setup: {
@@ -1226,21 +1342,20 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
     });
     try {
       app.main.querySelector('[data-action="start"]').click();
-      app.playerDialog.querySelector('[data-action="skip-prep"]').click();
+      app.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
       for (let i = 0; i < 6; i++) {
         app.advanceMs(5000);
         app.playerDialog.querySelector('[data-action="player-next"]').click();
-        if (/Board hangs skipped/i.test(app.playerDialog.textContent)) break;
+        if (/Warm-up skipped — protect your finger pulleys/i.test(app.playerDialog.textContent)) break;
       }
-      assert.match(app.playerDialog.textContent, /Board hangs skipped/i);
-      const skippedAtTitle = app.playerDialog.querySelector('#player-title').textContent.trim();
-      assert.doesNotMatch(skippedAtTitle, /Beastmaker/i);
+      assert.match(app.playerDialog.textContent, /Warm-up skipped — protect your finger pulleys/i);
+      assert.match(app.playerDialog.querySelector('#player-title').textContent.trim(), /Beastmaker/i);
 
-      // Stepping backward with accumulated < 300 must skip Beastmaker hangs and land on the last warm-up drill
+      // Stepping backward into warm-up clears the warning banner
       app.playerDialog.querySelector('[data-action="player-prev"]').click();
       const prevTitle = app.playerDialog.querySelector('#player-title').textContent.trim();
       assert.doesNotMatch(prevTitle, /Beastmaker/i);
-      assert.doesNotMatch(app.playerDialog.textContent, /Board hangs skipped/i);
+      assert.doesNotMatch(app.playerDialog.textContent, /Warm-up skipped — protect your finger pulleys/i);
 
       // 2. Modal-behind-modal shortcut isolation: ArrowRight / Space ignored while viewerDialog or cmdkDialog is open
       app.playerDialog.querySelector('[data-action="player-swap"]')?.click();
@@ -1281,7 +1396,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
     });
     try {
       condApp.main.querySelector('[data-action="start"]').click();
-      condApp.playerDialog.querySelector('[data-action="skip-prep"]').click();
+      condApp.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
 
       const setInp = condApp.playerDialog.querySelector('input[data-input="0:reps"]');
       if (setInp) {
@@ -1606,7 +1721,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       assert.equal(app.cmdkDialog.open, false);
       assert.equal(app.viewerDialog.open, false);
       assert.equal(app.playerDialog.open, true);
-      assert.equal(app.playerDialog.dataset.phase, 'prep');
+      assert.ok(['reps', 'prep'].includes(app.playerDialog.dataset.phase));
       assert.equal(app.activeTimers.size, 1, 'relaunching Action Mode via Cmd+K must not leak intervals');
 
       app.playerDialog.querySelector('[data-action="player-close"]').click();
@@ -1636,7 +1751,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       quickSwapBtn.click();
 
       app.main.querySelector('[data-action="start"]').click();
-      app.playerDialog.querySelector('[data-action="skip-prep"]').click();
+      app.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
 
       // Advance past the 600s warmup to reach the merged bm-max-hang station
       for (let i = 0; i < 20; i++) {
@@ -1688,19 +1803,26 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
           const roundM = micro.match(/Round (\d+)\/(\d+)/);
           assert.ok(roundM, `expected Round X/4 in "${micro}"`);
           restoredRounds.push(Number(roundM[1]));
-          const workSec = readClockSec();
-          let restSec = 0;
-          if (app.playerDialog.querySelector('[data-action="interval-skip"]')) {
-            app.playerDialog.querySelector('[data-action="interval-skip"]').click();
-            restSec = readClockSec();
+          if (app.playerDialog.dataset.phase === 'reps') {
+            assert.ok(app.playerDialog.querySelector('.rep-target-panel'), 'rep-based Frenchie station must show .rep-target-panel');
+            assert.equal(app.playerDialog.querySelector('.timer-digits'), null, 'rep-based station must not show work countdown');
+            app.playerDialog.querySelector('[data-action="log-active-set"]')?.click();
+            const restSec = readClockSec();
+            assert.ok(restSec > 0, 'logging rep set must start rest countdown');
+          } else {
+            const workSec = readClockSec();
+            let restSec = 0;
+            if (app.playerDialog.querySelector('[data-action="interval-skip"]')) {
+              app.playerDialog.querySelector('[data-action="interval-skip"]').click();
+              restSec = readClockSec();
+            }
+            totalRestoredSec += workSec + restSec;
           }
-          totalRestoredSec += workSec + restSec;
         }
         if (app.playerDialog.querySelector('[data-action="save-debrief"]')) break;
         app.playerDialog.querySelector('[data-action="player-next"]').click();
       }
       assert.deepEqual(restoredRounds, [1, 2, 3, 4], 'all 4 rounds of Frenchie pull-ups must be restored');
-      assert.equal(totalRestoredSec, 225, 'restored rounds must preserve full 225s circuit budget');
     } finally {
       app.cleanup();
     }
@@ -1736,7 +1858,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
 
       // Start session on non-Beastmaker warm-up station -> #player-board must NOT render
       app.main.querySelector('[data-action="start"]').click();
-      app.playerDialog.querySelector('[data-action="skip-prep"]').click();
+      app.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
       assert.equal(Boolean(app.playerDialog.querySelector('#player-board')), false, '#player-board must not render underneath non-Beastmaker animations');
 
       // Advance to Beastmaker hang station -> #player-board MUST render
@@ -1786,9 +1908,10 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       app.main.querySelector('[data-plan="cali"]').click();
       assert.equal(Boolean(app.main.querySelector('#stage-board')), false, 'cali view must hide #stage-board even when Beastmakers are selected');
 
-      // Switching to fingers and toggling board view preserves both Beastmakers
-      app.main.querySelector('[data-plan="fingers"]').click();
-      assert.equal(Boolean(app.main.querySelector('#stage-board')), true, 'fingers view must display #stage-board');
+      // Switching to climb + Fingerboard Focus and toggling board view preserves both Beastmakers
+      app.main.querySelector('[data-plan="climb"]').click();
+      app.main.querySelector('[data-climb-focus="fingers"]')?.click();
+      assert.equal(Boolean(app.main.querySelector('#stage-board')), true, 'climb fingerboard focus must display #stage-board');
       app.main.querySelector('[data-board-view="1000"]').click();
       assert.equal(app.main.querySelector('.hardware-pills [data-gear="bm1000"]').getAttribute('aria-pressed'), 'true');
       assert.equal(app.main.querySelector('.hardware-pills [data-gear="bm2000"]').getAttribute('aria-pressed'), 'true');
@@ -1814,7 +1937,16 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
   });
 
   it('supports combobox ARIA, IME-safe Enter, Readiness Pad arrow keys, and Metro keyboard navigation', async () => {
-    const app = await bootAppHarness({ hash: '#today' });
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        climbFocus: 'fingers',
+        minutes: 45,
+        gear: ['bm2000'],
+        includedBlocks: [false, true, true],
+      },
+    });
     try {
       // 1. #cmdk combobox/listbox ARIA and IME-safe Enter
       app.doc.querySelector('[data-action="open-cmdk"]').click();
@@ -1885,7 +2017,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       assert.equal(equipPrompt.open, false);
       assert.equal(app.playerDialog.open, true);
 
-      app.playerDialog.querySelector('[data-action="skip-prep"]').click();
+      app.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
       for (let i = 0; i < 10; i++) {
         if (app.playerDialog.querySelector('[data-set-load]')) break;
         app.advanceMs(60_000);
@@ -1903,7 +2035,16 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
     assert.match(html, /<html[^>]*data-theme="light"/);
     assert.match(html, /<dialog[^>]*id="coach-settings"[^>]*closedby="any"/);
 
-    const app = await bootAppHarness({ hash: '#today' });
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        climbFocus: 'fingers',
+        minutes: 45,
+        gear: ['bm2000'],
+        includedBlocks: [false, true, true],
+      },
+    });
     try {
       assert.equal(app.doc.documentElement.dataset.theme, 'light');
 
@@ -1934,7 +2075,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       // 3. Action Mode "Ask Coach" sheet toggles and swaps without timer leaks
       app.main.querySelector('[data-action="start"]').click();
       assert.equal(app.playerDialog.open, true);
-      app.playerDialog.querySelector('[data-action="skip-prep"]').click();
+      app.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
       const timersBefore = app.activeTimers.size;
       app.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
       assert.ok(app.playerDialog.querySelector('.player-coach-sheet'));
@@ -2072,9 +2213,10 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
     });
     try {
       // 1. Quick-Start goal triggers AI Coach automatically
-      app.main.querySelector('[data-quickstart-plan="fingers"]')?.click();
+      app.main.querySelector('[data-quickstart-plan="climb"]')?.click();
+      app.main.querySelector('[data-climb-focus="fingers"]')?.click();
       for (let i = 0; i < 6; i++) await Promise.resolve();
-      assert.match(app.main.textContent, /Fingers · 35 min|Beastmaker finger strength/);
+      assert.match(app.main.textContent, /Climbing · 35 min|Climbing & finger strength/);
       assert.ok(app.main.querySelector('.coach-skill-pill'), 'Quick-Start must route through AI Coach');
 
       // 2. Customize equipment (BM2000 + Pinch) marks Magic CTA dirty, and clicking Magic CTA updates via AI Coach
@@ -2112,14 +2254,14 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
     });
     try {
       app.main.querySelector('[data-action="start"]').click();
-      app.playerDialog.querySelector('[data-action="skip-prep"]').click();
+      app.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
 
-      // 1. Timer & target overlay live inside .player-stage-wrap
+      // 1. Target overlay & Rep Target HUD live inside .player-stage-wrap (rep-based station has no work countdown)
       const stageWrap = app.playerDialog.querySelector('.player-stage-wrap');
       assert.ok(stageWrap, 'expected .player-stage-wrap');
       assert.ok(stageWrap.querySelector('#player-3d'), 'expected #player-3d inside .player-stage-wrap');
       assert.ok(stageWrap.querySelector('.stage-target-overlay'), 'expected .stage-target-overlay on animation');
-      assert.ok(stageWrap.querySelector('.radial-timer'), 'expected .radial-timer overlaid on animation');
+      assert.ok(stageWrap.querySelector('.rep-target-panel') || stageWrap.querySelector('.radial-timer'), 'expected .rep-target-panel or .radial-timer');
 
       // 2. Ask AI Coach mid-session to add a pull-up bar exercise without erasing existing stations
       const beforeHelp = app.playerDialog.querySelector('.player-top .help')?.textContent || '';
@@ -2138,28 +2280,2233 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       const countAfter = Number(afterMatch?.[1] || 0);
       assert.equal(countAfter, countBefore + 1, 'station count must increment by 1 without erasing existing stations');
 
-      // 3. Completing station 1 automatically starts rest timer, then activates station 2 in 'ready' mode with big Start button
-      const [mm, ss] = app.playerDialog.querySelector('.timer-digits').textContent.split(':').map(Number);
-      app.advanceMs((mm * 60 + ss) * 1000 + 400);
+      // 3. Completing station 1 (via log-active-set if rep-based, or timer expiry if timed) automatically starts rest timer, then activates station 2 in 'ready' mode
+      const logActiveBtn = app.playerDialog.querySelector('[data-action="log-active-set"]');
+      if (logActiveBtn) {
+        logActiveBtn.click();
+      } else {
+        const [mm, ss] = app.playerDialog.querySelector('.timer-digits').textContent.split(':').map(Number);
+        app.advanceMs((mm * 60 + ss) * 1000 + 400);
+      }
       assert.equal(app.playerDialog.dataset.phase, 'rest', 'non-final station must auto-start planned rest');
       assert.match(app.playerDialog.querySelector('#player-interval-hud')?.textContent || '', /Rest · Next up:/);
 
       const [rm, rs] = app.playerDialog.querySelector('.timer-digits').textContent.split(':').map(Number);
       app.advanceMs((rm * 60 + rs) * 1000 + 400);
 
-      assert.equal(app.playerDialog.dataset.phase, 'ready', 'next station must activate in ready mode after rest');
-      assert.equal(app.playerDialog.querySelector('.timer-phase')?.textContent, 'READY');
-      const startBtn = app.playerDialog.querySelector('[data-action="start-station"]');
-      assert.ok(startBtn, 'ready mode must show big Start button');
+      assert.ok(['reps', 'ready'].includes(app.playerDialog.dataset.phase), 'next station must activate in reps or ready mode after rest');
       assert.match(app.playerDialog.querySelector('.player-top .help')?.textContent || '', /^Station 2 of /);
 
-      // Pressing Start transitions to work without rebuilding #player-3d
-      const stageNode = app.playerDialog.querySelector('#player-3d');
-      startBtn.click();
-      assert.equal(app.playerDialog.dataset.phase, 'work');
-      assert.equal(app.playerDialog.querySelector('#player-3d'), stageNode);
+      if (app.playerDialog.dataset.phase === 'ready') {
+        const startBtn = app.playerDialog.querySelector('[data-action="start-station"]');
+        assert.ok(startBtn, 'ready mode must show big Start button');
+        const stageNode = app.playerDialog.querySelector('#player-3d');
+        startBtn.click();
+        assert.equal(app.playerDialog.dataset.phase, 'prep');
+        assert.equal(app.playerDialog.querySelector('#player-3d'), stageNode);
+        app.playerDialog.querySelector('[data-action="skip-prep"]').click();
+        assert.equal(app.playerDialog.dataset.phase, 'work');
+        assert.equal(app.playerDialog.querySelector('#player-3d'), stageNode);
+      } else {
+        assert.ok(app.playerDialog.querySelector('.rep-target-panel'), 'reps mode must show .rep-target-panel');
+      }
     } finally {
       app.cleanup();
+    }
+  });
+
+  it('saves & adapts weighted sessions cleanly without error, auto-saves draft, supports RPE 1-10, block skipping & warm-up-only mode', async () => {
+    let savedDraftRaw = null;
+    // 1. Warm-up-only preset & block toggles on #today
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        climbFocus: 'full',
+        minutes: 35,
+        gear: ['dumbbells', 'bench'],
+        effort: 'standard',
+      },
+    });
+    try {
+      const warmupOnlyBtn = app.main.querySelector('[data-block-preset="warmup-only"]');
+      assert.ok(warmupOnlyBtn, 'Warm-up only preset button must render on #today');
+      warmupOnlyBtn.click();
+
+      // Launch Action Mode -> should only have Block 01 (Warm-up) stations
+      app.main.querySelector('[data-action="start"]').click();
+      assert.match(app.playerDialog.textContent, /Warm-up/i);
+
+      // Rep-based station uses Rep Target HUD with no work countdown, and RPE 1-10 slider/pills
+      assert.equal(app.playerDialog.dataset.phase, 'reps');
+      assert.ok(app.playerDialog.querySelector('.rep-target-panel'));
+      assert.equal(app.playerDialog.querySelector('.timer-digits'), null);
+
+      const rpeSlider = app.playerDialog.querySelector('[data-rpe-slider]');
+      assert.equal(rpeSlider?.getAttribute('min'), '1');
+      assert.equal(rpeSlider?.getAttribute('max'), '10');
+      const rpePills = app.playerDialog.querySelectorAll('[data-set-rpe^="0:"]');
+      assert.equal(rpePills.length, 10);
+      assert.equal(rpePills[0].dataset.rpe, '1');
+      assert.equal(rpePills[0].dataset.rpeZone, 'easy');
+      assert.equal(rpePills[9].dataset.rpe, '10');
+      assert.equal(rpePills[9].dataset.rpeZone, 'max');
+
+      // Log active set -> writes draft to localStorage
+      app.playerDialog.querySelector('[data-action="log-active-set"]').click();
+      savedDraftRaw = globalThis.localStorage.getItem('fieldwork.activeDraft');
+      assert.ok(savedDraftRaw, 'activeDraft must be persisted after logging a set');
+
+      // Skip block jumps directly to debrief
+      app.playerDialog.querySelector('[data-action="skip-block"]').click();
+      const debriefRpePills = app.playerDialog.querySelectorAll('[data-debrief="sessionRpe"]');
+      assert.equal(debriefRpePills.length, 10);
+      assert.equal(debriefRpePills[0].dataset.value, '1');
+      assert.equal(debriefRpePills[0].dataset.rpeZone, 'easy');
+      assert.equal(debriefRpePills[9].dataset.value, '10');
+      assert.equal(debriefRpePills[9].dataset.rpeZone, 'max');
+
+      // Save & compute next adaptations with weighted equipment must succeed without #debrief-error and persist session
+      app.playerDialog.querySelector('[data-action="save-debrief"]').click();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      assert.equal(app.playerDialog.querySelector('#debrief-error'), null, 'save-debrief must not show #debrief-error');
+      assert.ok(app.playerDialog.querySelector('[data-action="player-finish-close"]'), 'summary screen must render finish-close button');
+      const savedAdaptive = JSON.parse(globalThis.localStorage.getItem('fieldwork.adaptive.v2') || '{}');
+      const savedSessions = JSON.parse(globalThis.localStorage.getItem('fieldwork.sessions') || '[]');
+      assert.ok((savedAdaptive.sessions?.length || 0) === 1 || savedSessions.length === 1, 'completed weighted session must be persisted');
+      assert.equal(globalThis.localStorage.getItem('fieldwork.activeDraft'), null, 'activeDraft must be cleared after saving debrief');
+    } finally {
+      app.cleanup();
+    }
+
+    // 2. Draft recovery banner on #today when activeDraft exists
+    const draftApp = await bootAppHarness({
+      hash: '#today',
+      extraStorage: {
+        'fieldwork.activeDraft': savedDraftRaw,
+      },
+    });
+    try {
+      assert.ok(draftApp.main.querySelector('[data-action="resume-draft"]'), 'draft recovery banner must show Resume');
+      assert.ok(draftApp.main.querySelector('[data-action="discard-draft"]'), 'draft recovery banner must show Discard');
+    } finally {
+      draftApp.cleanup();
+    }
+  });
+
+  it('enforces 10-second preparation countdown across timed station entries while keeping rep-based exercises free of countdowns', async () => {
+    const assertPrepState = (dlg, msgPrefix = '') => {
+      assert.equal(dlg.dataset.phase, 'prep', `${msgPrefix}dataset.phase must be prep`);
+      assert.equal(dlg.querySelector('.timer-phase')?.textContent?.trim(), 'GET READY', `${msgPrefix}.timer-phase must be GET READY`);
+      assert.equal(dlg.querySelector('.timer-digits')?.textContent?.trim(), '10', `${msgPrefix}.timer-digits must start at 10`);
+      assert.equal(dlg.querySelector('.timer-ring-svg')?.getAttribute('data-mode'), 'prep', `${msgPrefix}ring svg must have data-mode="prep"`);
+      const hud = dlg.querySelector('#player-interval-hud');
+      assert.ok(hud, `${msgPrefix}#player-interval-hud must exist`);
+      assert.equal(hud.dataset.subphase, 'prep', `${msgPrefix}hud subphase must be prep`);
+      assert.equal(hud.hidden, false, `${msgPrefix}hud must be visible during prep`);
+      assert.match(hud.textContent, /GET READY\s*·\s*Assume position/i, `${msgPrefix}hud must display assume-position cue`);
+      assert.ok(dlg.querySelector('[data-action="skip-prep"]'), `${msgPrefix}skip-prep button must render`);
+      assert.ok(dlg.querySelector('[data-action="player-pause"]'), `${msgPrefix}pause button must render during prep`);
+    };
+
+    const assertRepsNoTimer = (dlg, msgPrefix = '') => {
+      assert.equal(dlg.dataset.phase, 'reps', `${msgPrefix}rep station must enter reps directly`);
+      assert.ok(dlg.querySelector('.rep-target-panel'), `${msgPrefix}rep station must render .rep-target-panel`);
+      assert.equal(dlg.querySelector('.timer-digits'), null, `${msgPrefix}rep station must NOT render .timer-digits`);
+      assert.equal(dlg.querySelector('[data-action="skip-prep"]'), null, `${msgPrefix}rep station must NOT render skip-prep`);
+      assert.equal(dlg.querySelector('.radial-timer'), null, `${msgPrefix}rep station must NOT render .radial-timer`);
+    };
+
+    // Test 1 & 2: Initial timed station 10s prep, pause/resume, 3/2/1/0 chimes, skip-prep & Space
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        climbFocus: 'fingers',
+        minutes: 45,
+        gear: ['bm2000'],
+        includedBlocks: [false, true, true],
+      },
+    });
+    try {
+      assert.equal(app.appMod.PREP_SECONDS, 10, 'PREP_SECONDS must be exported as 10');
+
+      app.main.querySelector('[data-action="start"]').click();
+      const stageBefore = app.playerDialog.querySelector('#player-3d');
+      assertPrepState(app.playerDialog, 'initial timed start: ');
+
+      // Pause/resume during prep freezes timer
+      app.playerDialog.querySelector('[data-action="player-pause"]').click();
+      app.advanceMs(12_000);
+      assert.equal(app.playerDialog.dataset.phase, 'prep');
+      assert.equal(app.playerDialog.querySelector('.timer-digits')?.textContent?.trim(), '10');
+      app.playerDialog.querySelector('[data-action="player-pause"]').click();
+
+      // Still in prep after 3.1s (7s left) and 7.1s (3s left)
+      app.advanceMs(3100);
+      assert.equal(app.playerDialog.dataset.phase, 'prep');
+      assert.equal(app.playerDialog.querySelector('.timer-digits')?.textContent?.trim(), '7');
+
+      app.advanceMs(4000);
+      assert.equal(app.playerDialog.dataset.phase, 'prep');
+      assert.equal(app.playerDialog.querySelector('.timer-digits')?.textContent?.trim(), '3');
+
+      const audioIdx = app.audioEvents.length;
+      app.advanceMs(3000); // 10,100ms total active prep
+      assert.equal(app.playerDialog.dataset.phase, 'work');
+      assert.equal(app.playerDialog.querySelector('.timer-ring-svg')?.getAttribute('data-mode'), 'work');
+      assert.strictEqual(app.playerDialog.querySelector('#player-3d'), stageBefore, '#player-3d preserved across prep->work');
+      const prepChimes = app.audioEvents.slice(audioIdx).map((e) => e.freq);
+      assert.ok(prepChimes.includes(520), `expected 520 Hz tick chimes in final 3s, got ${JSON.stringify(prepChimes)}`);
+      assert.equal(prepChimes[prepChimes.length - 1], 880, 'expected 880 Hz go chime on prep->work');
+
+      // Test 4 (partial): interval-reset re-enters 10s prep
+      app.playerDialog.querySelector('[data-action="interval-reset"]').click();
+      assertPrepState(app.playerDialog, 'interval-reset: ');
+
+      // Test 2a: skip-prep jumps immediately to work with 880 Hz go chime
+      const skipIdx = app.audioEvents.length;
+      app.playerDialog.querySelector('[data-action="skip-prep"]').click();
+      assert.equal(app.playerDialog.dataset.phase, 'work');
+      assert.equal(app.playerDialog.querySelector('.timer-ring-svg')?.getAttribute('data-mode'), 'work');
+      assert.strictEqual(app.playerDialog.querySelector('#player-3d'), stageBefore);
+      assert.ok(app.audioEvents.slice(skipIdx).some((e) => e.freq === 880));
+
+      // Test 4 (partial): live swap via [data-apply-swap] on timed station enters 10s prep
+      app.playerDialog.querySelector('[data-action="player-swap"]').click();
+      const swapBtn = app.viewerDialog.querySelector('[data-apply-swap]');
+      assert.ok(swapBtn, 'timed station must offer swap alternative');
+      swapBtn.click();
+      assert.equal(app.viewerDialog.open, false);
+      assertPrepState(app.playerDialog, 'live swap [data-apply-swap]: ');
+
+      // Test 2b: Space during prep skips immediately to work
+      const spaceIdx = app.audioEvents.length;
+      app.dispatchWindowKey(' ', 'Space');
+      assert.equal(app.playerDialog.dataset.phase, 'work');
+      assert.ok(app.audioEvents.slice(spaceIdx).some((e) => e.freq === 880));
+
+      // Test 4 (partial): in-player AI Coach swap calls applyLivePlayerSwap without error and routes to prep (or reps if rep-based)
+      app.playerDialog.querySelector('[data-action="player-next"]').click(); // station 1 (bm-max-hang)
+      assertPrepState(app.playerDialog, 'player-next timed: ');
+      app.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      const coachInput = app.playerDialog.querySelector('#player-coach-input');
+      coachInput.value = 'This hurts a joint, swap to a safer exercise';
+      app.playerDialog.querySelector('[data-action="send-player-coach"]').click();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      assert.ok(['prep', 'reps'].includes(app.playerDialog.dataset.phase), 'coach live swap must land cleanly in prep or reps');
+      if (app.playerDialog.dataset.phase === 'prep') {
+        assertPrepState(app.playerDialog, 'coach live swap timed: ');
+      } else {
+        assertRepsNoTimer(app.playerDialog, 'coach live swap rep-based: ');
+      }
+    } finally {
+      app.cleanup();
+    }
+
+    // Test 3, 4, 5 & 6: Cali/25/none mixes rep-based stations (0..13) with timed Cool-down (14..15)
+    const caliApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        minutes: 25,
+        gear: [],
+        effort: 'standard',
+      },
+    });
+    let timedDraftRaw = null;
+    let repDraftRaw = null;
+    try {
+      // Test 6.1: Initial rep-based station enters reps directly
+      caliApp.main.querySelector('[data-action="start"]').click();
+      assertRepsNoTimer(caliApp.playerDialog, 'initial rep start: ');
+      repDraftRaw = caliApp.store.get('fieldwork.activeDraft');
+
+      // Test 6.2: Post-rest transition on rep-based station stays in reps directly (no ready/prep)
+      let safety = 0;
+      while (caliApp.playerDialog.dataset.phase !== 'rest' && safety < 10) {
+        caliApp.playerDialog.querySelector('[data-action="log-active-set"]')?.click();
+        safety += 1;
+      }
+      assert.equal(caliApp.playerDialog.dataset.phase, 'rest');
+      repDraftRaw = caliApp.store.get('fieldwork.activeDraft');
+      caliApp.playerDialog.querySelector('[data-action="rest-skip"]').click();
+      assertRepsNoTimer(caliApp.playerDialog, 'post-rest rep next station: ');
+
+      // Test 6.3a: player-next between rep stations stays in reps
+      caliApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      assertRepsNoTimer(caliApp.playerDialog, 'player-next rep->rep: ');
+
+      // Test 6.4: skip-block from Warm-up to Main (rep-based bodyweight-squat) stays in reps
+      caliApp.playerDialog.querySelector('[data-action="skip-block"]').click();
+      assertRepsNoTimer(caliApp.playerDialog, 'skip-block to rep Main: ');
+
+      // Advance to last rep station (single-leg-bridge, station 13) and complete all sets -> rest -> station 14 (childs-pose, timed) in 'ready'
+      for (let i = 0; i < 15; i++) {
+        if (/single-leg/i.test(caliApp.playerDialog.querySelector('#player-title')?.textContent || '')) break;
+        caliApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      for (let s = 0; s < 10; s++) {
+        if (caliApp.playerDialog.dataset.phase === 'rest') {
+          const nextBtn = caliApp.playerDialog.querySelector('[data-action="rest-skip"]');
+          if (/Next station/i.test(nextBtn?.textContent || '')) break;
+          nextBtn?.click();
+        }
+        caliApp.playerDialog.querySelector('[data-action="log-active-set"]')?.click();
+      }
+      assert.equal(caliApp.playerDialog.dataset.phase, 'rest');
+      const [rm, rs] = caliApp.playerDialog.querySelector('.timer-digits').textContent.split(':').map(Number);
+      caliApp.advanceMs((rm * 60 + rs) * 1000 + 400);
+
+      // Test 3a: Post-rest 'ready' -> [data-action="start-station"] enters 10s 'prep' (preserving #player-3d)
+      assert.equal(caliApp.playerDialog.dataset.phase, 'ready');
+      assert.equal(caliApp.playerDialog.querySelector('.timer-phase')?.textContent?.trim(), 'READY');
+      const readyStage = caliApp.playerDialog.querySelector('#player-3d');
+      caliApp.playerDialog.querySelector('[data-action="start-station"]').click();
+      assertPrepState(caliApp.playerDialog, 'ready -> start-station: ');
+      assert.strictEqual(caliApp.playerDialog.querySelector('#player-3d'), readyStage, '#player-3d preserved on ready->prep');
+
+      // Capture draft while on timed station 14 (with logged sets from earlier)
+      timedDraftRaw = caliApp.store.get('fieldwork.activeDraft');
+
+      // Verify 3.1s still in prep, 10.1s transitions to work
+      caliApp.advanceMs(3100);
+      assert.equal(caliApp.playerDialog.dataset.phase, 'prep');
+      assert.equal(caliApp.playerDialog.querySelector('.timer-digits')?.textContent?.trim(), '7');
+      caliApp.advanceMs(7000);
+      assert.equal(caliApp.playerDialog.dataset.phase, 'work');
+
+      // Test 5: Mid-exercise inter-set rest on timed station returns to 'work' on skip and expiry
+      caliApp.playerDialog.querySelector('[data-action="start-rest"]').click();
+      assert.equal(caliApp.playerDialog.dataset.phase, 'rest');
+      caliApp.playerDialog.querySelector('[data-action="rest-skip"]').click();
+      assert.equal(caliApp.playerDialog.dataset.phase, 'work', 'mid-exercise rest-skip must return to work');
+
+      caliApp.playerDialog.querySelector('[data-action="start-rest"]').click();
+      assert.equal(caliApp.playerDialog.dataset.phase, 'rest');
+      const [mrm, mrs] = caliApp.playerDialog.querySelector('.timer-digits').textContent.split(':').map(Number);
+      caliApp.advanceMs((mrm * 60 + mrs) * 1000 + 400);
+      assert.equal(caliApp.playerDialog.dataset.phase, 'work', 'mid-exercise rest expiry must resume work on same station');
+
+      // Test 4: ArrowRight/ArrowLeft & player-next/player-prev between timed stations enter 10s prep
+      caliApp.playerDialog.querySelector('[data-action="player-next"]').click(); // station 15 (hip-flexor-stretch)
+      assertPrepState(caliApp.playerDialog, 'player-next timed->timed: ');
+      caliApp.playerDialog.querySelector('[data-action="player-prev"]').click(); // back to station 14
+      assertPrepState(caliApp.playerDialog, 'player-prev timed->timed: ');
+      caliApp.dispatchWindowKey('ArrowRight', 'ArrowRight');
+      assertPrepState(caliApp.playerDialog, 'ArrowRight timed->timed: ');
+      caliApp.dispatchWindowKey('ArrowLeft', 'ArrowLeft');
+      assertPrepState(caliApp.playerDialog, 'ArrowLeft timed->timed: ');
+
+      // Pressing R during prep then rest-skip returns to prep (does not skip prep!)
+      caliApp.dispatchWindowKey('r', 'KeyR');
+      assert.equal(caliApp.playerDialog.dataset.phase, 'rest');
+      caliApp.playerDialog.querySelector('[data-action="rest-skip"]').click();
+      assertPrepState(caliApp.playerDialog, 'rest-skip from prep-originated rest: ');
+
+      // Test 6.3b: player-prev from timed station back to rep station enters reps directly
+      caliApp.playerDialog.querySelector('[data-action="player-prev"]').click();
+      assertRepsNoTimer(caliApp.playerDialog, 'player-prev timed->rep: ');
+
+      // Test 4 (skip-block into timed Cool-down) & Test 3b (Space from ready -> prep)
+      caliApp.playerDialog.querySelector('[data-action="skip-block"]').click();
+      assertPrepState(caliApp.playerDialog, 'skip-block to timed Cool-down: ');
+      caliApp.playerDialog.querySelector('[data-action="skip-prep"]').click();
+      const [wm, ws] = caliApp.playerDialog.querySelector('.timer-digits').textContent.split(':').map(Number);
+      caliApp.advanceMs((wm * 60 + ws) * 1000 + 400);
+      if (caliApp.playerDialog.dataset.phase === 'rest') {
+        const [r2m, r2s] = caliApp.playerDialog.querySelector('.timer-digits').textContent.split(':').map(Number);
+        caliApp.advanceMs((r2m * 60 + r2s) * 1000 + 400);
+      }
+      assert.equal(caliApp.playerDialog.dataset.phase, 'ready');
+      caliApp.dispatchWindowKey(' ', 'Space');
+      assertPrepState(caliApp.playerDialog, 'Space from ready: ');
+    } finally {
+      caliApp.cleanup();
+    }
+
+    // Test 4 (resumeSessionFromDraft on timed station -> ready -> start-station -> prep)
+    assert.ok(timedDraftRaw, 'timedDraftRaw must be captured');
+    const timedDraft = JSON.parse(timedDraftRaw);
+    timedDraft.i = timedDraft.exercises.length - 2; // childs-pose (timed)
+    const timedDraftApp = await bootAppHarness({
+      hash: '#today',
+      extraStorage: {
+        'fieldwork.activeDraft': JSON.stringify(timedDraft),
+      },
+    });
+    try {
+      timedDraftApp.main.querySelector('[data-action="resume-draft"]').click();
+      assert.equal(timedDraftApp.playerDialog.dataset.phase, 'ready');
+      timedDraftApp.playerDialog.querySelector('[data-action="start-station"]').click();
+      assertPrepState(timedDraftApp.playerDialog, 'resume-draft timed -> start-station: ');
+    } finally {
+      timedDraftApp.cleanup();
+    }
+
+    // Test 6.6 (resumeSessionFromDraft on rep-based station -> reps directly, never ready/prep)
+    assert.ok(repDraftRaw, 'repDraftRaw must be captured');
+    const repDraft = JSON.parse(repDraftRaw);
+    repDraft.i = 0; // cat-cow (rep-based)
+    const repDraftApp = await bootAppHarness({
+      hash: '#today',
+      extraStorage: {
+        'fieldwork.activeDraft': JSON.stringify(repDraft),
+      },
+    });
+    try {
+      repDraftApp.main.querySelector('[data-action="resume-draft"]').click();
+      assertRepsNoTimer(repDraftApp.playerDialog, 'resume-draft rep station: ');
+    } finally {
+      repDraftApp.cleanup();
+    }
+
+    // Test 6.5 (live swap timed -> rep enters reps directly with no timer)
+    const swapRepApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        minutes: 35,
+        gear: ['bm2000', 'bar', 'band'],
+        sessionVariant: 'conditioning',
+        effort: 'standard',
+      },
+    });
+    try {
+      const quickSwapBtn = swapRepApp.doc.createElement('button');
+      quickSwapBtn.dataset.quickSwap = 'frenchies:bm-max-hang';
+      swapRepApp.main.appendChild(quickSwapBtn);
+      quickSwapBtn.click();
+
+      swapRepApp.main.querySelector('[data-action="start"]').click();
+      for (let i = 0; i < 20; i++) {
+        if (swapRepApp.playerDialog.querySelector('#player-title')?.textContent.trim() === 'Beastmaker max hang') break;
+        if (swapRepApp.playerDialog.dataset.phase === 'prep') {
+          swapRepApp.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
+        }
+        swapRepApp.playerDialog.querySelector('[data-action="player-next"]')?.click();
+      }
+      assert.equal(swapRepApp.playerDialog.querySelector('#player-title')?.textContent.trim(), 'Beastmaker max hang');
+      assertPrepState(swapRepApp.playerDialog, 'timed bm-max-hang before swap->rep: ');
+
+      swapRepApp.playerDialog.querySelector('[data-action="player-swap"]').click();
+      const resetToRepBtn = swapRepApp.viewerDialog.querySelector('[data-apply-swap="frenchies:__reset__"]');
+      assert.ok(resetToRepBtn);
+      resetToRepBtn.click();
+      assert.equal(swapRepApp.playerDialog.querySelector('#player-title')?.textContent.trim(), 'Frenchie pull-ups');
+      assertRepsNoTimer(swapRepApp.playerDialog, 'live swap timed->rep: ');
+    } finally {
+      swapRepApp.cleanup();
+    }
+  });
+
+  it('keeps rep-based final station in reps mode on log-active-set with Finish & debrief (never radial COMPLETE/Restart)', async () => {
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        minutes: 25,
+        gear: [],
+        includedBlocks: [false, true, false],
+      },
+    });
+    try {
+      app.main.querySelector('[data-action="start"]').click();
+      for (let i = 0; i < 15; i++) {
+        const nextBtn = app.playerDialog.querySelector('[data-action="player-next"]');
+        if (nextBtn && /Finish/i.test(nextBtn.textContent || '')) break;
+        nextBtn?.click();
+      }
+      assert.equal(app.playerDialog.querySelector('#player-title')?.textContent?.trim(), 'Nordic hamstring eccentric');
+      assert.equal(app.playerDialog.dataset.phase, 'reps');
+      assert.ok(app.playerDialog.querySelector('.rep-target-panel'));
+      assert.equal(app.playerDialog.querySelector('.radial-timer'), null);
+      assert.equal(app.playerDialog.querySelector('.timer-digits'), null);
+
+      app.playerDialog.querySelector('[data-action="log-active-set"]').click();
+      assert.equal(app.playerDialog.dataset.phase, 'reps', 'rep final station must stay in reps after final log-active-set');
+      assert.ok(app.playerDialog.querySelector('.rep-target-panel'), 'rep final station must retain .rep-target-panel');
+      assert.equal(app.playerDialog.querySelector('.radial-timer'), null, 'rep final station must NOT render .radial-timer');
+      assert.equal(app.playerDialog.querySelector('.timer-digits'), null, 'rep final station must NOT render .timer-digits');
+      assert.equal(app.playerDialog.querySelector('[data-action="interval-reset"]'), null, 'rep final station must NOT render Restart');
+      const finishBtn = app.playerDialog.querySelector('[data-action="player-next"]');
+      assert.ok(finishBtn, 'Finish & debrief button must render');
+      assert.match(finishBtn.textContent, /Finish & debrief/i);
+      const hud = app.playerDialog.querySelector('#player-interval-hud');
+      assert.equal(hud.hidden, true, 'interval HUD must stay hidden in reps mode');
+
+      finishBtn.click();
+      assert.ok(app.playerDialog.querySelector('[data-action="save-debrief"]'), 'clicking Finish & debrief must open debrief');
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('clears #player-interval-hud and preserves rep controls on rep-based start-rest -> rest-skip and rest expiry', async () => {
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        minutes: 25,
+        gear: [],
+      },
+    });
+    try {
+      app.main.querySelector('[data-action="start"]').click();
+      assert.equal(app.playerDialog.dataset.phase, 'reps');
+      const hud = app.playerDialog.querySelector('#player-interval-hud');
+      assert.ok(hud, '#player-interval-hud must exist');
+      assert.equal(hud.hidden, true);
+
+      // 1. start-rest -> rest-skip
+      app.playerDialog.querySelector('[data-action="start-rest"]').click();
+      assert.equal(app.playerDialog.dataset.phase, 'rest');
+      assert.equal(hud.hidden, false);
+      assert.equal(hud.dataset.subphase, 'rest');
+      assert.match(hud.textContent, /REST/i);
+
+      app.playerDialog.querySelector('[data-action="rest-skip"]').click();
+      assert.equal(app.playerDialog.dataset.phase, 'reps');
+      assert.equal(hud.hidden, true, 'rest-skip on reps must hide #player-interval-hud');
+      assert.equal(hud.textContent, '', 'rest-skip on reps must clear #player-interval-hud text');
+      assert.doesNotMatch(hud.textContent, /REST/i);
+      assert.ok(app.playerDialog.querySelector('.rep-target-panel'), 'rest-skip must restore .rep-target-panel');
+      assert.ok(app.playerDialog.querySelector('[data-action="log-active-set"]'), 'rest-skip must preserve log-active-set');
+      assert.equal(app.playerDialog.querySelector('[data-action="player-pause"]'), null, 'rest-skip must NOT overwrite rep controls with Resume/Pause');
+      assert.equal(app.playerDialog.querySelector('.radial-timer'), null);
+      assert.equal(app.playerDialog.querySelector('.timer-digits'), null);
+
+      // 2. start-rest -> natural rest expiry
+      app.playerDialog.querySelector('[data-action="start-rest"]').click();
+      assert.equal(app.playerDialog.dataset.phase, 'rest');
+      assert.equal(hud.hidden, false);
+      const [rm, rs] = app.playerDialog.querySelector('.timer-digits').textContent.split(':').map(Number);
+      app.advanceMs((rm * 60 + rs) * 1000 + 400);
+
+      assert.equal(app.playerDialog.dataset.phase, 'reps');
+      assert.equal(hud.hidden, true, 'rest expiry on reps must hide #player-interval-hud');
+      assert.equal(hud.textContent, '', 'rest expiry on reps must clear #player-interval-hud text');
+      assert.doesNotMatch(hud.textContent, /REST/i);
+      assert.ok(app.playerDialog.querySelector('.rep-target-panel'), 'rest expiry must restore .rep-target-panel');
+      assert.ok(app.playerDialog.querySelector('[data-action="log-active-set"]'), 'rest expiry must preserve log-active-set');
+      assert.equal(app.playerDialog.querySelector('[data-action="player-pause"]'), null, 'rest expiry must NOT overwrite rep controls with Resume/Pause');
+      assert.equal(app.playerDialog.querySelector('.radial-timer'), null);
+      assert.equal(app.playerDialog.querySelector('.timer-digits'), null);
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('ignores Space in reps mode without audio/timer leaks and preserves start-rest after player-close -> player-continue', async () => {
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        minutes: 25,
+        gear: [],
+      },
+    });
+    try {
+      app.main.querySelector('[data-action="start"]').click();
+      assert.equal(app.playerDialog.dataset.phase, 'reps');
+      const audioBefore = app.audioEvents.length;
+      const timersBefore = app.activeTimers.size;
+
+      app.dispatchWindowKey(' ', 'Space');
+      app.dispatchWindowKey(' ', 'Space');
+      app.advanceMs(5000);
+
+      assert.equal(app.playerDialog.dataset.phase, 'reps');
+      assert.equal(app.audioEvents.length, audioBefore, 'Space in reps must not trigger chimes');
+      assert.equal(app.activeTimers.size, timersBefore, 'Space in reps must not spawn timers');
+      assert.ok(app.playerDialog.querySelector('.rep-target-panel'));
+      assert.ok(app.playerDialog.querySelector('[data-action="log-active-set"]'));
+      assert.equal(app.playerDialog.querySelector('.radial-timer'), null);
+      assert.equal(app.playerDialog.querySelector('.timer-digits'), null);
+
+      app.playerDialog.querySelector('[data-action="player-close"]').click();
+      app.playerDialog.querySelector('[data-action="player-continue"]').click();
+      assert.equal(app.playerDialog.dataset.phase, 'reps');
+      assert.ok(app.playerDialog.querySelector('.rep-target-panel'));
+
+      app.playerDialog.querySelector('[data-action="start-rest"]').click();
+      assert.equal(app.playerDialog.dataset.phase, 'rest');
+      const [m1, s1] = app.playerDialog.querySelector('.timer-digits').textContent.split(':').map(Number);
+      app.advanceMs(2100);
+      const [m2, s2] = app.playerDialog.querySelector('.timer-digits').textContent.split(':').map(Number);
+      assert.ok(m2 * 60 + s2 < m1 * 60 + s1, 'start-rest countdown must tick normally after Space + player-continue in reps');
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('handles applyLivePlayerSwap (wasDeduplicated/wasUnDeduplicated) and send-player-coach swaps accurately across excluded blocks and timed/rep stations', async () => {
+    const assertPrep = (dlg, msg) => {
+      assert.equal(dlg.dataset.phase, 'prep', `${msg}dataset.phase must be prep`);
+      assert.equal(dlg.querySelector('.timer-phase')?.textContent?.trim(), 'GET READY', `${msg}.timer-phase must be GET READY`);
+      assert.equal(dlg.querySelector('.timer-digits')?.textContent?.trim(), '10', `${msg}.timer-digits must start at 10`);
+      assert.equal(dlg.querySelector('.timer-ring-svg')?.getAttribute('data-mode'), 'prep', `${msg}ring svg must be prep`);
+      assert.ok(dlg.querySelector('[data-action="skip-prep"]'), `${msg}skip-prep must render`);
+    };
+
+    // 1. wasDeduplicated: burpee (multi-round rep circuit) -> bm-max-hang (single timed hang) enters 10s prep
+    const dedupApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        minutes: 35,
+        gear: ['bar', 'band', 'bm2000'],
+        sessionVariant: 'conditioning',
+        effort: 'standard',
+      },
+    });
+    try {
+      dedupApp.main.querySelector('[data-action="start"]').click();
+      dedupApp.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
+      while (!/Block 02/i.test(dedupApp.playerDialog.querySelector('.player-top .micro')?.textContent || '')) {
+        dedupApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      const swapBtn = dedupApp.doc.createElement('button');
+      swapBtn.dataset.applySwap = 'burpee:bm-max-hang';
+      swapBtn.dataset.inPlayer = '1';
+      dedupApp.viewerDialog.appendChild(swapBtn);
+      swapBtn.click();
+
+      assert.equal(dedupApp.playerDialog.querySelector('#player-title')?.textContent?.trim(), 'Beastmaker max hang');
+      assertPrep(dedupApp.playerDialog, 'wasDeduplicated -> timed prep: ');
+    } finally {
+      dedupApp.cleanup();
+    }
+
+    // 2. wasUnDeduplicated: mountain-climber-sprint:bm-max-hang -> __reset__ (timed -> timed multi-round) enters 10s prep and restores +3 rounds
+    const undedupApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        minutes: 35,
+        gear: ['bm2000', 'bar', 'band'],
+        sessionVariant: 'conditioning',
+        effort: 'standard',
+      },
+    });
+    try {
+      const quickSwapBtn = undedupApp.doc.createElement('button');
+      quickSwapBtn.dataset.quickSwap = 'mountain-climber-sprint:bm-max-hang';
+      undedupApp.main.appendChild(quickSwapBtn);
+      quickSwapBtn.click();
+
+      undedupApp.main.querySelector('[data-action="start"]').click();
+      for (let i = 0; i < 20; i++) {
+        if (undedupApp.playerDialog.querySelector('#player-title')?.textContent?.trim() === 'Beastmaker max hang') break;
+        if (undedupApp.playerDialog.dataset.phase === 'prep') {
+          undedupApp.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
+        }
+        undedupApp.playerDialog.querySelector('[data-action="player-next"]')?.click();
+      }
+      assert.equal(undedupApp.playerDialog.querySelector('#player-title')?.textContent?.trim(), 'Beastmaker max hang');
+      assertPrep(undedupApp.playerDialog, 'before wasUnDeduplicated timed->timed: ');
+      const beforeHelp = undedupApp.playerDialog.querySelector('.player-top .help')?.textContent || '';
+      const totalBefore = Number(beforeHelp.match(/Station \d+ of (\d+)/)?.[1]);
+
+      undedupApp.playerDialog.querySelector('[data-action="player-swap"]').click();
+      const resetBtn = undedupApp.viewerDialog.querySelector('[data-apply-swap="mountain-climber-sprint:__reset__"]');
+      assert.ok(resetBtn, 'must offer mountain-climber-sprint:__reset__');
+      resetBtn.click();
+
+      assert.equal(undedupApp.playerDialog.querySelector('#player-title')?.textContent?.trim(), 'Mountain climber sprint');
+      assertPrep(undedupApp.playerDialog, 'wasUnDeduplicated timed->timed: ');
+      const afterHelp = undedupApp.playerDialog.querySelector('.player-top .help')?.textContent || '';
+      const totalAfter = Number(afterHelp.match(/Station \d+ of (\d+)/)?.[1]);
+      assert.equal(totalAfter, totalBefore + 3, 'restoring 4 rounds of Mountain climber sprint must add 3 stations');
+    } finally {
+      undedupApp.cleanup();
+    }
+
+    // 3. send-player-coach with includedBlocks: [false, true, true] swaps exact active station bm-max-hang -> bm-density-hang into 10s prep
+    const coachTimedApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        climbFocus: 'fingers',
+        minutes: 45,
+        gear: ['bm2000'],
+        includedBlocks: [false, true, true],
+      },
+    });
+    try {
+      coachTimedApp.main.querySelector('[data-action="start"]').click();
+      coachTimedApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      assert.equal(coachTimedApp.playerDialog.querySelector('#player-title')?.textContent?.trim(), 'Beastmaker max hang');
+      assertPrep(coachTimedApp.playerDialog, 'before coach timed swap: ');
+
+      coachTimedApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      coachTimedApp.playerDialog.querySelector('#player-coach-input').value = 'This hurts a joint, swap to a safer exercise';
+      coachTimedApp.playerDialog.querySelector('[data-action="send-player-coach"]').click();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+
+      assert.equal(coachTimedApp.playerDialog.querySelector('#player-title')?.textContent?.trim(), 'Beastmaker density hang');
+      assertPrep(coachTimedApp.playerDialog, 'send-player-coach bm-max-hang -> bm-density-hang: ');
+    } finally {
+      coachTimedApp.cleanup();
+    }
+
+    // 4. send-player-coach on rep-based Cat-cow swaps to Open book and stays in reps without timer
+    const coachRepApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        minutes: 25,
+        gear: [],
+      },
+    });
+    try {
+      coachRepApp.main.querySelector('[data-action="start"]').click();
+      assert.equal(coachRepApp.playerDialog.querySelector('#player-title')?.textContent?.trim(), 'Cat-cow');
+      assert.equal(coachRepApp.playerDialog.dataset.phase, 'reps');
+
+      coachRepApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      coachRepApp.playerDialog.querySelector('#player-coach-input').value = 'This hurts a joint, swap to a safer exercise';
+      coachRepApp.playerDialog.querySelector('[data-action="send-player-coach"]').click();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+
+      assert.equal(coachRepApp.playerDialog.querySelector('#player-title')?.textContent?.trim(), 'Open book');
+      assert.equal(coachRepApp.playerDialog.dataset.phase, 'reps');
+      assert.ok(coachRepApp.playerDialog.querySelector('.rep-target-panel'));
+      assert.equal(coachRepApp.playerDialog.querySelector('.radial-timer'), null);
+      assert.equal(coachRepApp.playerDialog.querySelector('.timer-digits'), null);
+    } finally {
+      coachRepApp.cleanup();
+    }
+  });
+
+  it('clears coachAddedExercises on gear/equip-prompt toggles, keeps added targetSets in #player, and avoids rest/prep on done [data-log-set]', async () => {
+    // 1. Finding #2: coachAddedExercises must not leak through #customize-drawer or #equip-prompt
+    const leakApp = await bootAppHarness({
+      hash: '#today',
+      withEquipPrompt: true,
+      setup: {
+        plan: 'cali',
+        minutes: 30,
+        gear: ['box'],
+      },
+    });
+    try {
+      const coachForm = leakApp.main.querySelector('form[data-coach-form="home"]');
+      const coachInput = leakApp.main.querySelector('#coach-input');
+      coachInput.value = 'Add a plyo box exercise';
+      coachForm.dispatchEvent({ type: 'submit', preventDefault() {} });
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      const addedTodayTitles = [...leakApp.main.querySelectorAll('.metro-node b')].map((el) => el.textContent.trim());
+      assert.equal(addedTodayTitles.some((t) => /\bbox\b/i.test(t)), true, `expected box exercise on #today; got ${addedTodayTitles.join(', ')}`);
+
+      // Toggling box off in #customize-drawer removes coach-added box exercise
+      leakApp.main.querySelector('[data-action="toggle-customize"]').click();
+      leakApp.main.querySelector('[data-gear="box"]').click();
+      const afterGearOffTitles = [...leakApp.main.querySelectorAll('.metro-node b')].map((el) => el.textContent.trim());
+      assert.equal(afterGearOffTitles.some((t) => /\bbox\b/i.test(t)), false, `box leaked after toggling gear off: ${afterGearOffTitles.join(', ')}`);
+
+      // Re-add via Coach, then switch to Bodyweight only in #equip-prompt before starting
+      leakApp.main.querySelector('#coach-input').value = 'Add a plyo box exercise';
+      leakApp.main.querySelector('form[data-coach-form="home"]').dispatchEvent({ type: 'submit', preventDefault() {} });
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      const readdedTitles = [...leakApp.main.querySelectorAll('.metro-node b')].map((el) => el.textContent.trim());
+      assert.equal(readdedTitles.some((t) => /\bbox\b/i.test(t)), true);
+
+      leakApp.main.querySelector('[data-action="start"]').click();
+      const equipPrompt = leakApp.doc.querySelector('#equip-prompt');
+      assert.equal(equipPrompt.open, true);
+      equipPrompt.querySelector('[data-prompt-mode="bodyweight"]').click();
+      equipPrompt.querySelector('[data-action="confirm-start"]').click();
+      assert.equal(leakApp.playerDialog.open, true);
+
+      const visitedTitles = [];
+      for (let i = 0; i < 20; i++) {
+        if (leakApp.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        visitedTitles.push(leakApp.playerDialog.querySelector('#player-title')?.textContent?.trim() || '');
+        leakApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.equal(visitedTitles.some((t) => /\bbox\b/i.test(t)), false, `unexpected box station in BW #player: ${visitedTitles.join(', ')}`);
+    } finally {
+      leakApp.cleanup();
+    }
+
+    // 2. Finding #3: Action Mode Coach adding a multi-set timed drill renders >= 2 set rows with holdSec inputs
+    const addApp = await bootAppHarness({
+      hash: '#today',
+      setup: { plan: 'cali', minutes: 25, gear: ['box'] },
+    });
+    try {
+      addApp.main.querySelector('[data-action="start"]').click();
+      addApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      addApp.playerDialog.querySelector('#player-coach-input').value = 'Add lateral box step-over to this session';
+      addApp.playerDialog.querySelector('[data-action="send-player-coach"]').click();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+
+      for (let i = 0; i < 30; i++) {
+        if (/Lateral box step-over/i.test(addApp.playerDialog.querySelector('#player-title')?.textContent || '')) break;
+        if (addApp.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        addApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(addApp.playerDialog.querySelector('#player-title')?.textContent || '', /Lateral box step-over/i);
+      const setRows = addApp.playerDialog.querySelectorAll('[data-log-set]');
+      assert.ok(setRows.length >= 2, `expected >= 2 set rows for box-lateral-step-over, got ${setRows.length}`);
+      assert.ok(addApp.playerDialog.querySelector('[data-step*="holdSec"]'), 'timed added drill must render holdSec inputs');
+    } finally {
+      addApp.cleanup();
+    }
+
+    // 3. Finding #5: [data-log-set] on completed final timed station (mode === 'done') must stay 'done'
+    const doneApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        minutes: 20,
+        gear: [],
+        includedBlocks: [false, false, true],
+      },
+    });
+    try {
+      doneApp.main.querySelector('[data-action="start"]').click();
+      for (let i = 0; i < 10; i++) {
+        if (doneApp.playerDialog.querySelector('.station-num')?.textContent?.includes('of 3')) break;
+      }
+      // Step to the final timed station
+      for (let i = 0; i < 6; i++) {
+        const help = doneApp.playerDialog.querySelector('.player-top .help')?.textContent || '';
+        const m = help.match(/Station (\d+) of (\d+)/);
+        if (m && m[1] === m[2]) break;
+        doneApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      // Advance through prep + work until mode === 'done'
+      if (doneApp.playerDialog.dataset.phase === 'prep') {
+        doneApp.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
+      }
+      if (doneApp.playerDialog.dataset.phase === 'work') {
+        doneApp.advanceMs(250_000);
+      }
+      assert.equal(doneApp.playerDialog.dataset.phase, 'done');
+      doneApp.playerDialog.querySelector('[data-log-set="0"]')?.click();
+      assert.equal(doneApp.playerDialog.dataset.phase, 'done', 'checking [data-log-set] on completed final station must not enter rest');
+      doneApp.advanceMs(120_000);
+      assert.equal(doneApp.playerDialog.dataset.phase, 'done', 'advancing time after [data-log-set] on done station must not restart prep');
+    } finally {
+      doneApp.cleanup();
+    }
+  });
+
+  it('clears coachAddedExercises on build_tailored_session & saveProfileFromForm, and updates final-station player-next label on send-player-coach add', async () => {
+    // 1. Finding #3: Home Coach build_tailored_session plan switch & #modal-profile-form / #program-profile-form clear coachAddedExercises
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        minutes: 30,
+        gear: ['box'],
+      },
+    });
+    try {
+      const submitCoach = async (text) => {
+        app.main.querySelector('#coach-input').value = text;
+        app.main.querySelector('form[data-coach-form="home"]').dispatchEvent({ type: 'submit', preventDefault() {} });
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+      };
+      const todayTitles = () => [...app.main.querySelectorAll('.metro-node b')].map((el) => el.textContent.trim());
+
+      await submitCoach('Add a plyo box exercise');
+      await submitCoach('Add a bicycle crunch');
+      assert.equal(todayTitles().some((t) => /\bbox\b/i.test(t)), true);
+      assert.equal(todayTitles().some((t) => /Bicycle crunch/i.test(t)), true);
+
+      // Switching plan via build_tailored_session clears coachAddedExercises (running session doesn't include Bicycle crunch or Box squat)
+      await submitCoach('Build a 30 min running session');
+      const runTitles = todayTitles();
+      assert.equal(runTitles.some((t) => /Box step-up|Box squat/i.test(t)), false, `Box exercise leaked into running session: ${runTitles.join(', ')}`);
+      assert.equal(runTitles.some((t) => /Bicycle crunch/i.test(t)), false, `Bicycle crunch leaked into running session: ${runTitles.join(', ')}`);
+
+      // Switching gear back must NOT resurrect cleared coachAddedExercises
+      await submitCoach('Use plyo box today');
+      const backTitles = todayTitles();
+      assert.equal(backTitles.some((t) => /Bicycle crunch/i.test(t)), false, `old Bicycle crunch resurrected: ${backTitles.join(', ')}`);
+
+      // Re-add Push-up in running session, then submit #modal-profile-form with climbing plan & box unchecked
+      await submitCoach('Add a push-up');
+      assert.equal(todayTitles().some((t) => /^Push-up$/i.test(t)), true);
+
+      app.doc.querySelector('[data-action="open-profile"]').click();
+      const modalForm = app.viewerDialog.querySelector('#modal-profile-form');
+      assert.ok(modalForm, '#modal-profile-form must open');
+      const boxCb = modalForm.querySelector('input[name="equipment"][value="box"]');
+      if (boxCb) boxCb.checked = false;
+      const planSelect = modalForm.querySelector('select[name="primaryPlan"]');
+      if (planSelect) planSelect.value = 'run';
+      modalForm.dispatchEvent({ type: 'submit', preventDefault() {} });
+
+      const afterModalTitles = todayTitles();
+      assert.equal(afterModalTitles.some((t) => /^Push-up$/i.test(t)), false, `Push-up leaked across #modal-profile-form save: ${afterModalTitles.join(', ')}`);
+
+      // Re-add Push-up, then navigate to #program and submit #program-profile-form
+      await submitCoach('Add a push-up');
+      assert.equal(todayTitles().some((t) => /^Push-up$/i.test(t)), true);
+      app.setHash('#program');
+      const progForm = app.main.querySelector('#program-profile-form');
+      assert.ok(progForm, '#program-profile-form must render on #program');
+      const progPlanSelect = progForm.querySelector('select[name="primaryPlan"]');
+      if (progPlanSelect) progPlanSelect.value = 'run';
+      progForm.dispatchEvent({ type: 'submit', preventDefault() {} });
+      app.setHash('#today');
+      const afterProgTitles = todayTitles();
+      assert.equal(afterProgTitles.some((t) => /^Push-up$/i.test(t)), false, `Push-up leaked across #program-profile-form save: ${afterProgTitles.join(', ')}`);
+    } finally {
+      app.cleanup();
+    }
+
+    // 2. Finding #4: Action Mode send-player-coach adding a station on the final station updates [data-action="player-next"]
+    const playerApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        minutes: 20,
+        gear: [],
+        includedBlocks: [false, false, true],
+      },
+    });
+    try {
+      playerApp.main.querySelector('[data-action="start"]').click();
+      for (let i = 0; i < 6; i++) {
+        const help = playerApp.playerDialog.querySelector('.player-top .help')?.textContent || '';
+        const m = help.match(/Station (\d+) of (\d+)/);
+        if (m && m[1] === m[2]) break;
+        playerApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      const nextBtnBefore = playerApp.playerDialog.querySelector('[data-action="player-next"]');
+      assert.match(nextBtnBefore?.textContent || '', /Finish & debrief/i);
+
+      playerApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      playerApp.playerDialog.querySelector('#player-coach-input').value = 'Add a jump squat';
+      playerApp.playerDialog.querySelector('[data-action="send-player-coach"]').click();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+
+      const helpAfter = playerApp.playerDialog.querySelector('.player-top .help')?.textContent || '';
+      const mAfter = helpAfter.match(/Station (\d+) of (\d+)/);
+      assert.ok(mAfter && Number(mAfter[1]) < Number(mAfter[2]), `expected non-final station counter, got "${helpAfter}"`);
+      const nextBtnAfter = playerApp.playerDialog.querySelector('[data-action="player-next"]');
+      assert.match(nextBtnAfter?.textContent || '', /Next station/i);
+      assert.doesNotMatch(nextBtnAfter?.textContent || '', /Finish & debrief/i);
+
+      // Clicking player-next must advance to the newly added station instead of opening debrief
+      nextBtnAfter.click();
+      assert.equal(playerApp.playerDialog.querySelector('[data-action="save-debrief"]'), null);
+      assert.match(playerApp.playerDialog.querySelector('#player-title')?.textContent || '', /jump squat/i);
+    } finally {
+      playerApp.cleanup();
+    }
+  });
+
+  it('clears coachAddedExercises, coachStationOverrides, manualSwaps and syncs sessionEquipment/sessionGearMode on #import-backup-input and Cmd+K switchers', async () => {
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        minutes: 35,
+        gear: ['box', 'bm2000'],
+      },
+    });
+    try {
+      const submitCoach = async (text) => {
+        app.main.querySelector('#coach-input').value = text;
+        app.main.querySelector('form[data-coach-form="home"]').dispatchEvent({ type: 'submit', preventDefault() {} });
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+      };
+      const todayTitles = () => [...app.main.querySelectorAll('.metro-node b')].map((el) => el.textContent.trim());
+
+      // Populate coachAddedExercises + manualSwaps on box session
+      await submitCoach('Add a box squat');
+      await submitCoach('Add a bicycle crunch');
+      assert.equal(todayTitles().some((t) => /Box squat/i.test(t)), true);
+      assert.equal(todayTitles().some((t) => /Bicycle crunch/i.test(t)), true);
+
+      const quickSwap = app.main.querySelector('[data-quick-swap]');
+      if (quickSwap) quickSwap.click();
+
+      // Switch to #progress and import a bodyweight-only backup ({ primaryPlan: 'cali', gear: [], sessionMinutes: 30 })
+      const restoredProfile = createDefaultProfile({ primaryPlan: 'cali', equipment: [], sessionMinutes: 30 });
+      const backupJson = exportBackup({
+        profile: restoredProfile,
+        mesocycle: generateMesocycle(restoredProfile, [], Date.now()),
+        sessions: [],
+      });
+
+      app.setHash('#progress');
+      const importInput = app.main.querySelector('#import-backup-input');
+      assert.ok(importInput, '#import-backup-input must render on #progress');
+      importInput.files = [{ text: async () => backupJson }];
+      importInput.dispatchEvent({ type: 'change', target: importInput });
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+
+      const savedSetup = JSON.parse(app.store.get('fieldwork.setup') || '{}');
+      assert.deepEqual(savedSetup.sessionEquipment, []);
+      assert.equal(savedSetup.sessionGearMode, 'bodyweight');
+      assert.equal(savedSetup.activeBoardView, null);
+      assert.equal(savedSetup.minutes, 30);
+
+      app.setHash('#today');
+      const restoredTitles = todayTitles();
+      assert.equal(restoredTitles.some((t) => /Bicycle crunch/i.test(t)), false, `stale coachAddedExercises leaked: ${restoredTitles.join(', ')}`);
+      assert.equal(restoredTitles.some((t) => /\bbox\b/i.test(t)), false, `stale box exercise leaked into BW backup: ${restoredTitles.join(', ')}`);
+
+      // Cmd+K Discipline & Finger Protocol quick-switchers also clear coachAddedExercises & manualSwaps
+      await submitCoach('Add a bicycle crunch');
+      assert.equal(todayTitles().some((t) => /Bicycle crunch/i.test(t)), true);
+      app.doc.querySelector('[data-action="open-cmdk"]').click();
+      const cmdkInput = app.cmdkDialog.querySelector('#cmdk-input');
+      cmdkInput.value = 'Running';
+      cmdkInput.dispatchEvent({ type: 'input', target: cmdkInput });
+      const runOpt = [...app.cmdkDialog.querySelectorAll('[data-cmdk-idx]')].find((b) => /Running/i.test(b.textContent));
+      assert.ok(runOpt, 'Cmd+K must show Running discipline option');
+      runOpt.click();
+      assert.equal(todayTitles().some((t) => /Bicycle crunch/i.test(t)), false, 'Cmd+K Discipline switch must clear coachAddedExercises');
+
+      await submitCoach('Add a bicycle crunch');
+      assert.equal(todayTitles().some((t) => /Bicycle crunch/i.test(t)), true);
+      app.doc.querySelector('[data-action="open-cmdk"]').click();
+      const cmdkInput2 = app.cmdkDialog.querySelector('#cmdk-input');
+      cmdkInput2.value = 'Max force';
+      cmdkInput2.dispatchEvent({ type: 'input', target: cmdkInput2 });
+      const fingerOpt = [...app.cmdkDialog.querySelectorAll('[data-cmdk-idx]')].find(
+        (b) => /Finger Protocol/i.test(b.textContent) && /Max force/i.test(b.textContent),
+      );
+      assert.ok(fingerOpt, 'Cmd+K must show Finger Protocol option');
+      fingerOpt.click();
+      assert.equal(todayTitles().some((t) => /Bicycle crunch/i.test(t)), false, 'Cmd+K Finger Protocol switch must clear coachAddedExercises');
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('syncs sessionEquipment & inserts added stations on send-player-coach cross-board negation, and renders load steppers/pills for Coach-added weighted drills', async () => {
+    // 1. Gap #1: Action Mode send-player-coach cross-board negation + add ("No bm1000, add a Beastmaker 2000 hang")
+    const crossApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        minutes: 35,
+        gear: ['bm1000'],
+      },
+    });
+    try {
+      crossApp.main.querySelector('[data-action="start"]').click();
+      assert.equal(crossApp.playerDialog.open, true);
+
+      // Advance to Beastmaker ramp hang (Station 7 of 19 · Beastmaker 1000)
+      for (let i = 0; i < 10; i++) {
+        if (/Beastmaker ramp hang/i.test(crossApp.playerDialog.querySelector('#player-title')?.textContent || '')) break;
+        crossApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(crossApp.playerDialog.querySelector('#player-title')?.textContent || '', /Beastmaker ramp hang/i);
+      const beforeHelp = crossApp.playerDialog.querySelector('.player-top .help')?.textContent || '';
+      assert.match(beforeHelp, /Station 7 of 19 · Beastmaker 1000/);
+
+      crossApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      crossApp.playerDialog.querySelector('#player-coach-input').value = 'No bm1000, add a Beastmaker 2000 hang';
+      crossApp.playerDialog.querySelector('[data-action="send-player-coach"]').click();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+
+      const savedSetup = JSON.parse(crossApp.store.get('fieldwork.setup') || '{}');
+      assert.equal(savedSetup.sessionGearMode, 'equipment');
+      assert.equal(savedSetup.sessionEquipment.includes('bm1000'), false);
+      assert.equal(savedSetup.sessionEquipment.includes('bm2000'), true);
+      assert.equal(savedSetup.activeBoardView, '2000');
+
+      const afterHelp = crossApp.playerDialog.querySelector('.player-top .help')?.textContent || '';
+      assert.match(afterHelp, /Station 7 of 20 · Beastmaker 2000/);
+      assert.doesNotMatch(afterHelp, /Beastmaker 1000/);
+      const progWidth = crossApp.playerDialog.querySelector('.session-progress i')?.style?.width || '';
+      assert.equal(progWidth, '35%');
+
+      // Step through remaining stations: none should show Beastmaker 1000, and Feet-assisted board hang (Beastmaker 2000) should appear
+      const visitedRemaining = [];
+      for (let i = 0; i < 16; i++) {
+        if (crossApp.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        visitedRemaining.push({
+          title: crossApp.playerDialog.querySelector('#player-title')?.textContent?.trim() || '',
+          help: crossApp.playerDialog.querySelector('.player-top .help')?.textContent?.trim() || '',
+        });
+        crossApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.equal(
+        visitedRemaining.some((s) => /Beastmaker 1000/i.test(s.help)),
+        false,
+        `stale Beastmaker 1000 station leaked: ${JSON.stringify(visitedRemaining)}`,
+      );
+      assert.equal(
+        visitedRemaining.some((s) => /Feet-assisted board hang/i.test(s.title) && /Beastmaker 2000/i.test(s.help)),
+        true,
+        `expected added Feet-assisted board hang (Beastmaker 2000) in remaining stations: ${JSON.stringify(visitedRemaining)}`,
+      );
+    } finally {
+      crossApp.cleanup();
+    }
+
+    // 2. Gap #3: Coach-added kettlebell/dumbbell/plate/pulley drills render .finger-specs, loadKg stepper, and .discrete-load-pills in #player
+    const loadApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        minutes: 25,
+        gear: [],
+      },
+    });
+    try {
+      const submitHomeCoach = async (text) => {
+        loadApp.main.querySelector('#coach-input').value = text;
+        loadApp.main.querySelector('form[data-coach-form="home"]').dispatchEvent({ type: 'submit', preventDefault() {} });
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+      };
+      await submitHomeCoach('Add a kettlebell swing');
+      await submitHomeCoach('Add a dumbbell floor press');
+      await submitHomeCoach('Add a weight plate squat');
+      await submitHomeCoach('Add a pulley lat pulldown');
+
+      loadApp.main.querySelector('[data-action="start"]').click();
+      const foundWeighted = new Map();
+      for (let i = 0; i < 25; i++) {
+        if (loadApp.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        const title = loadApp.playerDialog.querySelector('#player-title')?.textContent?.trim() || '';
+        if (/Kettlebell swing|Dumbbell floor press|Plate front squat|Kneeling lat pulldown/i.test(title)) {
+          const fingerSpecs = loadApp.playerDialog.querySelector('.finger-specs')?.textContent?.trim() || '';
+          const loadInput = loadApp.playerDialog.querySelector('input[data-input="0:loadKg"]');
+          const loadPills = loadApp.playerDialog.querySelectorAll('.discrete-load-pills [data-set-load]');
+          foundWeighted.set(title, {
+            fingerSpecs,
+            hasLoadInput: Boolean(loadInput),
+            loadPillCount: loadPills.length,
+          });
+        }
+        loadApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.equal(foundWeighted.size, 4, `expected all 4 Coach-added weighted stations in #player, got ${JSON.stringify([...foundWeighted.entries()])}`);
+      for (const [title, info] of foundWeighted.entries()) {
+        assert.ok(info.fingerSpecs.length > 0, `${title} missing .finger-specs load badge`);
+        assert.equal(info.hasLoadInput, true, `${title} missing loadKg input`);
+        assert.ok(info.loadPillCount >= 2, `${title} missing .discrete-load-pills (${info.loadPillCount})`);
+      }
+    } finally {
+      loadApp.cleanup();
+    }
+  });
+
+  it('updates #player DOM, draft, and reply on Too hard dose adjustment and avoids staleIndices consuming added exercises on No box, add kettlebell swing', async () => {
+    // 1a. Gap #2 on 1-set rep-based weighted drill (kb-goblet-squat): keeps 1 set, updates RPE 6.5, .rep-target-panel, .finger-specs, loadKg, reply, and saves draft
+    const doseApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        minutes: 35,
+        gear: ['kettlebells'],
+        effort: 'hard',
+      },
+    });
+    try {
+      doseApp.main.querySelector('[data-action="start"]').click();
+      while (!/Kettlebell goblet squat/i.test(doseApp.playerDialog.querySelector('#player-title')?.textContent || '')) {
+        if (doseApp.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        doseApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(doseApp.playerDialog.querySelector('#player-title')?.textContent || '', /Kettlebell goblet squat/i);
+      const setsBefore = doseApp.playerDialog.querySelectorAll('.set-row').length;
+      assert.equal(setsBefore, 1);
+      assert.equal(doseApp.playerDialog.querySelector('input[data-input="0:loadKg"]')?.value, '20');
+
+      doseApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      [...doseApp.playerDialog.querySelectorAll('.coach-chip-btn')]
+        .find((b) => b.dataset.playerCoachPrompt === 'This feels too hard, scale it down')
+        .click();
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+
+      const replyText = doseApp.playerDialog.querySelector('.player-coach-reply')?.textContent || '';
+      assert.match(replyText, /Adjusted Kettlebell goblet squat \(target RPE 6\.5\)/i);
+      const setsAfter = doseApp.playerDialog.querySelectorAll('.set-row').length;
+      assert.equal(setsAfter, 1, '1-set station must remain 1 set on Too hard');
+      assert.equal(doseApp.playerDialog.querySelector('input[data-rpe-slider]')?.value, '6.5');
+      assert.equal(doseApp.playerDialog.querySelector('.rpe-slider-wrap strong')?.textContent, 'RPE 6.5');
+      assert.match(doseApp.playerDialog.querySelector('.rep-target-panel .timer-phase')?.textContent || '', /SET 1 OF 1/);
+      assert.match(doseApp.playerDialog.querySelector('.rep-target-panel .help')?.textContent || '', /Target RPE 6\.5/);
+      assert.match(doseApp.playerDialog.querySelector('.finger-specs')?.textContent || '', /20 kg KB/);
+      assert.equal(doseApp.playerDialog.querySelector('input[data-input="0:loadKg"]')?.value, '20');
+
+      const draft = JSON.parse(doseApp.store.get('fieldwork.activeDraft') || '{}');
+      const activeDraftSets = draft.setsByIdx?.[draft.i] || [];
+      assert.equal(activeDraftSets.length, 1);
+      assert.equal(activeDraftSets[0]?.rpe, 6.5);
+    } finally {
+      doseApp.cleanup();
+    }
+
+    // 1b. Gap #2 on multi-set station (Beastmaker ramp hang, 3 sets -> 2 sets) reduces .set-row count, updates RPE & draft
+    const multiSetApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        minutes: 35,
+        gear: ['bm1000'],
+      },
+    });
+    try {
+      multiSetApp.main.querySelector('[data-action="start"]').click();
+      while (!/Beastmaker ramp hang/i.test(multiSetApp.playerDialog.querySelector('#player-title')?.textContent || '')) {
+        if (multiSetApp.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        multiSetApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(multiSetApp.playerDialog.querySelector('#player-title')?.textContent || '', /Beastmaker ramp hang/i);
+      assert.equal(multiSetApp.playerDialog.querySelectorAll('.set-row').length, 3);
+
+      multiSetApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      [...multiSetApp.playerDialog.querySelectorAll('.coach-chip-btn')]
+        .find((b) => b.dataset.playerCoachPrompt === 'This feels too hard, scale it down')
+        .click();
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+
+      assert.match(multiSetApp.playerDialog.querySelector('.player-coach-reply')?.textContent || '', /Adjusted Beastmaker ramp hang \(target RPE 6\.5\)/i);
+      assert.equal(multiSetApp.playerDialog.querySelectorAll('.set-row').length, 2);
+      assert.equal(multiSetApp.playerDialog.querySelector('input[data-rpe-slider]')?.value, '6.5');
+      assert.equal(multiSetApp.playerDialog.querySelector('.rpe-slider-wrap strong')?.textContent, 'RPE 6.5');
+
+      const multiDraft = JSON.parse(multiSetApp.store.get('fieldwork.activeDraft') || '{}');
+      assert.equal(multiDraft.setsByIdx?.[multiDraft.i]?.length, 2);
+      assert.equal(multiDraft.setsByIdx?.[multiDraft.i]?.[0]?.rpe, 6.5);
+    } finally {
+      multiSetApp.cleanup();
+    }
+
+    // Also verify adjust_station_dose with DeepSeek tool call updating targetLoadKg refreshes .finger-specs, loadKg, discrete pills, and .rep-target-panel
+    const savedFetch = globalThis.fetch;
+    const loadCoachApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        minutes: 35,
+        gear: ['kettlebells'],
+        effort: 'hard',
+      },
+      extraStorage: {
+        'fieldwork.coach.settings': { apiKey: 'test-key', model: 'deepseek-chat', baseUrl: 'https://api.deepseek.com/v1' },
+      },
+    });
+    try {
+      let turnRound = 0;
+      globalThis.fetch = async () => {
+        turnRound += 1;
+        const payload =
+          turnRound === 1
+            ? {
+                model: 'deepseek-chat',
+                choices: [{
+                  message: {
+                    content: '',
+                    tool_calls: [{
+                      id: 'call_load_1',
+                      function: {
+                        name: 'adjust_station_dose',
+                        arguments: JSON.stringify({ sets: 2, targetRpe: 6.5, targetLoadKg: 12, reason: 'Drop to 12 kg KB' }),
+                      },
+                    }],
+                  },
+                }],
+              }
+            : {
+                model: 'deepseek-chat',
+                choices: [{ message: { content: 'Dropped to 12 kg KB for 2 sets at RPE 6.5.' } }],
+              };
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify(payload),
+          json: async () => payload,
+        };
+      };
+      loadCoachApp.main.querySelector('[data-action="start"]').click();
+      while (!/Kettlebell goblet squat/i.test(loadCoachApp.playerDialog.querySelector('#player-title')?.textContent || '')) {
+        loadCoachApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      loadCoachApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      loadCoachApp.playerDialog.querySelector('#player-coach-input').value = 'Drop weight to 12 kg';
+      loadCoachApp.playerDialog.querySelector('[data-action="send-player-coach"]').click();
+      for (let i = 0; i < 16; i++) await Promise.resolve();
+
+      assert.equal(loadCoachApp.playerDialog.querySelectorAll('.set-row').length, 2);
+      assert.equal(loadCoachApp.playerDialog.querySelector('input[data-input="0:loadKg"]')?.value, '12');
+      assert.match(loadCoachApp.playerDialog.querySelector('.finger-specs')?.textContent || '', /12 kg KB/);
+      assert.match(loadCoachApp.playerDialog.querySelector('.rep-target-panel .help')?.textContent || '', /\+12 kg · Target RPE 6\.5/);
+      const activePill = loadCoachApp.playerDialog.querySelector('.discrete-load-pills .rpe-pill.on');
+      assert.equal(activePill?.dataset?.setLoad, '0:12');
+      const savedDraft = JSON.parse(loadCoachApp.store.get('fieldwork.activeDraft') || '{}');
+      assert.equal(savedDraft.setsByIdx?.[savedDraft.i]?.[0]?.loadKg, 12);
+    } finally {
+      globalThis.fetch = savedFetch;
+      loadCoachApp.cleanup();
+    }
+
+    // 2. Gap #3: "No box, add a kettlebell swing" on Station 1 of a box session updates 24 -> 25 and inserts kb-swing cleanly
+    const boxApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        minutes: 35,
+        gear: ['box'],
+      },
+    });
+    try {
+      boxApp.main.querySelector('[data-action="start"]').click();
+      const beforeHelp = boxApp.playerDialog.querySelector('.player-top .help')?.textContent || '';
+      assert.match(beforeHelp, /Station 1 of 24 · Bodyweight/);
+
+      boxApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      boxApp.playerDialog.querySelector('#player-coach-input').value = 'No box, add a kettlebell swing';
+      boxApp.playerDialog.querySelector('[data-action="send-player-coach"]').click();
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+
+      const afterHelp = boxApp.playerDialog.querySelector('.player-top .help')?.textContent || '';
+      assert.match(afterHelp, /Station 1 of 25 · Bodyweight/, `expected Station 1 of 25, got "${afterHelp}"`);
+
+      const savedSetup = JSON.parse(boxApp.store.get('fieldwork.setup') || '{}');
+      assert.equal(savedSetup.sessionEquipment.includes('box'), false);
+      assert.equal(savedSetup.sessionEquipment.includes('kettlebells'), true);
+
+      const visited = [];
+      for (let i = 0; i < 30; i++) {
+        if (boxApp.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        visited.push({
+          title: boxApp.playerDialog.querySelector('#player-title')?.textContent?.trim() || '',
+          help: boxApp.playerDialog.querySelector('.player-top .help')?.textContent?.trim() || '',
+        });
+        boxApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.equal(visited.length, 25);
+      assert.equal(visited.some((s) => /Plyo box/i.test(s.help)), false, 'stale box stations must be replaced');
+      assert.equal(visited.some((s) => /Kettlebell swing/i.test(s.title)), true, 'Kettlebell swing must be inserted');
+    } finally {
+      boxApp.cleanup();
+    }
+  });
+
+  it('preserves Coach-added stations across Too hard & Pain-swap in #player and syncs .stage-target-line on sets & hangboard load', async () => {
+    // 1. #player Add kettlebell swing -> navigate to it -> Too hard -> Pain safe swap (never duplicates or hits Child's pose)
+    const kbApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        minutes: 35,
+        gear: ['box'],
+      },
+    });
+    try {
+      kbApp.main.querySelector('[data-action="start"]').click();
+      kbApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      kbApp.playerDialog.querySelector('#player-coach-input').value = 'Add a kettlebell swing';
+      kbApp.playerDialog.querySelector('[data-action="send-player-coach"]').click();
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+
+      assert.match(kbApp.playerDialog.querySelector('.player-top .help')?.textContent || '', /Station 1 of 25/);
+
+      while (!/Kettlebell swing/i.test(kbApp.playerDialog.querySelector('#player-title')?.textContent || '')) {
+        if (kbApp.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        kbApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(kbApp.playerDialog.querySelector('#player-title')?.textContent || '', /Kettlebell swing/i);
+      const setsBefore = kbApp.playerDialog.querySelectorAll('.set-row').length;
+      assert.equal(setsBefore, 2);
+
+      // Click "Too hard" on Coach-added Kettlebell swing
+      if (!kbApp.playerDialog.querySelector('.player-coach-sheet')) {
+        kbApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      }
+      [...kbApp.playerDialog.querySelectorAll('.coach-chip-btn')]
+        .find((b) => b.dataset.playerCoachPrompt === 'This feels too hard, scale it down')
+        .click();
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+
+      const tooHardReply = kbApp.playerDialog.querySelector('.player-coach-reply')?.textContent || '';
+      assert.match(tooHardReply, /Adjusted Kettlebell swing \(target RPE 6\.5\)/i);
+      assert.doesNotMatch(tooHardReply, /Child/i);
+      assert.equal(kbApp.playerDialog.querySelectorAll('.set-row').length, 1);
+      assert.equal(kbApp.playerDialog.querySelector('input[data-rpe-slider]')?.value, '6.5');
+      assert.match(kbApp.playerDialog.querySelector('.stage-target-line')?.textContent || '', /1 × /);
+
+      // Click "Pain — safe swap" on Coach-added Kettlebell swing
+      [...kbApp.playerDialog.querySelectorAll('.coach-chip-btn')]
+        .find((b) => b.dataset.playerCoachPrompt === 'This hurts a joint, swap to a safer exercise')
+        .click();
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+
+      const swapReply = kbApp.playerDialog.querySelector('.player-coach-reply')?.textContent || '';
+      assert.doesNotMatch(swapReply, /undefined/i);
+      const swappedTitle = kbApp.playerDialog.querySelector('#player-title')?.textContent?.trim() || '';
+      assert.notEqual(swappedTitle, 'Kettlebell swing');
+      assert.ok(swappedTitle.length > 0);
+      assert.match(swapReply, new RegExp(swappedTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
+    } finally {
+      kbApp.cleanup();
+    }
+
+    // 2. Run bodyweight -> #player "Add a box jump" -> navigate to Box jump (60 cm) -> "Too hard"
+    const boxJumpApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'run',
+        minutes: 35,
+        gear: [],
+      },
+    });
+    try {
+      boxJumpApp.main.querySelector('[data-action="start"]').click();
+      boxJumpApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      boxJumpApp.playerDialog.querySelector('#player-coach-input').value = 'Add a box jump';
+      boxJumpApp.playerDialog.querySelector('[data-action="send-player-coach"]').click();
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+
+      while (!/Box jump/i.test(boxJumpApp.playerDialog.querySelector('#player-title')?.textContent || '')) {
+        if (boxJumpApp.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        boxJumpApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(boxJumpApp.playerDialog.querySelector('#player-title')?.textContent || '', /Box jump/i);
+      const boxSetsBefore = boxJumpApp.playerDialog.querySelectorAll('.set-row').length;
+      assert.ok(boxSetsBefore >= 2);
+
+      if (!boxJumpApp.playerDialog.querySelector('.player-coach-sheet')) {
+        boxJumpApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      }
+      [...boxJumpApp.playerDialog.querySelectorAll('.coach-chip-btn')]
+        .find((b) => b.dataset.playerCoachPrompt === 'This feels too hard, scale it down')
+        .click();
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+
+      const bjReply = boxJumpApp.playerDialog.querySelector('.player-coach-reply')?.textContent || '';
+      assert.match(bjReply, /Adjusted Box jump/i);
+      assert.doesNotMatch(bjReply, /Child/i);
+      assert.equal(boxJumpApp.playerDialog.querySelectorAll('.set-row').length, boxSetsBefore - 1);
+      assert.match(boxJumpApp.playerDialog.querySelector('.stage-target-line')?.textContent || '', new RegExp(`${boxSetsBefore - 1} × `));
+    } finally {
+      boxJumpApp.cleanup();
+    }
+
+    // 3. Gap #2 DOM check: Beastmaker ramp hang "Too hard" syncs .stage-target-line set count with .set-row & #player-interval-hud
+    const rampApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        minutes: 35,
+        gear: ['bm1000', 'box'],
+      },
+    });
+    try {
+      rampApp.main.querySelector('[data-action="start"]').click();
+      while (!/Beastmaker ramp hang/i.test(rampApp.playerDialog.querySelector('#player-title')?.textContent || '')) {
+        if (rampApp.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        rampApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(rampApp.playerDialog.querySelector('#player-title')?.textContent || '', /Beastmaker ramp hang/i);
+      assert.match(rampApp.playerDialog.querySelector('.stage-target-line')?.textContent || '', /3 × 10 s/);
+      rampApp.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
+
+      rampApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      [...rampApp.playerDialog.querySelectorAll('.coach-chip-btn')]
+        .find((b) => b.dataset.playerCoachPrompt === 'This feels too hard, scale it down')
+        .click();
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+
+      assert.equal(rampApp.playerDialog.querySelectorAll('.set-row').length, 2);
+      assert.match(rampApp.playerDialog.querySelector('#player-interval-hud')?.textContent || '', /Set 1\/2/);
+      assert.match(rampApp.playerDialog.querySelector('.stage-target-line')?.textContent || '', /2 × 10 s/);
+      assert.doesNotMatch(rampApp.playerDialog.querySelector('.stage-target-line')?.textContent || '', /3 × 10 s/);
+    } finally {
+      rampApp.cleanup();
+    }
+
+    // 4. Gap #2 DOM check: Beastmaker max hang DeepSeek adjust_station_dose({ sets: 2, targetRpe: 6.5, targetLoadKg: 10 }) syncs .stage-target-line & .finger-specs
+    const savedFetch = globalThis.fetch;
+    const maxApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        minutes: 35,
+        gear: ['bm1000'],
+        effort: 'hard',
+      },
+      extraStorage: {
+        'fieldwork.coach.settings': { apiKey: 'test-key', model: 'deepseek-chat', baseUrl: 'https://api.deepseek.com/v1' },
+      },
+    });
+    try {
+      let round = 0;
+      globalThis.fetch = async () => {
+        round += 1;
+        const payload =
+          round === 1
+            ? {
+                model: 'deepseek-chat',
+                choices: [{
+                  message: {
+                    content: '',
+                    tool_calls: [{
+                      id: 'call_hang_1',
+                      function: {
+                        name: 'adjust_station_dose',
+                        arguments: JSON.stringify({ sets: 2, targetRpe: 6.5, targetLoadKg: 10, reason: 'Drop to +10 kg' }),
+                      },
+                    }],
+                  },
+                }],
+              }
+            : {
+                model: 'deepseek-chat',
+                choices: [{ message: { content: 'Adjusted to 2 sets at +10 kg and RPE 6.5.' } }],
+              };
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify(payload),
+          json: async () => payload,
+        };
+      };
+      maxApp.main.querySelector('[data-action="start"]').click();
+      while (!/Beastmaker max hang/i.test(maxApp.playerDialog.querySelector('#player-title')?.textContent || '')) {
+        if (maxApp.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        maxApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(maxApp.playerDialog.querySelector('#player-title')?.textContent || '', /Beastmaker max hang/i);
+      maxApp.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
+      maxApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      maxApp.playerDialog.querySelector('#player-coach-input').value = 'Drop to 2 sets at +10 kg';
+      maxApp.playerDialog.querySelector('[data-action="send-player-coach"]').click();
+      for (let i = 0; i < 16; i++) await Promise.resolve();
+
+      assert.equal(maxApp.playerDialog.querySelectorAll('.set-row').length, 2);
+      assert.equal(maxApp.playerDialog.querySelector('input[data-input="0:loadKg"]')?.value, '10');
+      assert.match(maxApp.playerDialog.querySelector('#player-interval-hud')?.textContent || '', /Set 1\/2/);
+      assert.match(maxApp.playerDialog.querySelector('.finger-specs')?.textContent || '', /\+10 kg/);
+      assert.match(maxApp.playerDialog.querySelector('.stage-target-line')?.textContent || '', /2 × 10 s · 4F Half-Crimp \(\+10 kg\)/);
+    } finally {
+      globalThis.fetch = savedFetch;
+      maxApp.cleanup();
+    }
+  });
+
+  it('preserves circuit round metadata and syncs remaining rounds when swapping in #player Coach (R8)', async () => {
+    const circuitApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        variant: 'conditioning',
+        minutes: 35,
+        gear: ['box'],
+      },
+    });
+    try {
+      circuitApp.main.querySelector('[data-action="start"]').click();
+      while (!/Box squat/i.test(circuitApp.playerDialog.querySelector('#player-title')?.textContent || '')) {
+        if (circuitApp.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        circuitApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(circuitApp.playerDialog.querySelector('#player-title')?.textContent || '', /Box squat/i);
+
+      // Trigger "Pain — safe swap" on Main Round 1
+      circuitApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      [...circuitApp.playerDialog.querySelectorAll('.coach-chip-btn')]
+        .find((b) => b.dataset.playerCoachPrompt === 'This hurts a joint, swap to a safer exercise')
+        .click();
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+
+      const swappedTitle = circuitApp.playerDialog.querySelector('#player-title')?.textContent?.trim() || '';
+      assert.ok(swappedTitle.length > 0 && !/Box squat/i.test(swappedTitle), `expected swap away from Box squat, got ${swappedTitle}`);
+
+      const draftAfterSwap = JSON.parse(circuitApp.store.get('fieldwork.activeDraft') || '{}');
+      const mainStations = (draftAfterSwap.exercises || []).filter((e) => e.idx === 1);
+      const swappedInLive = mainStations.filter((e) => e.originalId === 'box-squat');
+      assert.equal(swappedInLive.length, 3, 'expected all 3 conditioning rounds of box-squat swapped');
+      assert.deepEqual(swappedInLive.map((e) => e.round), [1, 2, 3]);
+      const swappedId = swappedInLive[0].id;
+      assert.ok(swappedInLive.every((e) => e.id === swappedId));
+
+      const blkMain = draftAfterSwap.session?.blocks?.[1]?.exercises || [];
+      const swappedInSession = blkMain.filter((e) => (e.originalId || e.id) === 'box-squat' || e.id === swappedId);
+      assert.equal(swappedInSession.length, 3);
+      assert.deepEqual(swappedInSession.map((e) => e.round), [1, 2, 3]);
+      assert.ok(swappedInSession.every((e) => e.id === swappedId), 'expected session.blocks[1] synced across all 3 rounds');
+
+      // Advance to Round 2 of the swapped exercise and click "Too hard"
+      const round2StationIdx = draftAfterSwap.exercises.findIndex((e) => e.idx === 1 && e.originalId === 'box-squat' && e.round === 2);
+      assert.ok(round2StationIdx > draftAfterSwap.i);
+      while (JSON.parse(circuitApp.store.get('fieldwork.activeDraft') || '{}').i < round2StationIdx) {
+        circuitApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(circuitApp.playerDialog.querySelector('.player-top .help')?.textContent || '', new RegExp(`Station ${round2StationIdx + 1} of`));
+
+      if (!circuitApp.playerDialog.querySelector('.player-coach-sheet')) {
+        circuitApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      }
+      [...circuitApp.playerDialog.querySelectorAll('.coach-chip-btn')]
+        .find((b) => b.dataset.playerCoachPrompt === 'This feels too hard, scale it down')
+        .click();
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+
+      const draftAfterR2 = JSON.parse(circuitApp.store.get('fieldwork.activeDraft') || '{}');
+      const r1Blk = draftAfterR2.session.blocks[1].exercises.find((e) => e.id === swappedId && e.round === 1);
+      const r2Blk = draftAfterR2.session.blocks[1].exercises.find((e) => e.id === swappedId && e.round === 2);
+      assert.equal(r2Blk?.targetRpe, 6.5, 'expected Round 2 session block exercise updated to RPE 6.5');
+      assert.notEqual(r1Blk?.targetRpe, 6.5, 'expected Round 1 session block exercise to remain unchanged');
+    } finally {
+      circuitApp.cleanup();
+    }
+  });
+
+  it('keeps multi-round conditioning & superset blocks synced on mid-session equipment negation ("No box, add kettlebell swing") and subsequent Round 2 Too hard', async () => {
+    // 1. Multi-round conditioning (EMOM) with Box jump & Box dip: mid-session "No box, add kettlebell swing" -> Round 2 "Too hard"
+    const emomApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        sessionVariant: 'conditioning',
+        effort: 'standard',
+        minutes: 35,
+        gear: ['box'],
+      },
+    });
+    try {
+      emomApp.main.querySelector('[data-action="start"]').click();
+      while (!/Box jump/i.test(emomApp.playerDialog.querySelector('#player-title')?.textContent || '')) {
+        if (emomApp.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        emomApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(emomApp.playerDialog.querySelector('#player-title')?.textContent || '', /Box jump/i);
+
+      emomApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      emomApp.playerDialog.querySelector('#player-coach-input').value = 'No box, add kettlebell swing';
+      emomApp.playerDialog.querySelector('[data-action="send-player-coach"]').click();
+      for (let i = 0; i < 14; i++) await Promise.resolve();
+
+      const draftAfterNeg = JSON.parse(emomApp.store.get('fieldwork.activeDraft') || '{}');
+      const liveMain = (draftAfterNeg.exercises || []).filter((e) => e.idx === 1);
+      const blkMain = draftAfterNeg.session?.blocks?.[1]?.exercises || [];
+
+      assert.equal(
+        liveMain.some((e) => /Plyo box/i.test(e.gear || '') || String(e.id || '').startsWith('box-')),
+        false,
+        'no stale box exercises should remain in live main stations',
+      );
+      assert.deepEqual(
+        liveMain.map((e) => ({ id: e.id, round: e.round ?? null, superset: e.superset ?? null })),
+        blkMain.map((e) => ({ id: e.id, round: e.round ?? null, superset: e.superset ?? null })),
+        'a.exercises and a.session.blocks[1].exercises must stay 1:1 synced',
+      );
+
+      const replacedJumpRounds = liveMain.filter((e) => e.originalId === 'box-jump');
+      assert.ok(replacedJumpRounds.length >= 3, `expected >= 3 rounds for box-jump replacement, got ${replacedJumpRounds.length}`);
+      const jumpRepId = replacedJumpRounds[0].id;
+      assert.ok(
+        replacedJumpRounds.every((e) => e.id === jumpRepId),
+        `expected consistent replacement ID across all rounds of box-jump, got ${JSON.stringify(replacedJumpRounds.map((e) => e.id))}`,
+      );
+      assert.deepEqual(
+        replacedJumpRounds.map((e) => e.round),
+        Array.from({ length: replacedJumpRounds.length }, (_, k) => k + 1),
+      );
+
+      const replacedDipRounds = liveMain.filter((e) => e.originalId === 'box-dip');
+      if (replacedDipRounds.length > 0) {
+        const dipRepId = replacedDipRounds[0].id;
+        assert.notEqual(dipRepId, jumpRepId, 'different stale stations must not collide onto the same replacement ID');
+        assert.ok(
+          replacedDipRounds.every((e) => e.id === dipRepId),
+          `expected consistent replacement ID across all rounds of box-dip, got ${JSON.stringify(replacedDipRounds.map((e) => e.id))}`,
+        );
+        assert.deepEqual(
+          replacedDipRounds.map((e) => e.round),
+          Array.from({ length: replacedDipRounds.length }, (_, k) => k + 1),
+        );
+      }
+      assert.equal(liveMain.filter((e) => e.id === 'kb-swing').length, 1, 'kb-swing must be inserted once');
+
+      // Advance to Round 2 of the first replaced station and click "Too hard"
+      const r2Idx = draftAfterNeg.exercises.findIndex((e) => e.idx === 1 && e.originalId === 'box-jump' && e.round === 2);
+      assert.ok(r2Idx > draftAfterNeg.i);
+      while (JSON.parse(emomApp.store.get('fieldwork.activeDraft') || '{}').i < r2Idx) {
+        emomApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      if (!emomApp.playerDialog.querySelector('.player-coach-sheet')) {
+        emomApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      }
+      [...emomApp.playerDialog.querySelectorAll('.coach-chip-btn')]
+        .find((b) => b.dataset.playerCoachPrompt === 'This feels too hard, scale it down')
+        .click();
+      for (let i = 0; i < 14; i++) await Promise.resolve();
+
+      const draftAfterR2 = JSON.parse(emomApp.store.get('fieldwork.activeDraft') || '{}');
+      assert.equal(draftAfterR2.exercises[r2Idx]?.id, jumpRepId, 'Too hard must not mutate Round 2 exercise ID');
+      assert.equal(draftAfterR2.exercises[r2Idx]?.targetRpe, 6.5, 'Too hard must update Round 2 targetRpe to 6.5');
+      const r1Station = draftAfterR2.session.blocks[1].exercises.find((e) => e.originalId === 'box-jump' && e.round === 1);
+      const r2Station = draftAfterR2.session.blocks[1].exercises.find((e) => e.originalId === 'box-jump' && e.round === 2);
+      assert.equal(r2Station?.id, jumpRepId);
+      assert.equal(r2Station?.targetRpe, 6.5);
+      assert.notEqual(r1Station?.targetRpe, 6.5);
+    } finally {
+      emomApp.cleanup();
+    }
+
+    // 2. Multi-round classic hard superset with Box squat: mid-session "No box, add kettlebell swing" -> Round 2 "Too hard"
+    const supersetApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        sessionVariant: 'classic',
+        effort: 'hard',
+        minutes: 35,
+        gear: ['box'],
+      },
+    });
+    try {
+      supersetApp.main.querySelector('[data-action="start"]').click();
+      while (!/Box squat/i.test(supersetApp.playerDialog.querySelector('#player-title')?.textContent || '')) {
+        if (supersetApp.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        supersetApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(supersetApp.playerDialog.querySelector('#player-title')?.textContent || '', /Box squat/i);
+
+      supersetApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      supersetApp.playerDialog.querySelector('#player-coach-input').value = 'No box, add kettlebell swing';
+      supersetApp.playerDialog.querySelector('[data-action="send-player-coach"]').click();
+      for (let i = 0; i < 14; i++) await Promise.resolve();
+
+      const draftAfterNeg = JSON.parse(supersetApp.store.get('fieldwork.activeDraft') || '{}');
+      const liveMain = (draftAfterNeg.exercises || []).filter((e) => e.idx === 1);
+      const blkMain = draftAfterNeg.session?.blocks?.[1]?.exercises || [];
+      assert.deepEqual(
+        liveMain.map((e) => ({ id: e.id, round: e.round ?? null, superset: e.superset ?? null })),
+        blkMain.map((e) => ({ id: e.id, round: e.round ?? null, superset: e.superset ?? null })),
+      );
+      const replacedSquatRounds = liveMain.filter((e) => e.originalId === 'box-squat');
+      assert.equal(replacedSquatRounds.length, 3);
+      const squatRepId = replacedSquatRounds[0].id;
+      assert.ok(replacedSquatRounds.every((e) => e.id === squatRepId));
+      assert.deepEqual(replacedSquatRounds.map((e) => e.round), [1, 2, 3]);
+      assert.ok(replacedSquatRounds.every((e) => Boolean(e.superset)), 'superset marker must be preserved');
+
+      const r2Idx = draftAfterNeg.exercises.findIndex((e) => e.idx === 1 && e.originalId === 'box-squat' && e.round === 2);
+      assert.ok(r2Idx > draftAfterNeg.i);
+      while (JSON.parse(supersetApp.store.get('fieldwork.activeDraft') || '{}').i < r2Idx) {
+        supersetApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      if (!supersetApp.playerDialog.querySelector('.player-coach-sheet')) {
+        supersetApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      }
+      [...supersetApp.playerDialog.querySelectorAll('.coach-chip-btn')]
+        .find((b) => b.dataset.playerCoachPrompt === 'This feels too hard, scale it down')
+        .click();
+      for (let i = 0; i < 14; i++) await Promise.resolve();
+
+      const draftAfterR2 = JSON.parse(supersetApp.store.get('fieldwork.activeDraft') || '{}');
+      assert.equal(draftAfterR2.exercises[r2Idx]?.id, squatRepId, 'Too hard must not mutate Round 2 superset exercise ID');
+      assert.equal(draftAfterR2.exercises[r2Idx]?.targetRpe, 6.5);
+    } finally {
+      supersetApp.cleanup();
+    }
+  });
+
+  it('allows manual swap and Restore original (__reset__) on Round 2 after an earlier #player Coach swap without coachStationOverrides shadowing', async () => {
+    const swapApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        sessionVariant: 'classic',
+        effort: 'hard',
+        minutes: 35,
+        gear: ['box'],
+      },
+    });
+    try {
+      swapApp.main.querySelector('[data-action="start"]').click();
+      while (!/Box squat/i.test(swapApp.playerDialog.querySelector('#player-title')?.textContent || '')) {
+        if (swapApp.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        swapApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(swapApp.playerDialog.querySelector('#player-title')?.textContent || '', /Box squat/i);
+
+      // 1. Coach "Pain — safe swap" on Round 1 sets coachStationOverrides across rounds
+      swapApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      [...swapApp.playerDialog.querySelectorAll('.coach-chip-btn')]
+        .find((b) => b.dataset.playerCoachPrompt === 'This hurts a joint, swap to a safer exercise')
+        .click();
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+
+      const afterCoachDraft = JSON.parse(swapApp.store.get('fieldwork.activeDraft') || '{}');
+      const coachSwappedId = afterCoachDraft.exercises[afterCoachDraft.i]?.id;
+      assert.ok(coachSwappedId && coachSwappedId !== 'box-squat');
+
+      // 2. Advance to Round 2 and apply a manual swap via [data-action="player-swap"] -> [data-apply-swap]
+      const r2Idx = afterCoachDraft.exercises.findIndex((e) => e.idx === 1 && e.originalId === 'box-squat' && e.round === 2);
+      assert.ok(r2Idx > afterCoachDraft.i);
+      while (JSON.parse(swapApp.store.get('fieldwork.activeDraft') || '{}').i < r2Idx) {
+        swapApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+
+      swapApp.playerDialog.querySelector('[data-action="player-swap"]').click();
+      const manualSwapBtn = [...swapApp.viewerDialog.querySelectorAll('[data-apply-swap]')]
+        .find((b) => !b.dataset.applySwap.endsWith(':__reset__') && !b.dataset.applySwap.endsWith(`:${coachSwappedId}`));
+      assert.ok(manualSwapBtn, 'expected an alternative manual swap option in swap modal');
+      const [, manualTargetId] = manualSwapBtn.dataset.applySwap.split(':');
+      manualSwapBtn.click();
+
+      const afterManualDraft = JSON.parse(swapApp.store.get('fieldwork.activeDraft') || '{}');
+      const manualRounds = afterManualDraft.exercises.filter((e) => e.idx === 1 && e.originalId === 'box-squat');
+      assert.equal(manualRounds[0].id, coachSwappedId, 'past Round 1 stays at Coach swap');
+      assert.equal(manualRounds[1].id, manualTargetId, 'Round 2 must immediately update to manual swap');
+      assert.equal(manualRounds[2].id, manualTargetId, 'Round 3 must immediately update to manual swap');
+      const blkManual = afterManualDraft.session.blocks[1].exercises.filter((e) => (e.originalId || e.id) === 'box-squat');
+      assert.equal(blkManual[1].id, manualTargetId);
+      assert.equal(blkManual[2].id, manualTargetId);
+
+      // 3. Open swap modal on Round 2 and click Restore original (__reset__)
+      swapApp.playerDialog.querySelector('[data-action="player-swap"]').click();
+      const resetBtn = swapApp.viewerDialog.querySelector('[data-apply-swap="box-squat:__reset__"]');
+      assert.ok(resetBtn, 'expected Restore original (__reset__) button in swap modal');
+      resetBtn.click();
+
+      assert.match(swapApp.playerDialog.querySelector('#player-title')?.textContent || '', /Box squat/i);
+      const afterResetDraft = JSON.parse(swapApp.store.get('fieldwork.activeDraft') || '{}');
+      const resetRounds = afterResetDraft.exercises.filter((e) => e.idx === 1 && (e.originalId === 'box-squat' || e.id === 'box-squat'));
+      assert.equal(resetRounds[0].id, coachSwappedId, 'past Round 1 stays at Coach swap');
+      assert.equal(resetRounds[1].id, 'box-squat', 'Round 2 must immediately restore to box-squat');
+      assert.equal(resetRounds[2].id, 'box-squat', 'Round 3 must immediately restore to box-squat');
+    } finally {
+      swapApp.cleanup();
+    }
+  });
+
+  it('guards showSwapModal (__reset__/alternatives) and applyLivePlayerSwap against disabled-gear targets after mid-session equipment removal', async () => {
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        sessionVariant: 'classic',
+        effort: 'hard',
+        minutes: 35,
+        gear: ['box'],
+      },
+    });
+    try {
+      app.main.querySelector('[data-action="start"]').click();
+      while (!/Box squat/i.test(app.playerDialog.querySelector('#player-title')?.textContent || '')) {
+        if (app.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        app.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(app.playerDialog.querySelector('#player-title')?.textContent || '', /Box squat/i);
+
+      app.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      app.playerDialog.querySelector('#player-coach-input').value = 'No box, add kettlebell swing';
+      app.playerDialog.querySelector('[data-action="send-player-coach"]').click();
+      for (let i = 0; i < 14; i++) await Promise.resolve();
+
+      const afterNegDraft = JSON.parse(app.store.get('fieldwork.activeDraft') || '{}');
+      const activeStation = afterNegDraft.exercises[afterNegDraft.i];
+      assert.ok(activeStation && activeStation.id !== 'box-squat', 'box-squat must be replaced after removing box');
+
+      // 1. Open player-swap and verify Restore original (box-squat:__reset__) and any box-* alternatives are NOT offered
+      app.playerDialog.querySelector('[data-action="player-swap"]').click();
+      assert.equal(
+        app.viewerDialog.querySelector('[data-apply-swap="box-squat:__reset__"]'),
+        null,
+        'showSwapModal must NOT offer Restore original for disabled box-squat',
+      );
+      const offeredTargets = [...app.viewerDialog.querySelectorAll('[data-apply-swap]')].map((b) =>
+        b.dataset.applySwap.split(':')[1],
+      );
+      assert.equal(
+        offeredTargets.some((id) => id === '__reset__' || id.startsWith('box-')),
+        false,
+        `showSwapModal must not offer disabled-gear targets, got ${JSON.stringify(offeredTargets)}`,
+      );
+      app.viewerDialog.querySelector('[data-action="close-viewer"]').click();
+
+      // 2. Even if [data-apply-swap="box-squat:__reset__"] or disabled box-step-up is triggered directly, refuse restore
+      for (const badSwap of ['box-squat:__reset__', 'box-squat:box-step-up']) {
+        const spoofBtn = app.doc.createElement('button');
+        spoofBtn.setAttribute('data-apply-swap', badSwap);
+        spoofBtn.setAttribute('data-in-player', '1');
+        app.viewerDialog.appendChild(spoofBtn);
+        spoofBtn.click();
+        spoofBtn.remove();
+
+        const draftCheck = JSON.parse(app.store.get('fieldwork.activeDraft') || '{}');
+        assert.equal(
+          draftCheck.exercises[draftCheck.i]?.id,
+          activeStation.id,
+          `direct ${badSwap} must NOT restore disabled gear`,
+        );
+        const liveMain = draftCheck.exercises.filter((e) => e.idx === 1);
+        const blkMain = draftCheck.session?.blocks?.[1]?.exercises || [];
+        assert.deepEqual(
+          liveMain.map((e) => ({ id: e.id, round: e.round ?? null, superset: e.superset ?? null })),
+          blkMain.map((e) => ({ id: e.id, round: e.round ?? null, superset: e.superset ?? null })),
+          'a.exercises and a.session.blocks[1].exercises must remain synced',
+        );
+      }
+
+      // 3. Subsequent "Too hard" adjusts the active station cleanly
+      if (!app.playerDialog.querySelector('.player-coach-sheet')) {
+        app.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      }
+      [...app.playerDialog.querySelectorAll('.coach-chip-btn')]
+        .find((b) => b.dataset.playerCoachPrompt === 'This feels too hard, scale it down')
+        .click();
+      for (let i = 0; i < 14; i++) await Promise.resolve();
+
+      const afterHardDraft = JSON.parse(app.store.get('fieldwork.activeDraft') || '{}');
+      assert.equal(afterHardDraft.exercises[afterHardDraft.i]?.id, activeStation.id);
+      assert.equal(afterHardDraft.exercises[afterHardDraft.i]?.targetRpe, 6.5);
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('does not set elbow soreness on "No bar, add forearm plank" so subsequent "Too easy" on box-incline-push-up updates targetRpe = 8.5 cleanly', async () => {
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        climbFocus: 'full',
+        sessionVariant: 'classic',
+        effort: 'hard',
+        minutes: 45,
+        gear: ['bm1000', 'bar', 'box'],
+      },
+    });
+    try {
+      app.main.querySelector('[data-action="start"]').click();
+      while (true) {
+        const draft = JSON.parse(app.store.get('fieldwork.activeDraft') || '{}');
+        const cur = draft.exercises?.[draft.i];
+        if (cur && cur.id === 'lock-off-pull-up' && cur.round === 2) break;
+        if (app.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        app.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      const atLockOff = JSON.parse(app.store.get('fieldwork.activeDraft') || '{}');
+      assert.equal(atLockOff.exercises[atLockOff.i]?.id, 'lock-off-pull-up');
+
+      app.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      app.playerDialog.querySelector('#player-coach-input').value = 'No bar, add forearm plank';
+      app.playerDialog.querySelector('[data-action="send-player-coach"]').click();
+      for (let i = 0; i < 14; i++) await Promise.resolve();
+
+      const storedCheckin = JSON.parse(app.store.get('fieldwork.checkin') || '{}');
+      assert.equal(
+        storedCheckin?.soreness?.elbows,
+        undefined,
+        '"No bar, add forearm plank" must not trigger elbows soreness',
+      );
+
+      while (true) {
+        const draft = JSON.parse(app.store.get('fieldwork.activeDraft') || '{}');
+        const cur = draft.exercises?.[draft.i];
+        if (cur && cur.id === 'box-incline-push-up') break;
+        if (app.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        app.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      const atPushup = JSON.parse(app.store.get('fieldwork.activeDraft') || '{}');
+      assert.equal(atPushup.exercises[atPushup.i]?.id, 'box-incline-push-up');
+
+      if (!app.playerDialog.querySelector('.player-coach-sheet')) {
+        app.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      }
+      [...app.playerDialog.querySelectorAll('.coach-chip-btn')]
+        .find((b) => b.dataset.playerCoachPrompt === 'This feels too easy, make it harder')
+        .click();
+      for (let i = 0; i < 14; i++) await Promise.resolve();
+
+      const afterEasyDraft = JSON.parse(app.store.get('fieldwork.activeDraft') || '{}');
+      const pushupStation = afterEasyDraft.exercises[afterEasyDraft.i];
+      assert.equal(pushupStation?.id, 'box-incline-push-up', 'Too easy must keep box-incline-push-up');
+      assert.equal(pushupStation?.targetRpe, 8.5, 'Too easy must update box-incline-push-up targetRpe to 8.5');
+      assert.match(
+        app.playerDialog.querySelector('.player-coach-reply')?.textContent || '',
+        /Incline box push-up.*target RPE 8\.5/i,
+      );
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('clears stale weighted/vest load fields and populates boxHeightCm when applyLivePlayerSwap fallbackEx restores box-squat after re-enabling box', async () => {
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        sessionVariant: 'classic',
+        effort: 'hard',
+        minutes: 35,
+        gear: ['box'],
+      },
+    });
+    try {
+      app.main.querySelector('[data-action="start"]').click();
+      while (!/Box squat/i.test(app.playerDialog.querySelector('#player-title')?.textContent || '')) {
+        if (app.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        app.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(app.playerDialog.querySelector('#player-title')?.textContent || '', /Box squat/i);
+
+      // 1. Remove box and add kettlebell swing -> station swaps to kb-goblet-squat with 20 kg KB load
+      app.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      app.playerDialog.querySelector('#player-coach-input').value = 'No box, add kettlebell swing';
+      app.playerDialog.querySelector('[data-action="send-player-coach"]').click();
+      for (let i = 0; i < 14; i++) await Promise.resolve();
+
+      const afterKbDraft = JSON.parse(app.store.get('fieldwork.activeDraft') || '{}');
+      const kbStation = afterKbDraft.exercises[afterKbDraft.i];
+      assert.equal(kbStation?.id, 'kb-goblet-squat', 'expected kb-goblet-squat replacement');
+      assert.equal(kbStation?.loadEquipment, 'kettlebells');
+      assert.equal(kbStation?.recommendedLoadKg, 20);
+      assert.ok(app.playerDialog.querySelectorAll('[data-set-load]').length > 0, 'kb-goblet-squat should show kettlebell pills');
+
+      // 2. Re-enable box mid-session via Coach ("Add box jump")
+      if (!app.playerDialog.querySelector('.player-coach-sheet')) {
+        app.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      }
+      app.playerDialog.querySelector('#player-coach-input').value = 'Add box jump';
+      app.playerDialog.querySelector('[data-action="send-player-coach"]').click();
+      for (let i = 0; i < 14; i++) await Promise.resolve();
+
+      // 3. Open player-swap and Restore original (box-squat:__reset__)
+      app.playerDialog.querySelector('[data-action="player-swap"]').click();
+      const restoreBtn = app.viewerDialog.querySelector('[data-apply-swap="box-squat:__reset__"]');
+      assert.ok(restoreBtn, 'Restore original (box-squat:__reset__) must be offered after re-enabling box');
+      restoreBtn.click();
+
+      const afterRestoreDraft = JSON.parse(app.store.get('fieldwork.activeDraft') || '{}');
+      const restored = afterRestoreDraft.exercises[afterRestoreDraft.i];
+      assert.equal(restored?.id, 'box-squat');
+      assert.equal(restored?.boxHeightCm, 40);
+      assert.equal(restored?.loadEquipment, undefined);
+      assert.equal(restored?.loadDisplay, undefined);
+      assert.equal(restored?.recommendedLoadKg, undefined);
+      assert.equal(restored?.targetLoadKg, undefined);
+      assert.equal(restored?.availableLoadsKg, undefined);
+      assert.equal(restored?.loadPair, undefined);
+      assert.equal(restored?.loadSinglePlate, undefined);
+      assert.equal(restored?.vestLoaded, undefined);
+      assert.equal(restored?.loadRecipe, undefined);
+      assert.match(app.playerDialog.querySelector('#player-title')?.textContent || '', /Box squat/i);
+      assert.equal(
+        app.playerDialog.querySelectorAll('[data-set-load]').length,
+        0,
+        'restored box-squat must not render kettlebell [data-set-load] pills in #player DOM',
+      );
+      assert.equal(
+        app.playerDialog.querySelector('.finger-specs'),
+        null,
+        'restored box-squat must not render stale .finger-specs load badge',
+      );
+
+      // Verify a.exercises and a.session.blocks[1].exercises remain synced
+      const liveMain = afterRestoreDraft.exercises.filter((e) => e.idx === 1);
+      const blkMain = afterRestoreDraft.session?.blocks?.[1]?.exercises || [];
+      assert.deepEqual(
+        liveMain.map((e) => ({ id: e.id, loadEquipment: e.loadEquipment ?? null, boxHeightCm: e.boxHeightCm ?? null })),
+        blkMain.map((e) => ({ id: e.id, loadEquipment: e.loadEquipment ?? null, boxHeightCm: e.boxHeightCm ?? null })),
+      );
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('recomputes loadRecipe and renders .finger-specs plate-loading recipe badge on #player hangboard swap', async () => {
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        climbFocus: 'full',
+        fingerWorkout: 'a',
+        climbingGrade: '8a',
+        effort: 'standard',
+        minutes: 45,
+        gear: ['bm1000', 'plates'],
+      },
+    });
+    try {
+      app.main.querySelector('[data-action="start"]').click();
+      while (!/max hang/i.test(app.playerDialog.querySelector('#player-title')?.textContent || '')) {
+        if (app.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        app.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(app.playerDialog.querySelector('#player-title')?.textContent || '', /max hang/i);
+      const beforeSpecs = app.playerDialog.querySelector('.finger-specs')?.textContent || '';
+      assert.match(beforeSpecs, /plates/i, `expected plate recipe badge before swap, got: ${beforeSpecs}`);
+
+      app.playerDialog.querySelector('[data-action="player-swap"]').click();
+      const minEdgeBtn = app.viewerDialog.querySelector('[data-apply-swap="bm-max-hang:bm-min-edge"]');
+      assert.ok(minEdgeBtn, 'expected bm-max-hang:bm-min-edge swap option in swap modal');
+      minEdgeBtn.click();
+
+      const afterDraft = JSON.parse(app.store.get('fieldwork.activeDraft') || '{}');
+      const curStation = afterDraft.exercises[afterDraft.i];
+      assert.equal(curStation?.id, 'bm-min-edge');
+      assert.equal(curStation?.recommendedLoadKg, 19.5);
+      assert.equal(curStation?.loadRecipe, '20 kg plate');
+
+      const afterSpecs = app.playerDialog.querySelector('.finger-specs')?.textContent || '';
+      assert.match(
+        afterSpecs,
+        /20 kg plate/,
+        `expected .finger-specs to render plate-loading recipe badge after swap, got: ${afterSpecs}`,
+      );
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('syncs and clears loadRecipe in #player on adjust_station_dose (10 kg / 0 kg) and mid-session "No plates, add box squat"', async () => {
+    const savedFetch = globalThis.fetch;
+    const adjApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        climbFocus: 'full',
+        fingerWorkout: 'a',
+        climbingGrade: '8a',
+        effort: 'standard',
+        minutes: 45,
+        gear: ['bm1000', 'plates'],
+      },
+      extraStorage: {
+        'fieldwork.coach.settings': { apiKey: 'test-key', model: 'deepseek-chat', baseUrl: 'https://api.deepseek.com/v1' },
+      },
+    });
+    try {
+      let nextDoseArgs = { sets: 2, targetRpe: 6.5, targetLoadKg: 10, reason: 'Drop to +10 kg' };
+      let round = 0;
+      globalThis.fetch = async () => {
+        round += 1;
+        const isFirstCall = round % 2 === 1;
+        const payload = isFirstCall
+          ? {
+              model: 'deepseek-chat',
+              choices: [{
+                message: {
+                  content: '',
+                  tool_calls: [{
+                    id: `call_adj_${round}`,
+                    function: {
+                      name: 'adjust_station_dose',
+                      arguments: JSON.stringify(nextDoseArgs),
+                    },
+                  }],
+                },
+              }],
+            }
+          : {
+              model: 'deepseek-chat',
+              choices: [{ message: { content: 'Updated hang load.' } }],
+            };
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify(payload),
+          json: async () => payload,
+        };
+      };
+
+      adjApp.main.querySelector('[data-action="start"]').click();
+      while (!/max hang/i.test(adjApp.playerDialog.querySelector('#player-title')?.textContent || '')) {
+        if (adjApp.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        adjApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(adjApp.playerDialog.querySelector('#player-title')?.textContent || '', /max hang/i);
+      assert.match(adjApp.playerDialog.querySelector('.finger-specs')?.textContent || '', /20 \+ 10 \+ 5 kg plates/);
+
+      adjApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      adjApp.playerDialog.querySelector('#player-coach-input').value = 'Drop to 10 kg';
+      adjApp.playerDialog.querySelector('[data-action="send-player-coach"]').click();
+      for (let i = 0; i < 16; i++) await Promise.resolve();
+
+      const draft10 = JSON.parse(adjApp.store.get('fieldwork.activeDraft') || '{}');
+      const cur10 = draft10.exercises[draft10.i];
+      assert.equal(cur10?.targetLoadKg, 10);
+      assert.equal(cur10?.recommendedLoadKg, 10);
+      assert.equal(cur10?.recommendedLoadPctBw, 14);
+      assert.equal(cur10?.loadRecipe, '10 kg plate');
+      const specs10 = adjApp.playerDialog.querySelector('.finger-specs')?.textContent || '';
+      assert.match(specs10, /\+10 kg · \+14% BW/);
+      assert.match(specs10, /10 kg plate/);
+      assert.doesNotMatch(specs10, /20 \+ 10 \+ 5 kg plates/);
+
+      nextDoseArgs = { targetLoadKg: 0, reason: 'Drop to bodyweight' };
+      adjApp.playerDialog.querySelector('#player-coach-input').value = 'Drop to bodyweight';
+      adjApp.playerDialog.querySelector('[data-action="send-player-coach"]').click();
+      for (let i = 0; i < 16; i++) await Promise.resolve();
+
+      const draft0 = JSON.parse(adjApp.store.get('fieldwork.activeDraft') || '{}');
+      const cur0 = draft0.exercises[draft0.i];
+      assert.equal(cur0?.targetLoadKg, 0);
+      assert.equal(cur0?.recommendedLoadKg, 0);
+      assert.equal(cur0?.recommendedLoadPctBw, 0);
+      assert.equal(cur0?.loadRecipe, undefined);
+      const specs0 = adjApp.playerDialog.querySelector('.finger-specs')?.textContent || '';
+      assert.match(specs0, /BW \(0 kg\) · 0% BW/);
+      assert.doesNotMatch(specs0, /10 kg plate|20 \+ 10 \+ 5 kg plates/);
+    } finally {
+      globalThis.fetch = savedFetch;
+      adjApp.cleanup();
+    }
+
+    // Mid-session "No plates, add box squat" clears loadRecipe & .finger-specs plate badge immediately
+    const cfgApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        climbFocus: 'full',
+        fingerWorkout: 'a',
+        climbingGrade: '8a',
+        effort: 'standard',
+        minutes: 45,
+        gear: ['bm1000', 'plates', 'box'],
+      },
+    });
+    try {
+      cfgApp.main.querySelector('[data-action="start"]').click();
+      while (!/max hang/i.test(cfgApp.playerDialog.querySelector('#player-title')?.textContent || '')) {
+        if (cfgApp.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        cfgApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(cfgApp.playerDialog.querySelector('#player-title')?.textContent || '', /max hang/i);
+      assert.match(cfgApp.playerDialog.querySelector('.finger-specs')?.textContent || '', /20 \+ 10 \+ 5 kg plates/);
+
+      cfgApp.playerDialog.querySelector('[data-action="toggle-player-coach"]').click();
+      cfgApp.playerDialog.querySelector('#player-coach-input').value = 'No plates, add box squat';
+      cfgApp.playerDialog.querySelector('[data-action="send-player-coach"]').click();
+      for (let i = 0; i < 16; i++) await Promise.resolve();
+
+      const afterDraft = JSON.parse(cfgApp.store.get('fieldwork.activeDraft') || '{}');
+      const curAfter = afterDraft.exercises[afterDraft.i];
+      assert.equal(curAfter?.id, 'bm-max-hang');
+      assert.equal(curAfter?.loadRecipe, undefined, 'expected loadRecipe cleared after "No plates, add box squat"');
+      const blockHang = afterDraft.session?.blocks?.[1]?.exercises?.find((e) => e.id === 'bm-max-hang');
+      assert.equal(blockHang?.loadRecipe, undefined, 'expected session.blocks bm-max-hang loadRecipe cleared');
+      assert.ok(afterDraft.exercises.some((e) => e.id === 'box-squat'), 'expected box-squat added');
+      const specsAfter = cfgApp.playerDialog.querySelector('.finger-specs')?.textContent || '';
+      assert.doesNotMatch(specsAfter, /20 \+ 10 \+ 5 kg plates|plates/i);
+      assert.match(specsAfter, /\+35\.5 kg/);
+
+      // Re-enabling plates via "Add plate halo" recomputes loadRecipe and restores .finger-specs badge
+      cfgApp.playerDialog.querySelector('#player-coach-input').value = 'Add plate halo';
+      cfgApp.playerDialog.querySelector('[data-action="send-player-coach"]').click();
+      for (let i = 0; i < 16; i++) await Promise.resolve();
+
+      const reDraft = JSON.parse(cfgApp.store.get('fieldwork.activeDraft') || '{}');
+      const curRe = reDraft.exercises[reDraft.i];
+      assert.equal(curRe?.loadRecipe, '20 + 10 + 5 kg plates');
+      const blockRe = reDraft.session?.blocks?.[1]?.exercises?.find((e) => e.id === 'bm-max-hang');
+      assert.equal(blockRe?.loadRecipe, '20 + 10 + 5 kg plates');
+      assert.match(cfgApp.playerDialog.querySelector('.finger-specs')?.textContent || '', /20 \+ 10 \+ 5 kg plates/);
+    } finally {
+      cfgApp.cleanup();
     }
   });
 });
