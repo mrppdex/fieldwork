@@ -873,11 +873,12 @@ add('kneeling-lat-stretch', rep(
   });
 
   const asuLay = side([110, 158, 152, 162], [86, 156, 62, 154], [185, 165, 218, 168, 226, 156]);
-  const asuSit = side([144, 118, 150, 158], [166, 126, 190, 126], [176, 136, 170, 169, 185, 170]);
-  const asuSq = side([166, 94, 148, 130], [188, 100, 210, 98], [176, 136, 170, 170, 185, 170]);
-  const asuHi = side([172, 62, 168, 104], [174, 85, 176, 109], [170, 137, 170, 170, 185, 170]);
-  add('assisted-stand-up', [asuLay, asuSit, asuSq, asuHi, asuSq, asuSit, asuLay], {
-    scenery: mat, seconds: 4.4, still: 0,
+  const asuCurl = side([126, 134, 156, 160], [140, 114, 156, 98], [174, 132, 198, 146, 208, 138]);
+  const asuSit = side([158, 116, 158, 158], [178, 104, 198, 90], [176, 134, 184, 169, 198, 170]);
+  const asuSq = side([182, 108, 166, 142], [202, 96, 222, 82], [202, 138, 184, 169, 198, 170]);
+  const asuHi = side([186, 66, 184, 108], [188, 42, 188, 18], [186, 139, 184, 170, 198, 170]);
+  add('assisted-stand-up', [asuLay, asuCurl, asuSit, asuSq, asuHi, asuHi, asuSq, asuSit, asuCurl, asuLay], {
+    scenery: mat, seconds: 6.2, times: [0, 0.13, 0.22, 0.37, 0.56, 0.65, 0.74, 0.83, 0.91, 1], still: 0,
   });
 
   const tt0 = figure([126, 120, 122, 145, 118, 169], [162, 128, 184, 142, 194, 169, 208, 170],
