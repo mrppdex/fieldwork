@@ -1127,6 +1127,103 @@ export async function runBrowserInteractiveWorkflowAudit({
     );
     const stageMob = await mobile.evalExpr(`(${PROBE_CANVAS_FN})('#stage-3d')`);
 
+    // Also verify Beastmaker board scaling & 3D animation fit on mobile #today and running #player
+    await mobile.evalExpr(`(() => {
+      const bm = document.querySelector('[data-gear="bm1000"]');
+      if (bm && bm.getAttribute('aria-pressed') !== 'true') bm.click();
+      const climbBtn = document.querySelector('[data-plan="climb"]');
+      if (climbBtn) climbBtn.click();
+      return true;
+    })()`);
+    await mobile.evalExpr(`(() => {
+      const finFocus = document.querySelector('[data-climb-focus="fingers"]');
+      if (finFocus) finFocus.click();
+      return true;
+    })()`);
+    await mobile.waitForCondition(
+      `Boolean(document.querySelector('#stage-board svg.bm-svg'))`,
+      5000,
+      20,
+    );
+    const stageBoardMob = await mobile.evalExpr(`(() => {
+      const wrap = document.querySelector('#stage-board');
+      const svg = document.querySelector('#stage-board svg.bm-svg');
+      const wRect = wrap?.getBoundingClientRect();
+      const sRect = svg?.getBoundingClientRect();
+      return {
+        scrollW: document.documentElement.scrollWidth,
+        innerW: window.innerWidth,
+        wrapW: wRect ? Math.round(wRect.width) : 0,
+        svgW: sRect ? Math.round(sRect.width) : 0,
+        ok: Boolean(
+          wRect && sRect &&
+          sRect.width > 0 &&
+          sRect.width <= wRect.width + 1 &&
+          wRect.width <= window.innerWidth &&
+          document.documentElement.scrollWidth <= window.innerWidth
+        ),
+      };
+    })()`);
+
+    await mobile.evalExpr(`document.querySelector('[data-action="start"]')?.click()`);
+    await mobile.waitForCondition(
+      `Boolean(document.querySelector('#equip-prompt[open] [data-action="confirm-start"]'))`,
+      5000,
+      20,
+    );
+    await mobile.evalExpr(`document.querySelector('#equip-prompt[open] [data-action="confirm-start"]')?.click()`);
+    await mobile.waitForCondition(
+      `Boolean(document.querySelector('#player[open] #player-3d canvas.demo3d-canvas'))`,
+      5000,
+      20,
+    );
+    for (let step = 0; step < 10; step += 1) {
+      const found = await mobile.evalExpr(`Boolean(document.querySelector('#player-board svg.bm-svg'))`);
+      if (found) break;
+      await mobile.evalExpr(`document.querySelector('#player [data-action="player-next"]')?.click()`);
+      await mobile.waitForCondition(
+        `Boolean(document.querySelector('#player[open] #player-3d canvas.demo3d-canvas'))`,
+        5000,
+        20,
+      );
+    }
+    const playerBoardMob = await mobile.evalExpr(`(() => {
+      const dlg = document.querySelector('#player');
+      const wrap = document.querySelector('#player-board');
+      const svg = document.querySelector('#player-board svg.bm-svg');
+      const canvas = document.querySelector('#player-3d canvas.demo3d-canvas');
+      const dRect = dlg?.getBoundingClientRect();
+      const wRect = wrap?.getBoundingClientRect();
+      const sRect = svg?.getBoundingClientRect();
+      const cRect = canvas?.getBoundingClientRect();
+      return {
+        innerW: window.innerWidth,
+        dlgClientW: dlg ? dlg.clientWidth : 0,
+        dlgScrollW: dlg ? dlg.scrollWidth : 0,
+        dlgW: dRect ? Math.round(dRect.width) : 0,
+        wrapW: wRect ? Math.round(wRect.width) : 0,
+        svgW: sRect ? Math.round(sRect.width) : 0,
+        canvasW: cRect ? Math.round(cRect.width) : 0,
+        ok: Boolean(
+          dlg && dRect && wRect && sRect && cRect &&
+          sRect.width > 0 &&
+          sRect.width <= wRect.width + 1 &&
+          wRect.width <= dRect.width + 1 &&
+          cRect.width <= dRect.width + 1 &&
+          dlg.scrollWidth <= dlg.clientWidth + 1 &&
+          document.documentElement.scrollWidth <= window.innerWidth
+        ),
+      };
+    })()`);
+    await mobile.evalExpr(`document.querySelector('#player [data-action="player-close"]')?.click()`);
+    await mobile.waitForCondition(
+      `Boolean(document.querySelector('#player [data-action="player-leave"]'))`,
+      3000,
+      20,
+    );
+    await mobile.evalExpr(`document.querySelector('#player [data-action="player-leave"]')?.click()`);
+    await mobile.waitForCondition(`!document.querySelector('#player')?.open`, 3000, 20);
+
     await mobile.goto(`${baseUrl}/index.html#library`, '.exercise-card[data-exercise-id="push-up"]');
     await mobile.openExerciseInViewer('push-up');
     const viewerOverflow = await mobile.evalExpr(
@@ -1140,10 +1237,14 @@ export async function runBrowserInteractiveWorkflowAudit({
         stageOverflow.scrollW <= stageOverflow.innerW &&
         viewerOverflow.scrollW <= viewerOverflow.innerW &&
         stageMob.ok &&
+        stageBoardMob.ok &&
+        playerBoardMob.ok &&
         viewerMob.ok,
       stageOverflow,
       viewerOverflow,
       stageMobOk: stageMob.ok,
+      stageBoardMob,
+      playerBoardMob,
       viewerMobOk: viewerMob.ok,
     };
     if (!report.mobileViewport.ok) {

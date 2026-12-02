@@ -291,3 +291,27 @@ test('M5a 2D SVG visual-review regressions: bar-dip, assisted-stand-up, planks, 
     assert.ok(dist >= 18, `plate-halo plate too close to head center: dist=${dist.toFixed(1)}px`);
   }
 });
+
+test('Beastmaker board SVGs and mobile player stage CSS prevent horizontal blowout', () => {
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+  assert.match(
+    css,
+    /\.bm-svg\s*\{[^}]*display:\s*block;[^}]*width:\s*100%;[^}]*max-width:\s*100%;[^}]*height:\s*auto;/s,
+    '.bm-svg must scale responsively to its container width',
+  );
+  assert.match(
+    css,
+    /\.stage-board-wrap\s+svg\s*\{[^}]*display:\s*block;[^}]*width:\s*100%;[^}]*max-width:\s*100%;[^}]*height:\s*auto;/s,
+    '.stage-board-wrap svg must scale to container width',
+  );
+  assert.match(
+    css,
+    /\.action-stage-col\s*\{[^}]*min-width:\s*0;/s,
+    '.action-stage-col must set min-width: 0 to prevent grid/flex blowout',
+  );
+  assert.match(
+    css,
+    /@media\s*\(max-width:\s*1060px\)\s*\{[^}]*\.live-stage,\s*\.live-stage\.single-pane,\s*\.action-layout\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);/s,
+    'mobile/tablet .live-stage and .action-layout must use minmax(0, 1fr) instead of 1fr',
+  );
+});
