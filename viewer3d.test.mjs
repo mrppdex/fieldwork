@@ -2265,6 +2265,21 @@ test('M5b 21-item biomechanical, parallel-bar, floor-contact, head-clearance & M
     }
   }
 
+  // Item 13: pike-push-up full push-up range of motion (Mixamo shoulder vertical travel >= 14u while knees stay straight)
+  {
+    const mot = demoMotion3D('pike-push-up');
+    const pTop = mot.at(0);
+    poseMixamoHumanoid(root, rigData, pTop, mot.extraAt(0), 'pike-push-up', mot, false);
+    root.updateMatrixWorld(true);
+    const shTopY = mixPos('mixamorig:LeftArm')[1];
+    const pBot = mot.at(mot.seconds * 0.5);
+    poseMixamoHumanoid(root, rigData, pBot, mot.extraAt(mot.seconds * 0.5), 'pike-push-up', mot, false);
+    root.updateMatrixWorld(true);
+    const shBotY = mixPos('mixamorig:LeftArm')[1];
+    assert.ok(shTopY - shBotY >= 14.0,
+      `pike-push-up insufficient Mixamo shoulder travel: ${(shTopY - shBotY).toFixed(2)}u (${shTopY.toFixed(2)} -> ${shBotY.toFixed(2)}) < 14.0u`);
+  }
+
   // Item 5: diving-push-up knees never touch floor (minKneeY >= 14u)
   {
     const mot = demoMotion3D('diving-push-up');
@@ -2406,13 +2421,41 @@ test('M5b 21-item biomechanical, parallel-bar, floor-contact, head-clearance & M
       `side-lying-hip-abduction top arm unstable or off hip: y=${ys[0]}`);
   }
 
-  // Item 19: supine-side-stretch twists hips ~80° and brings bent knee down to mat
+  // Item 19: supine-side-stretch twists hips ~80°, drops crossing bent knee to mat, rests T-arms flat, and alternates via Z-mirror (no 180° X-flip)
   {
+    const mot = demoMotion3D('supine-side-stretch');
     const frames = MOTIONS_3D['supine-side-stretch'].frames;
-    const minKneeY = Math.min(...frames.map(f => Math.min(f.j[7][1], f.j[11][1])));
     const maxHipRoll = Math.max(...frames.map(f => Math.abs(unit(sub(f.j[10], f.j[6]))[1])));
-    assert.ok(minKneeY <= 11.0, `supine-side-stretch bent knee did not reach mat: minKneeY=${minKneeY.toFixed(2)}u`);
     assert.ok(maxHipRoll >= 0.90, `supine-side-stretch insufficient hip twist: ${maxHipRoll.toFixed(2)} < 0.90`);
+    assert.ok(mot.alternate, 'supine-side-stretch must have an alternate half');
+    for (let h = 0; h < 2; h++) {
+      let minCrossRecKneeY = Infinity;
+      let minCrossMixKneeY = Infinity;
+      let maxRecElbY = -Infinity;
+      let maxMixElbY = -Infinity;
+      for (let k = 0; k <= 24; k++) {
+        const t = h * mot.seconds + (k === 24 ? mot.seconds - 1e-4 : mot.seconds * k / 24);
+        const p = mot.at(t);
+        const ex = mot.extraAt(t);
+        const crossRecY = h === 0 ? p[1][1][1] : p[3][1][1];
+        minCrossRecKneeY = Math.min(minCrossRecKneeY, crossRecY);
+        maxRecElbY = Math.max(maxRecElbY, p[0][1][1], p[2][1][1]);
+        assert.ok(Math.abs(p[0][2][2]) >= 45.0 && Math.abs(p[2][2][2]) >= 45.0,
+          `supine-side-stretch h=${h} k=${k} T-arms not extended laterally: wrZ=[${p[0][2][2]}, ${p[2][2][2]}]`);
+        assert.ok(ex.head[0] < 0, `supine-side-stretch h=${h} k=${k} flipped head X=${ex.head[0]} >= 0`);
+
+        poseMixamoHumanoid(root, rigData, p, ex, 'supine-side-stretch', mot, Boolean(h));
+        root.updateMatrixWorld(true);
+        const crossMixY = h === 0 ? mixPos('mixamorig:RightLeg')[1] : mixPos('mixamorig:LeftLeg')[1];
+        minCrossMixKneeY = Math.min(minCrossMixKneeY, crossMixY);
+        maxMixElbY = Math.max(maxMixElbY, mixPos('mixamorig:LeftForeArm')[1], mixPos('mixamorig:RightForeArm')[1]);
+        assert.ok(mixPos('mixamorig:Head')[0] < 0, `supine-side-stretch h=${h} k=${k} Mixamo head flipped X >= 0`);
+      }
+      assert.ok(minCrossRecKneeY <= 10.5, `supine-side-stretch h=${h} crossing bent knee did not reach mat in MOTIONS_3D: ${minCrossRecKneeY.toFixed(2)}u > 10.5u`);
+      assert.ok(minCrossMixKneeY <= 11.0, `supine-side-stretch h=${h} crossing bent knee did not reach mat in Mixamo: ${minCrossMixKneeY.toFixed(2)}u > 11.0u`);
+      assert.ok(maxRecElbY <= 12.0 && maxMixElbY <= 12.0,
+        `supine-side-stretch h=${h} T-arm elbows too high off mat: rec=${maxRecElbY.toFixed(2)}u, mix=${maxMixElbY.toFixed(2)}u`);
+    }
   }
 
   // Items 11, 12, 20: open-book, lunge-and-reach, table-twist smooth arm arcs without shoulder pass-through or sudden jump

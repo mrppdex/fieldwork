@@ -1492,15 +1492,18 @@ def build_all_recipes():
                       footL=(0, 4.8, 9), poleLegL=(8, 38, 10), footR=(0, 4.8, -9), poleLegR=(8, 38, -10))
     add('good-morning', _rep(gm_0, gm_1), seconds=3.4, view='side', surface='none', still=1)
 
-    # 66. pike-push-up (straight legs throughout; arms/shoulders drive descent; front perpendicular to spine_dir)
-    pkp_0 = pose((-8.5, 63.2, 0), (24.5, 39.5, 0), (24, 4.5, 14), (14, 24, 17), (24, 4.5, -14), (14, 24, -17),
-                 (-41.2, 4.8, 9), (-22.0, 36.0, 9), (-41.2, 4.8, -9), (-22.0, 36.0, -9),
-                 front=(-0.583, -0.812, 0), toeL=(-28, 4.2, 9), toeR=(-28, 4.2, -9))
-    pkp_1 = pose((-3.5, 60.2, 0), (29.0, 32.0, 0), (24, 4.5, 14), (10, 22, 20), (24, 4.5, -14), (10, 22, -20),
-                 (-41.2, 4.8, 9), (-19.5, 35.0, 9), (-41.2, 4.8, -9), (-19.5, 35.0, -9),
-                 front=(-0.656, -0.755, 0), toeL=(-28, 4.2, 9), toeR=(-28, 4.2, -9))
-    pkp_seq, pkp_t, pkp_s = _pin_pose_sequence(_rep(pkp_0, pkp_1), still=1, substeps=6)
-    add('pike-push-up', pkp_seq, times=pkp_t, key_times=pkp_t, seconds=3.0, view='side', surface='floor', still=pkp_s, sample_count=41)
+    # 66. pike-push-up (straight legs throughout; full-ROM straight-arm to deep pike push-up; front perpendicular to spine_dir)
+    pkp_0 = pose((-11.5, 64.6, 0), (23.7, 39.5, 0), (20, 4.5, 14), (8, 28, 17), (20, 4.5, -14), (8, 28, -17),
+                 (-41.2, 4.8, 9), (-20.0, 38.0, 9), (-41.2, 4.8, -9), (-20.0, 38.0, -9),
+                 front=(-0.581, -0.814, 0), head_dir=(0.82, -0.57, 0), toeL=(-28, 4.2, 9), toeR=(-28, 4.2, -9))
+    pkp_mid = pose((-5.5, 61.5, 0), (26.5, 32.5, 0), (20, 4.5, 14), (8, 25, 20), (20, 4.5, -14), (8, 25, -20),
+                   (-41.2, 4.8, 9), (-15.0, 36.0, 9), (-41.2, 4.8, -9), (-15.0, 36.0, -9),
+                   front=(-0.671, -0.742, 0), head_dir=(0.88, -0.47, 0), toeL=(-28, 4.2, 9), toeR=(-28, 4.2, -9))
+    pkp_1 = pose((2.5, 55.5, 0), (28.0, 20.6, 0), (20, 4.5, 14), (8, 22, 24), (20, 4.5, -14), (8, 22, -24),
+                 (-41.2, 4.8, 9), (-10.0, 34.0, 9), (-41.2, 4.8, -9), (-10.0, 34.0, -9),
+                 front=(-0.807, -0.590, 0), head_dir=(0.94, -0.34, 0), toeL=(-28, 4.2, 9), toeR=(-28, 4.2, -9))
+    pkp_seq, pkp_t, pkp_s = _pin_pose_sequence(_rep(pkp_0, pkp_1, mid=pkp_mid), still=2, substeps=4)
+    add('pike-push-up', pkp_seq, times=pkp_t, key_times=pkp_t, seconds=3.0, view='side', surface='floor', still=pkp_s, sample_count=49)
 
     # 67. tuck-hollow-hold
     th_0 = supine_side()
@@ -2052,43 +2055,43 @@ def build_all_recipes():
     )
     add('ground-superman', _rep(gs_0, gs_1), seconds=3.4, view='side', surface='floor', still=1, sample_count=33)
 
-    # 100. supine-side-stretch (supine along -X, arms in T, twist hips ~80° so bent knee reaches down to touch mat)
+    # 100. supine-side-stretch (supine along -X, arms flat on mat in T, twist hips ~80° so crossing bent knee touches mat)
     sss_0 = pose(
-        (4, 12.0, 0), (-39, 11.5, 0),
-        (-38, 10.0, 44), (-38, 13.0, 28), (-38, 10.0, -44), (-38, 13.0, -28),
-        (68, 9.0, 10), (36, 11.0, 10), (68, 9.0, -10), (36, 11.0, -10),
+        (4, 13.8, 0), (-39, 13.5, 0),
+        (-39, 9.0, 61.5), (-41, 8.0, 38), (-39, 9.0, -61.5), (-41, 8.0, -38),
+        (70.5, 8.5, 10), (36, 18.0, 10), (70.5, 8.5, -10), (36, 18.0, -10),
         front=(0, 1, 0), pelvis_front=(0, 1, 0), pelvis_up=(-1, 0, 0), head_dir=(-0.98, 0.2, 0),
-        toeL=(74, 20.0, 10), toeR=(74, 20.0, -10),
+        toeL=(76, 19.5, 10), toeR=(76, 19.5, -10),
     )
     sss_lift = pose(
-        (4, 12.0, 0), (-39, 11.5, 0),
-        (-38, 10.0, 44), (-38, 13.0, 28), (-38, 10.0, -44), (-38, 13.0, -28),
-        (40, 12.0, 10), (16, 42.0, 10), (68, 9.0, -10), (36, 11.0, -10),
+        (4, 13.8, 0), (-39, 13.5, 0),
+        (-39, 9.0, 61.5), (-41, 8.0, 38), (-39, 9.0, -61.5), (-41, 8.0, -38),
+        (40, 12.0, 10), (16, 42.0, 10), (70.5, 8.5, -10), (36, 18.0, -10),
         front=(0, 1, 0), pelvis_front=(0, 1, 0), pelvis_up=(-1, 0, 0), head_dir=(-0.98, 0.2, 0),
-        toeL=(48, 10.0, 10), toeR=(74, 20.0, -10),
+        toeL=(48, 10.0, 10), toeR=(76, 19.5, -10),
     )
     sss_mid = pose(
-        (4, 14.0, 0), (-39, 11.5, 0),
-        (-38, 10.0, 44), (-38, 13.0, 28), (-38, 10.0, -44), (-38, 13.0, -28),
-        (40, 14.0, -16), (16, 30.0, -26), (68, 8.5, -14), (36, 10.5, -14),
-        front=(0, 1, 0), pelvis_front=(0, 0.68, -0.73), pelvis_up=(-1, 0, 0),
+        (4, 15.0, 0), (-39, 13.5, 0),
+        (-39, 9.0, 61.5), (-41, 8.0, 38), (-39, 9.0, -61.5), (-41, 8.0, -38),
+        (42, 10.5, -8), (22, 26.0, -22), (70.5, 8.5, -14), (36, 15.0, -22),
+        front=(0, 1, 0), pelvis_front=(0, 0.55, -0.835), pelvis_up=(-1, 0, 0),
         head_dir=(-0.98, 0.2, 0),
-        toeL=(50, 12.0, -20), toeR=(74, 19.5, -14),
+        toeL=(50, 10.0, -14), toeR=(76, 19.0, -14),
     )
     sss_1 = pose(
-        (4, 15.5, 0), (-39, 11.5, 0),
-        (-38, 10.0, 44), (-38, 13.0, 28), (-38, 10.0, -44), (-38, 13.0, -28),
-        (38, 10.5, -24), (12, 8.5, -42), (68, 8.0, -18), (36, 10.5, -18),
-        front=(0, 1, 0), pelvis_front=(0, 0.18, -0.98), pelvis_up=(-1, 0, 0),
+        (4, 14.8, 0), (-39, 13.5, 0),
+        (-39, 9.0, 61.5), (-41, 8.0, 38), (-39, 9.0, -61.5), (-41, 8.0, -38),
+        (42, 9.2, -14), (18, 6.0, -34), (68.0, 9.0, -14), (36, 16.0, -24),
+        front=(0, 1, 0), pelvis_front=(0, 0.05, -0.999), pelvis_up=(-1, 0, 0),
         head_dir=(-0.98, 0.2, 0),
-        toeL=(50, 9.0, -30), toeR=(74, 19.0, -18),
+        toeL=(52, 8.0, -19), toeR=(74, 19.0, -14),
     )
     sss_seq, sss_t, sss_s = _pin_pose_sequence(
         [sss_0, sss_lift, sss_mid, sss_1, sss_1, sss_mid, sss_lift, sss_0],
         times=[0.0, 0.14, 0.28, 0.42, 0.62, 0.76, 0.88, 1.0],
         still=3, substeps=4,
     )
-    add('supine-side-stretch', sss_seq, alternate=[_mirror_x_spec(p) for p in sss_seq],
+    add('supine-side-stretch', sss_seq, alternate=[_swap_sides_sideview(p) for p in sss_seq],
         seconds=5.0, times=sss_t, key_times=sss_t, view='oblique', surface='floor', still=sss_s, sample_count=41)
 
     # 101. cobra-stretch (prone -> press chest up with hands under shoulders)
