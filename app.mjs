@@ -3905,6 +3905,7 @@ function applyLivePlayerSwap(origId, targetId, { overrideEx = null, blockIdx = n
   }
 
   syncActivePlayerSessionBlocks(activePlayer);
+  delete activePlayer.editingSetIdx;
   const nextEx = activePlayer.exercises[activePlayer.i];
   initPrepPhase();
   savePlayerDraft();
@@ -3965,6 +3966,7 @@ function activateNextStationReady() {
   }
   a.skippedBoard = nextIdx > prevIdx + 1;
   a.i = nextIdx;
+  delete a.editingSetIdx;
   initReadyPhase();
   savePlayerDraft();
   renderPlayerScreen();
@@ -4025,14 +4027,31 @@ function getActiveSetInfo(a, e) {
   return { sets, activeSetIdx, activeSet: sets[activeSetIdx] };
 }
 
+function getEditingSetInfo(a, e) {
+  const { sets, activeSetIdx, activeSet } = getActiveSetInfo(a, e);
+  const editIdx =
+    Number.isInteger(a?.editingSetIdx) && a.editingSetIdx >= 0 && a.editingSetIdx < sets.length
+      ? a.editingSetIdx
+      : activeSetIdx;
+  return { sets, activeSetIdx, activeSet, editIdx, editSet: sets[editIdx] };
+}
+
+function renderPlayerNextInnerHTML(isLast) {
+  return isLast
+    ? `${icon("checkCircle", 15)} <span>Finish &amp; debrief</span>`
+    : `${icon("arrow", 17)}<span class="sr">Next station</span>`;
+}
+
 function renderStageBottomHTML(a, e) {
   if (a.mode === "reps") {
     const { sets, activeSetIdx, activeSet } = getActiveSetInfo(a, e);
     const targetReps = activeSet?.reps ?? e.targetReps ?? 8;
     return `
       <div class="rep-target-panel" role="region" aria-label="Repetition target">
-        <span class="timer-phase">SET ${activeSetIdx + 1} OF ${sets.length}</span>
-        <div class="rep-target-value">${targetReps} <small>REPS${e.bothSides ? " / SIDE" : ""}</small></div>
+        <div class="rep-target-top">
+          <div class="rep-target-value">${targetReps} <small>REPS${e.bothSides ? "/SIDE" : ""}</small></div>
+          <span class="timer-phase">SET ${activeSetIdx + 1} OF ${sets.length}</span>
+        </div>
         <span class="help">${activeSet?.loadKg != null && activeSet.loadKg !== 0 ? `${activeSet.loadKg > 0 ? `+${activeSet.loadKg}` : activeSet.loadKg} kg · ` : ""}${e.bothSides ? "Swap sides (L + R) · " : ""}Target RPE ${activeSet?.rpe ?? e.targetRpe ?? 7.5}</span>
       </div>
       <div class="timer-controls">
@@ -4074,33 +4093,31 @@ function renderTimerControlsHTML(a, e) {
   if (a.mode === "reps") {
     const { sets, activeSetIdx } = getActiveSetInfo(a, e);
     const allLogged = sets.length > 0 && sets.every((s) => s.logged);
-    const isLastSet = activeSetIdx === sets.length - 1;
-    const ctaLabel = allLogged
-      ? "All sets logged"
-      : isLastSet
-        ? `Log Set ${activeSetIdx + 1}`
-        : `Log Set ${activeSetIdx + 1} & Rest`;
+    const isLastStation = a.i === a.exercises.length - 1;
+    const ctaLabel = allLogged ? "All sets logged" : `Log Set ${activeSetIdx + 1}`;
     const primaryBtn = allLogged
-      ? `<button type="button" class="primary accent-cta stage-start-btn" data-action="player-next">${a.i === a.exercises.length - 1 ? "Finish & debrief" : "Next station"} ${icon("arrow", 14)}</button>`
-      : `<button type="button" class="primary accent-cta stage-start-btn" data-action="log-active-set">${icon("check", 15)} ${ctaLabel}</button>`;
-    return `${primaryBtn}<button type="button" class="tiny-btn" data-action="start-rest">Rest ${e?.restSec || 60}s</button>`;
+      ? `<button type="button" class="primary accent-cta stage-start-btn ${isLastStation ? "" : "icon-only-ctrl"}" data-action="player-next" aria-label="${isLastStation ? "Finish and debrief" : "Next station"}" title="${isLastStation ? "Finish & debrief" : "Next station"}">${renderPlayerNextInnerHTML(isLastStation)}</button>`
+      : `<button type="button" class="primary accent-cta stage-start-btn" data-action="log-active-set">${icon("check", 14)} ${ctaLabel}</button>`;
+    return `${primaryBtn}<button type="button" class="tiny-btn stage-rest-btn" data-action="start-rest">Rest ${e?.restSec || 60}s</button>`;
   }
-  const pauseBtn = `<button type="button" class="neutral" data-action="player-pause">${icon(a.paused ? "play" : "pause", 13)} ${a.paused ? "Resume" : "Pause"}</button>`;
+  const pauseLabel = a.paused ? "Resume" : "Pause";
+  const pauseBtn = `<button type="button" class="neutral icon-only-ctrl" data-action="player-pause" aria-label="${pauseLabel} timer" title="${pauseLabel}">${icon(a.paused ? "play" : "pause", 16)}<span class="sr">${pauseLabel}</span></button>`;
   if (a.mode === "ready") {
-    return `<button type="button" class="primary accent-cta stage-start-btn" data-action="start-station">${icon("play", 15)} Start ${escapeHtml(e?.name || "station")}</button>`;
+    return `<button type="button" class="primary accent-cta stage-start-btn" data-action="start-station">${icon("play", 14)} Start</button>`;
   }
   if (a.mode === "prep") {
     return `${pauseBtn}<button type="button" class="tiny-btn" data-action="skip-prep">Start now</button>`;
   }
   if (a.mode === "rest") {
-    return `${pauseBtn}<button type="button" class="tiny-btn" data-action="rest-plus">+15s</button><button type="button" class="tiny-btn" data-action="rest-skip">${icon("skip", 12)} ${a.restAdvanceAfter ? "Next station" : "Skip rest"}</button>`;
+    const skipLabel = a.restAdvanceAfter ? "Next station" : "Skip rest";
+    return `${pauseBtn}<button type="button" class="tiny-btn" data-action="rest-plus">+15s</button><button type="button" class="tiny-btn icon-only-ctrl" data-action="rest-skip" aria-label="${skipLabel}" title="${skipLabel}">${icon("skip", 16)}<span class="sr">${skipLabel}</span></button>`;
   }
   if (a.mode === "done") {
-    return `<button type="button" class="tiny-btn" data-action="start-rest">Rest ${e?.restSec || 60}s</button><button type="button" class="tiny-btn" data-action="interval-reset">${icon("refresh", 12)} Restart</button>`;
+    return `<button type="button" class="tiny-btn stage-rest-btn" data-action="start-rest">Rest ${e?.restSec || 60}s</button><button type="button" class="tiny-btn" data-action="interval-reset">${icon("refresh", 12)} Restart</button>`;
   }
-  const restBtn = `<button type="button" class="tiny-btn" data-action="start-rest">Rest ${e?.restSec || 60}s</button>`;
+  const restBtn = `<button type="button" class="tiny-btn stage-rest-btn" data-action="start-rest">Rest ${e?.restSec || 60}s</button>`;
   const intervalBtns = a.intervalQueue
-    ? `<button type="button" class="tiny-btn" data-action="interval-skip">${icon("skip", 12)} Next interval</button><button type="button" class="tiny-btn" data-action="interval-reset">${icon("refresh", 12)} Reset</button>`
+    ? `<button type="button" class="tiny-btn icon-only-ctrl" data-action="interval-skip" aria-label="Next interval" title="Next interval">${icon("skip", 16)}<span class="sr">Next interval</span></button><button type="button" class="tiny-btn icon-only-ctrl" data-action="interval-reset" aria-label="Reset interval" title="Reset interval">${icon("refresh", 14)}<span class="sr">Reset</span></button>`
     : "";
   return `${pauseBtn}${restBtn}${intervalBtns}`;
 }
@@ -4390,80 +4407,294 @@ function tickPlayer() {
   }
 }
 
+const RPE_DIAL_VALUES = [
+  1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5, 6, 6.5, 7, 7.5, 8, 8.5, 9, 9.5, 10,
+];
+
+function rpeEffortCopy(val) {
+  const n = Number(val) || 7.5;
+  if (n <= 3) return "Easy · Warm";
+  if (n <= 6) return "Mod · 4+ RIR";
+  if (n <= 7.5) return "Target · ~3 RIR";
+  if (n <= 8.5) return "Hard · ~2 RIR";
+  if (n < 10) return "Grind · ≤1 RIR";
+  return "Max · 0 RIR";
+}
+
+function buildDoseDialValues(isHold, currentVal, targetVal) {
+  const cur = Math.max(0, Math.round(Number(currentVal) || 0));
+  const tgt = Math.max(0, Math.round(Number(targetVal) || (isHold ? 20 : 8)));
+  if (!isHold) {
+    const hi = Math.min(120, Math.max(25, tgt + 12, cur + 8));
+    return Array.from({ length: hi + 1 }, (_, idx) => idx);
+  }
+  const hiHold = Math.max(tgt, cur);
+  if (hiHold <= 30) {
+    const cap = Math.max(30, hiHold + 10);
+    return Array.from({ length: cap + 1 }, (_, idx) => idx);
+  }
+  const set = new Set([0, 5, 10, 15, 20, 25, 30, cur, tgt]);
+  const cap = Math.min(300, Math.max(90, Math.ceil((hiHold + 30) / 5) * 5));
+  for (let s = 35; s <= cap; s += 5) set.add(s);
+  return [...set].sort((x, y) => x - y);
+}
+
+function buildLoadDialValues(currentKg, targetKg) {
+  const cur = Math.round((Number(currentKg) || 0) * 2) / 2;
+  const tgt = Math.round((Number(targetKg) || 0) * 2) / 2;
+  const lo = Math.min(-15, Math.floor((Math.min(cur, tgt) - 7.5) / 2.5) * 2.5);
+  const hi = Math.max(40, Math.ceil((Math.max(cur, tgt) + 15) / 2.5) * 2.5);
+  const set = new Set([cur, tgt]);
+  for (let w = lo; w <= hi + 0.001; w += 2.5) {
+    set.add(Math.round(w * 2) / 2);
+  }
+  return [...set].sort((x, y) => x - y);
+}
+
+function toggleClassSafe(el, cls, forceOn) {
+  if (!el) return;
+  if (forceOn) {
+    if (typeof el.classList?.add === "function") el.classList.add(cls);
+    else {
+      const cur = new Set((el.getAttribute("class") || "").split(/\s+/).filter(Boolean));
+      cur.add(cls);
+      el.setAttribute("class", [...cur].join(" "));
+    }
+  } else if (typeof el.classList?.remove === "function") {
+    el.classList.remove(cls);
+  } else {
+    const next = (el.getAttribute("class") || "")
+      .split(/\s+/)
+      .filter((c) => c && c !== cls)
+      .join(" ");
+    el.setAttribute("class", next);
+  }
+}
+
+function renderTelemetryDialHTML({
+  setIdx,
+  field,
+  label,
+  subLabel,
+  unit,
+  value,
+  targetValue,
+  values,
+  isRpe = false,
+  isLoad = false,
+}) {
+  const numVal = Number(value) || 0;
+  const zoneAttr = isRpe ? ` data-rpe-zone="${rpeZone(numVal)}"` : "";
+  const minVal = values[0] ?? 0;
+  const maxVal = values[values.length - 1] ?? 10;
+  const stepAttr = isRpe
+    ? `data-rpe-step="${setIdx}:-0.5"`
+    : `data-step="${setIdx}:${field}:-1"`;
+  const stepPlusAttr = isRpe
+    ? `data-rpe-step="${setIdx}:0.5"`
+    : `data-step="${setIdx}:${field}:1"`;
+
+  const readoutHTML = isRpe
+    ? `<strong class="dial-rpe-readout tabular" data-rpe-readout="${setIdx}"${zoneAttr}>RPE ${numVal}</strong>`
+    : `<span class="dial-input-cluster"><input type="number" class="dial-readout-input tabular" ${isLoad ? 'step="0.5"' : 'min="0" max="300"'} data-input="${setIdx}:${field}" value="${numVal}" aria-label="Set ${setIdx + 1} ${escapeHtml(label)}" /><span class="dial-unit">${escapeHtml(unit)}</span></span>`;
+
+  const ticksHTML = values
+    .map((v) => {
+      const selected = Math.abs(v - numVal) < 0.01;
+      const isTarget = targetValue != null && Math.abs(v - Number(targetValue)) < 0.01;
+      const isWhole = Math.abs(v - Math.round(v)) < 0.01;
+      const disp = isLoad && v > 0 ? `+${v}` : String(v);
+      return `<button type="button" class="dial-tick${selected ? " is-selected" : ""}${isTarget ? " is-target" : ""}${isWhole ? " is-major" : " is-minor"}" data-dial-pick="${setIdx}:${field}:${v}"${isRpe ? ` data-rpe-zone="${rpeZone(v)}"` : ""} tabindex="-1" aria-label="${escapeHtml(label)} ${disp}"><span class="dial-tick-num tabular">${disp}</span><span class="dial-tick-mark" aria-hidden="true"></span></button>`;
+    })
+    .join("");
+
+  return `
+    <div class="telemetry-dial" data-dial-channel="${field}"${zoneAttr}>
+      <div class="dial-head">
+        <div class="dial-title-group">
+          <span class="dial-label">${escapeHtml(label)}</span>
+          ${subLabel ? `<span class="dial-sub">${escapeHtml(subLabel)}</span>` : ""}
+        </div>
+        <div class="dial-readout"${zoneAttr}>${readoutHTML}</div>
+      </div>
+      <div class="dial-bezel"${zoneAttr}>
+        <button type="button" class="dial-step-btn" ${stepAttr} aria-label="Decrease ${escapeHtml(label)}">${icon("minus", 13)}</button>
+        <div class="dial-stage">
+          <div class="dial-reticle" aria-hidden="true"></div>
+          <div
+            class="dial-viewport"
+            data-dial-viewport="${setIdx}:${field}"
+            role="slider"
+            tabindex="0"
+            aria-label="Set ${setIdx + 1} ${escapeHtml(label)} wheel"
+            aria-valuemin="${minVal}"
+            aria-valuemax="${maxVal}"
+            aria-valuenow="${numVal}"
+            ${isRpe ? `aria-valuetext="RPE ${numVal} out of 10"` : ""}
+          >${ticksHTML}</div>
+        </div>
+        <button type="button" class="dial-step-btn" ${stepPlusAttr} aria-label="Increase ${escapeHtml(label)}">${icon("plus", 13)}</button>
+      </div>
+    </div>`;
+}
+
+function syncDialScrollPositions(root = playerDialog, smooth = false) {
+  if (!root || typeof root.querySelectorAll !== "function") return;
+  for (const vp of root.querySelectorAll(".dial-viewport")) {
+    const selected = vp.querySelector?.(".dial-tick.is-selected");
+    if (!selected || typeof vp.scrollTo !== "function" || !(vp.clientWidth > 0)) continue;
+    vp._progScrollUntil = Date.now() + (smooth ? 620 : 160);
+    const left = Math.max(0, selected.offsetLeft - (vp.clientWidth - selected.offsetWidth) / 2);
+    try {
+      vp.scrollTo({ left, behavior: smooth ? "smooth" : "instant" });
+    } catch {
+      vp.scrollLeft = left;
+    }
+  }
+}
+
+function refreshActionControlsUI({ smoothDial = false } = {}) {
+  if (!activePlayer) return;
+  const ex = activePlayer.exercises[activePlayer.i];
+  const controlCol = $(".action-control-col", playerDialog);
+  if (controlCol && ex) {
+    controlCol.innerHTML = renderActionControlColHTML(activePlayer, ex);
+    syncDialScrollPositions(controlCol, smoothDial);
+  }
+  if (activePlayer.mode === "reps") {
+    updateStageBottomUI();
+  }
+}
+
 function updatePauseBtnUI() {
   const btn = $('[data-action="player-pause"]', playerDialog);
   if (!btn || !activePlayer) return;
-  btn.innerHTML = `${icon(activePlayer.paused ? "play" : "pause", 13)} ${activePlayer.paused ? "Resume" : "Pause"}`;
+  const label = activePlayer.paused ? "Resume" : "Pause";
+  btn.setAttribute("aria-label", `${label} timer`);
+  btn.setAttribute("title", label);
+  btn.innerHTML = `${icon(activePlayer.paused ? "play" : "pause", 16)}<span class="sr">${label}</span>`;
 }
 
 function renderActionControlColHTML(a, e) {
   if (!a || !e) return "";
-  const { sets, activeSetIdx, activeSet } = getActiveSetInfo(a, e);
+  const { sets, editIdx, editSet } = getEditingSetInfo(a, e);
   const isHold = e.targetHoldSec != null && e.targetReps == null;
   const usesLoad =
     e.targetLoadKg != null || e.recommendedLoadKg != null || Boolean(e.loadEquipment) || e.gear?.startsWith("Beastmaker");
   const discreteLoads = Array.isArray(e.availableLoadsKg) && e.availableLoadsKg.length > 0 ? e.availableLoadsKg : null;
   const auto = a.autoreg[a.i];
+
+  const doseField = isHold ? "holdSec" : "reps";
+  const targetDoseVal = isHold ? (e.targetHoldSec ?? 20) : (e.targetReps ?? 8);
+  const curDoseVal = isHold ? (editSet?.holdSec ?? targetDoseVal) : (editSet?.reps ?? targetDoseVal);
+  const defaultTargetRpe = e.targetRpe ?? (e.idx === 0 ? 3 : e.idx === 2 ? 2 : 7.5);
+  const curRpe = editSet?.rpe ?? defaultTargetRpe;
+  const curPain = editSet?.quality === "pain";
+  const curLoadKg = editSet?.loadKg ?? 0;
+  const targetLoadKg = e.targetLoadKg ?? e.recommendedLoadKg ?? 0;
+
   return `
-        <div class="rpe-slider-wrap">
-          <div class="panel-head" style="margin-bottom:6px;">
-            <span class="micro">Set ${activeSetIdx + 1} RPE Tension</span>
-            <strong class="tabular" style="font-family:var(--mono);color:var(--accent-ink);">RPE ${activeSet?.rpe ?? 7.5}</strong>
+        <div class="telemetry-console" data-editing-set="${editIdx}">
+          <div class="telemetry-console-head">
+            <div class="telemetry-console-title">
+              <span class="micro">Set ${editIdx + 1} Telemetry</span>
+              <span class="rpe-zone-badge" data-rpe-zone="${curPain ? "max" : rpeZone(curRpe)}">${curPain ? "Joint pain flagged" : rpeEffortCopy(curRpe)}</span>
+            </div>
+            <div class="telemetry-console-actions">
+              <button
+                type="button"
+                class="pain-flag-btn ${curPain ? "on" : ""}"
+                data-set-pain="${editIdx}"
+                aria-pressed="${curPain}"
+                title="Flag joint pain for Set ${editIdx + 1}"
+              >${icon("alert", 13)} <span>Pain</span></button>
+              <button type="button" class="tiny-btn" data-action="add-set">${icon("plus", 12)} Add set</button>
+            </div>
           </div>
-          <input type="range" class="rpe-slider" min="1" max="10" step="0.5" value="${activeSet?.rpe ?? 7.5}" style="--attr-min:1;--attr-max:10;--control-value:${activeSet?.rpe ?? 7.5}" data-rpe-slider="${activeSetIdx}" aria-label="Set ${activeSetIdx + 1} RPE slider" aria-valuetext="RPE ${activeSet?.rpe ?? 7.5} out of 10" />
-        </div>
 
-        <div class="panel-head" style="margin:12px 0 8px;">
-          <h3>Set-by-set log</h3>
-          <button type="button" class="tiny-btn" data-action="add-set">${icon("plus", 12)} Add set</button>
-        </div>
+          <div class="telemetry-dials-grid">
+            ${renderTelemetryDialHTML({
+              setIdx: editIdx,
+              field: doseField,
+              label: isHold ? "Hold Duration" : e.bothSides ? "Reps / Side" : "Repetitions",
+              subLabel: `Target ${targetDoseVal}${isHold ? "s" : ""}`,
+              unit: isHold ? "sec" : "reps",
+              value: curDoseVal,
+              targetValue: targetDoseVal,
+              values: buildDoseDialValues(isHold, curDoseVal, targetDoseVal),
+            })}
 
-        <div class="set-logger">
-          ${sets
-            .map(
-              (st, si) => `
-            <div class="set-row" data-set-idx="${si}" data-logged="${st.logged ? "true" : "false"}">
-              <span class="set-num">SET ${si + 1}</span>
-              <div class="mini-stepper" aria-label="${isHold ? "Hold seconds" : "Reps"}">
-                <button type="button" data-step="${si}:${isHold ? "holdSec" : "reps"}:-1" aria-label="Decrease">${icon("minus", 12)}</button>
-                <input type="number" min="0" max="300" data-input="${si}:${isHold ? "holdSec" : "reps"}" value="${isHold ? (st.holdSec ?? 0) : (st.reps ?? 0)}" aria-label="${isHold ? "Seconds" : "Reps"}" />
-                <button type="button" data-step="${si}:${isHold ? "holdSec" : "reps"}:1" aria-label="Increase">${icon("plus", 12)}</button>
-              </div>
-              ${
-                usesLoad
-                  ? `<div class="mini-stepper" aria-label="Added load kg">
-                      <button type="button" data-step="${si}:loadKg:-1" aria-label="Decrease load">${icon("minus", 12)}</button>
-                      <input type="number" step="0.5" data-input="${si}:loadKg" value="${st.loadKg ?? 0}" aria-label="Load kg" />
-                      <button type="button" data-step="${si}:loadKg:1" aria-label="Increase load">${icon("plus", 12)}</button>
-                    </div>`
-                  : `<span class="help" style="text-align:center;">${isHold ? "sec" : "reps"}</span>`
-              }
-              ${
-                discreteLoads
-                  ? `<div class="discrete-load-pills" role="group" aria-label="Select weight for set ${si + 1}">
+            ${renderTelemetryDialHTML({
+              setIdx: editIdx,
+              field: "rpe",
+              label: "RPE Effort",
+              subLabel: `Target RPE ${defaultTargetRpe}`,
+              unit: "RPE",
+              value: curRpe,
+              targetValue: defaultTargetRpe,
+              values: RPE_DIAL_VALUES,
+              isRpe: true,
+            })}
+          </div>
+
+          ${
+            usesLoad
+              ? discreteLoads
+                ? `<div class="telemetry-load-panel">
+                    <div class="dial-head">
+                      <div class="dial-title-group">
+                        <span class="dial-label">Added Load</span>
+                        <span class="dial-sub">${escapeHtml(e.loadEquipment || e.gear || "Weight")}</span>
+                      </div>
+                      <div class="mini-stepper load-inline-stepper" aria-label="Added load kg">
+                        <button type="button" data-step="${editIdx}:loadKg:-1" aria-label="Decrease load">${icon("minus", 12)}</button>
+                        <input type="number" step="0.5" data-input="${editIdx}:loadKg" value="${curLoadKg}" aria-label="Load kg" />
+                        <span class="dial-unit">kg</span>
+                        <button type="button" data-step="${editIdx}:loadKg:1" aria-label="Increase load">${icon("plus", 12)}</button>
+                      </div>
+                    </div>
+                    <div class="discrete-load-pills" role="group" aria-label="Select weight for set ${editIdx + 1}">
                       ${discreteLoads
                         .map((w) => {
                           const label = e.loadPair ? `2×${Math.round((w / 2) * 2) / 2}` : `${w}`;
-                          const active = Math.abs((Number(st.loadKg) || 0) - w) < 0.01;
-                          return `<button type="button" class="rpe-pill ${active ? "on" : ""}" data-set-load="${si}:${w}" aria-pressed="${active}">${label} kg</button>`;
+                          const active = Math.abs((Number(curLoadKg) || 0) - w) < 0.01;
+                          return `<button type="button" class="rpe-pill ${active ? "on" : ""}" data-set-load="${editIdx}:${w}" aria-pressed="${active}">${label} kg</button>`;
                         })
                         .join("")}
-                    </div>`
-                  : ""
-              }
-              <div class="rpe-pills" role="group" aria-label="RPE for set ${si + 1}">
-                ${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-                  .map(
-                    (rpe) =>
-                      `<button type="button" class="rpe-pill ${Math.round(st.rpe) === rpe && st.quality !== "pain" ? "on" : ""}" data-set-rpe="${si}:${rpe}" data-rpe="${rpe}" data-rpe-zone="${rpeZone(rpe)}">${rpe}</button>`,
-                  )
-                  .join("")}
-                <button type="button" class="rpe-pill ${st.quality === "pain" ? "on" : ""}" data-set-pain="${si}" data-rpe="10" data-rpe-zone="max" title="Flag joint pain">!</button>
-              </div>
-              <button type="button" class="set-check" data-log-set="${si}" aria-pressed="${st.logged}" aria-label="Mark set ${si + 1} complete">${icon("check", 16)}</button>
-            </div>`,
-            )
-            .join("")}
+                    </div>
+                  </div>`
+                : renderTelemetryDialHTML({
+                    setIdx: editIdx,
+                    field: "loadKg",
+                    label: "Added Load",
+                    subLabel: targetLoadKg ? `Target ${targetLoadKg > 0 ? `+${targetLoadKg}` : targetLoadKg} kg` : "Bodyweight / +kg",
+                    unit: "kg",
+                    value: curLoadKg,
+                    targetValue: targetLoadKg,
+                    values: buildLoadDialValues(curLoadKg, targetLoadKg),
+                    isLoad: true,
+                  })
+              : ""
+          }
+
+          <div class="set-logger" role="list" aria-label="Set-by-set log">
+            ${sets
+              .map(
+                (st, si) => `
+              <div class="set-row" role="listitem" data-set-idx="${si}" data-logged="${st.logged ? "true" : "false"}" data-editing="${si === editIdx ? "true" : "false"}">
+                <button type="button" class="set-row-select" data-select-set="${si}" aria-pressed="${si === editIdx}" aria-label="Edit Set ${si + 1}">
+                  <span class="set-num">SET ${si + 1}</span>
+                  <span class="set-summary-pills">
+                    <strong class="set-metric-val tabular">${isHold ? `${st.holdSec ?? 0}s` : `${st.reps ?? 0} reps`}${e.bothSides && !isHold ? "/side" : ""}</strong>
+                    ${usesLoad && st.loadKg != null && st.loadKg !== 0 ? `<span class="set-load-chip tabular">${st.loadKg > 0 ? `+${st.loadKg}` : st.loadKg} kg</span>` : ""}
+                    <span class="set-rpe-chip tabular" data-rpe-zone="${st.quality === "pain" ? "max" : rpeZone(st.rpe)}">${st.quality === "pain" ? "PAIN !" : `RPE ${st.rpe ?? 7.5}`}</span>
+                  </span>
+                </button>
+                <button type="button" class="set-check" data-log-set="${si}" aria-pressed="${st.logged}" aria-label="Mark set ${si + 1} complete">${icon("check", 16)}</button>
+              </div>`,
+              )
+              .join("")}
+          </div>
         </div>
 
         ${
@@ -4556,11 +4787,31 @@ function renderPlayerScreen() {
           <div id="player-swap-notice" class="swap-sides-notice" role="status" aria-live="assertive" hidden></div>
           <div class="stage-hud-top">
             <div class="interval-hud" id="player-interval-hud" data-subphase="${escapeHtml(hud.subphase)}"${hud.hudText ? "" : " hidden"}>${escapeHtml(hud.hudText)}</div>
-            <div class="stage-target-overlay">
-              <div class="stage-target-line"><b>Target:</b> ${escapeHtml(e.dose)}${e.bothSides ? " · <b>L+R</b>" : ""}</div>
-              <div class="stage-cue-line">${escapeHtml(e.cue)}</div>
-            </div>
+            <button
+              type="button"
+              class="stage-info-btn"
+              data-action="open-stage-info"
+              aria-label="Exercise description and target"
+              aria-haspopup="dialog"
+              title="Exercise target &amp; coaching cues"
+            >${icon("info", 22)}</button>
           </div>
+          <dialog class="stage-info-dialog" closedby="any" aria-labelledby="stage-info-title">
+            <div class="stage-info-sheet">
+              <div class="stage-info-head">
+                <div>
+                  <span class="micro">Target &amp; Form Cue</span>
+                  <h2 id="stage-info-title">${escapeHtml(e.name)}</h2>
+                </div>
+                <button type="button" class="square stage-info-close" data-action="close-stage-info" aria-label="Close exercise description">${icon("close", 18)}</button>
+              </div>
+              <div class="stage-target-overlay" tabindex="0" role="region" aria-label="Exercise instructions">
+                <div class="stage-target-line"><b>Target:</b> ${escapeHtml(e.dose)}${e.bothSides ? " · <b>L+R</b>" : ""}</div>
+                <div class="stage-cue-line">${escapeHtml(e.cue)}</div>
+                ${e.bothSides ? `<div class="stage-sides-note"><b>Left + Right:</b> Complete the prescribed target cleanly on both sides before advancing.</div>` : ""}
+              </div>
+            </div>
+          </dialog>
           <div class="stage-hud-bottom">
             ${renderStageBottomHTML(a, e)}
           </div>
@@ -4586,15 +4837,16 @@ function renderPlayerScreen() {
     </div>
 
     <div class="dialog-actions">
-      ${a.i > 0 ? `<button type="button" class="ghost-btn" data-action="player-prev">${icon("chevronLeft", 14)} Previous</button>` : ""}
+      ${a.i > 0 ? `<button type="button" class="ghost-btn icon-only-ctrl" data-action="player-prev" aria-label="Previous station" title="Previous station">${icon("chevronLeft", 17)}<span class="sr">Previous</span></button>` : ""}
       <button type="button" class="neutral" data-action="skip-block">${icon("skip", 13)} Skip ${escapeHtml(blockShort[e.idx] || "block")}</button>
-      <button type="button" class="primary" data-action="player-next">${last ? "Finish & debrief" : "Next station"} ${icon("arrow", 14)}</button>
+      <button type="button" class="primary ${last ? "" : "icon-only-ctrl"}" data-action="player-next" aria-label="${last ? "Finish and debrief" : "Next station"}" title="${last ? "Finish & debrief" : "Next station"}">${renderPlayerNextInnerHTML(last)}</button>
     </div>
     <span class="sr" role="status" id="player-timer-status"></span>`;
 
   mount3DInto($("#player-3d", playerDialog), e.id, "player");
   updateTimerUI();
   updatePauseBtnUI();
+  syncDialScrollPositions(playerDialog, false);
 }
 
 function renderDebriefScreen() {
@@ -4827,6 +5079,7 @@ function advancePlayerStation(delta) {
   if (!a) return;
   if (delta < 0 && a.i > 0) {
     a.i -= 1;
+    delete a.editingSetIdx;
     a.skippedBoard = false;
     initPrepPhase();
     renderPlayerScreen();
@@ -4841,6 +5094,7 @@ function advancePlayerStation(delta) {
       a.accumulated += Math.min(currentTimerElapsed(), a.timerTotal);
     }
     a.i += 1;
+    delete a.editingSetIdx;
     a.skippedBoard = false;
     if (a.i < a.exercises.length) {
       initPrepPhase();
@@ -4854,18 +5108,113 @@ function advancePlayerStation(delta) {
 }
 
 playerDialog.addEventListener("cancel", (e) => {
+  if (e.target && e.target !== playerDialog) return;
   if (activePlayer && activePlayer.mode !== "summary") {
     e.preventDefault();
     requestPlayerClose();
   }
 });
 
-playerDialog.addEventListener("close", () => {
+playerDialog.addEventListener("close", (e) => {
+  if (e?.target && e.target !== playerDialog) return;
   if (activePlayer && activePlayer.mode === "summary") {
     stopPlayer();
     render();
   }
 });
+
+function syncLiveSetFieldInPlace(si, field, val) {
+  if (!activePlayer) return;
+  const ex = activePlayer.exercises[activePlayer.i];
+  const sets = activePlayer.setsByIdx[activePlayer.i] || [];
+  const st = sets[si];
+  if (!ex || !st) return;
+  const isHold = ex.targetHoldSec != null && ex.targetReps == null;
+  const usesLoad =
+    ex.targetLoadKg != null || ex.recommendedLoadKg != null || Boolean(ex.loadEquipment) || ex.gear?.startsWith("Beastmaker");
+
+  // Update matching dial ticks & readout without interrupting native scroll momentum
+  const vp = playerDialog.querySelector(`.dial-viewport[data-dial-viewport="${si}:${field}"]`);
+  if (vp) {
+    vp.setAttribute("aria-valuenow", String(val));
+    if (field === "rpe") vp.setAttribute("aria-valuetext", `RPE ${val} out of 10`);
+    for (const tick of vp.querySelectorAll(".dial-tick")) {
+      const parts = (tick.dataset.dialPick || "").split(":");
+      const tv = Number(parts[2]);
+      toggleClassSafe(tick, "is-selected", Math.abs(tv - val) < 0.01);
+    }
+  }
+
+  if (field === "rpe") {
+    const zone = st.quality === "pain" ? "max" : rpeZone(val);
+    const rpeReadout = playerDialog.querySelector(`[data-rpe-readout="${si}"]`);
+    if (rpeReadout) {
+      rpeReadout.textContent = `RPE ${val}`;
+      rpeReadout.dataset.rpeZone = zone;
+    }
+    const dialWrap = playerDialog.querySelector('.telemetry-dial[data-dial-channel="rpe"]');
+    if (dialWrap) {
+      dialWrap.dataset.rpeZone = zone;
+      const bezel = $(".dial-bezel", dialWrap);
+      if (bezel) bezel.dataset.rpeZone = zone;
+      const rWrap = $(".dial-readout", dialWrap);
+      if (rWrap) rWrap.dataset.rpeZone = zone;
+    }
+    const zoneBadge = $(".telemetry-console .rpe-zone-badge", playerDialog);
+    if (zoneBadge) {
+      zoneBadge.dataset.rpeZone = zone;
+      zoneBadge.textContent = st.quality === "pain" ? "Joint pain flagged" : rpeEffortCopy(val);
+    }
+  } else {
+    const numInp = playerDialog.querySelector(`input[data-input="${si}:${field}"]`);
+    if (numInp && document.activeElement !== numInp) {
+      numInp.value = String(val);
+    }
+  }
+
+  // Sync corresponding .set-row summary badges
+  const row = playerDialog.querySelector(`.set-row[data-set-idx="${si}"]`);
+  if (row) {
+    const metricEl = $(".set-metric-val", row);
+    if (metricEl) {
+      metricEl.textContent = `${isHold ? `${st.holdSec ?? 0}s` : `${st.reps ?? 0} reps`}${ex.bothSides && !isHold ? "/side" : ""}`;
+    }
+    const rpeChip = $(".set-rpe-chip", row);
+    if (rpeChip) {
+      rpeChip.dataset.rpeZone = st.quality === "pain" ? "max" : rpeZone(st.rpe);
+      rpeChip.textContent = st.quality === "pain" ? "PAIN !" : `RPE ${st.rpe ?? 7.5}`;
+    }
+    if (usesLoad) {
+      const pillsWrap = $(".set-summary-pills", row);
+      let loadChip = $(".set-load-chip", row);
+      if (st.loadKg != null && st.loadKg !== 0) {
+        const loadTxt = `${st.loadKg > 0 ? `+${st.loadKg}` : st.loadKg} kg`;
+        if (loadChip) {
+          loadChip.textContent = loadTxt;
+        } else if (pillsWrap && rpeChip) {
+          loadChip = document.createElement("span");
+          loadChip.className = "set-load-chip tabular";
+          loadChip.textContent = loadTxt;
+          rpeChip.before(loadChip);
+        }
+      } else if (loadChip) {
+        loadChip.remove?.();
+      }
+    }
+  }
+
+  if (activePlayer.mode === "reps") {
+    const { activeSetIdx } = getActiveSetInfo(activePlayer, ex);
+    if (si === activeSetIdx) updateStageBottomUI();
+  }
+  if (st.logged) {
+    const loggedSets = sets.filter((s) => s.logged);
+    activePlayer.autoreg[activePlayer.i] = loggedSets.length
+      ? evaluateSetAutoregulation(ex, loggedSets)
+      : null;
+    savePlayerDraft();
+  }
+}
 
 playerDialog.addEventListener("input", (ev) => {
   if (!activePlayer) return;
@@ -4892,27 +5241,10 @@ playerDialog.addEventListener("input", (ev) => {
     activePlayer.debrief.finishSeconds = Number.isFinite(n) ? Math.max(1, Math.round(n)) : 60;
     return;
   }
-  if (input.dataset.rpeSlider !== undefined) {
-    const si = Number(input.dataset.rpeSlider);
-    const st = activePlayer.setsByIdx[activePlayer.i]?.[si];
-    if (st) {
-      const n = Number(input.value);
-      if (Number.isFinite(n)) {
-        st.rpe = Math.max(1, Math.min(10, n));
-        st.quality = st.rpe >= 9 ? "grind" : "clean";
-        input.style?.setProperty?.("--attr-min", input.min || "1");
-        input.style?.setProperty?.("--attr-max", input.max || "10");
-        input.style?.setProperty?.("--control-value", String(st.rpe));
-        input.setAttribute("aria-valuetext", `RPE ${st.rpe} out of 10`);
-        const readout = $(".rpe-slider-wrap strong", playerDialog);
-        if (readout) readout.textContent = `RPE ${st.rpe}`;
-      }
-    }
-    return;
-  }
   if (input.dataset.input) {
-    const [si, field] = input.dataset.input.split(":");
-    const st = activePlayer.setsByIdx[activePlayer.i]?.[Number(si)];
+    const [siRaw, field] = input.dataset.input.split(":");
+    const si = Number(siRaw);
+    const st = activePlayer.setsByIdx[activePlayer.i]?.[si];
     if (st && (field === "reps" || field === "holdSec" || field === "loadKg")) {
       const raw = String(input.value ?? "").trim();
       const n = raw === "" ? NaN : Number(raw);
@@ -4921,8 +5253,110 @@ playerDialog.addEventListener("input", (ev) => {
         return;
       }
       st[field] = field === "loadKg" ? Math.round(n * 2) / 2 : Math.max(0, Math.round(n));
+      syncLiveSetFieldInPlace(si, field, st[field]);
+      const vp = playerDialog.querySelector(`.dial-viewport[data-dial-viewport="${si}:${field}"]`);
+      if (vp) syncDialScrollPositions(vp.parentNode, true);
     }
   }
+});
+
+// Touch / trackpad scroll-snap tracking & desktop mouse drag-scrubbing for Telemetry Drum Dials
+playerDialog.addEventListener?.(
+  "scroll",
+  (ev) => {
+    const vp = ev.target;
+    if (!activePlayer || !vp?.dataset?.dialViewport) return;
+    if (vp._progScrollUntil && Date.now() < vp._progScrollUntil) return;
+    if (!(vp.clientWidth > 0)) return;
+    const [siRaw, field] = vp.dataset.dialViewport.split(":");
+    const si = Number(siRaw);
+    const st = activePlayer.setsByIdx[activePlayer.i]?.[si];
+    if (!st) return;
+    const center = vp.scrollLeft + vp.clientWidth / 2;
+    let bestTick = null;
+    let bestDist = Infinity;
+    for (const tick of vp.querySelectorAll(".dial-tick")) {
+      const tc = tick.offsetLeft + tick.offsetWidth / 2;
+      const dist = Math.abs(tc - center);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestTick = tick;
+      }
+    }
+    if (!bestTick?.dataset?.dialPick) return;
+    const nextVal = Number(bestTick.dataset.dialPick.split(":")[2]);
+    if (!Number.isFinite(nextVal) || Math.abs((Number(st[field]) || 0) - nextVal) < 0.01) return;
+    st[field] = nextVal;
+    if (field === "rpe" && st.quality !== "pain") {
+      st.quality = nextVal >= 9 ? "grind" : "clean";
+    }
+    syncLiveSetFieldInPlace(si, field, nextVal);
+    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      try {
+        navigator.vibrate(4);
+      } catch {
+        // Ignore blocked haptics
+      }
+    }
+  },
+  true,
+);
+
+let dialPointerDrag = null;
+playerDialog.addEventListener("pointerdown", (ev) => {
+  if (ev.pointerType !== "mouse" || ev.button !== 0) return;
+  const vp = ev.target?.closest?.(".dial-viewport");
+  if (!vp) return;
+  dialPointerDrag = {
+    vp,
+    pointerId: ev.pointerId,
+    startX: ev.clientX,
+    startScroll: vp.scrollLeft || 0,
+    moved: false,
+  };
+});
+playerDialog.addEventListener("pointermove", (ev) => {
+  if (!dialPointerDrag || dialPointerDrag.pointerId !== ev.pointerId) return;
+  const dx = ev.clientX - dialPointerDrag.startX;
+  if (Math.abs(dx) > 4) dialPointerDrag.moved = true;
+  if (dialPointerDrag.moved) {
+    dialPointerDrag.vp.scrollLeft = Math.max(0, dialPointerDrag.startScroll - dx);
+  }
+});
+for (const pEvt of ["pointerup", "pointercancel"]) {
+  playerDialog.addEventListener(pEvt, (ev) => {
+    if (!dialPointerDrag || dialPointerDrag.pointerId !== ev.pointerId) return;
+    const wasMoved = dialPointerDrag.moved;
+    const vp = dialPointerDrag.vp;
+    dialPointerDrag = null;
+    if (wasMoved) {
+      vp._suppressNextClickUntil = Date.now() + 120;
+      syncDialScrollPositions(vp.parentNode, true);
+    }
+  });
+}
+
+playerDialog.addEventListener("keydown", (ev) => {
+  const vp = ev.target?.closest?.(".dial-viewport");
+  if (!vp || !activePlayer) return;
+  if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight" && ev.key !== "ArrowUp" && ev.key !== "ArrowDown") return;
+  ev.preventDefault();
+  ev.stopPropagation?.();
+  const [siRaw, field] = (vp.dataset.dialViewport || "").split(":");
+  const si = Number(siRaw);
+  const st = activePlayer.setsByIdx[activePlayer.i]?.[si];
+  if (!st) return;
+  const dir = ev.key === "ArrowRight" || ev.key === "ArrowUp" ? 1 : -1;
+  if (field === "rpe") {
+    st.rpe = Math.max(1, Math.min(10, Math.round(((Number(st.rpe) || 7.5) + dir * 0.5) * 2) / 2));
+    if (st.quality !== "pain") st.quality = st.rpe >= 9 ? "grind" : "clean";
+  } else if (field === "loadKg") {
+    st.loadKg = Math.round(((Number(st.loadKg) || 0) + dir * 0.5) * 2) / 2;
+  } else {
+    st[field] = Math.max(0, Math.round((Number(st[field]) || 0) + dir));
+  }
+  refreshActionControlsUI({ smoothDial: true });
+  playerDialog.querySelector(`.dial-viewport[data-dial-viewport="${si}:${field}"]`)?.focus({ preventScroll: true });
 });
 
 playerDialog.addEventListener("click", async (ev) => {
@@ -5439,7 +5873,10 @@ playerDialog.addEventListener("click", async (ev) => {
           }
           const isLast = a.i >= a.exercises.length - 1;
           for (const nextBtn of playerDialog.querySelectorAll('[data-action="player-next"]')) {
-            nextBtn.innerHTML = `${isLast ? "Finish & debrief" : "Next station"} ${icon("arrow", 14)}`;
+            nextBtn.innerHTML = renderPlayerNextInnerHTML(isLast);
+            nextBtn.setAttribute("aria-label", isLast ? "Finish and debrief" : "Next station");
+            nextBtn.setAttribute("title", isLast ? "Finish & debrief" : "Next station");
+            toggleClassSafe(nextBtn, "icon-only-ctrl", !isLast);
           }
           savePlayerDraft();
           notice(playerCoachReply);
@@ -5612,6 +6049,14 @@ playerDialog.addEventListener("click", async (ev) => {
           if (targetLine) {
             targetLine.innerHTML = `<b>Target:</b> ${escapeHtml(postLiveCurEx.dose || "")}${postLiveCurEx.bothSides ? " · <b>L+R</b>" : ""}`;
           }
+          const cueLine = $(".stage-cue-line", playerDialog);
+          if (cueLine && postLiveCurEx.cue != null) {
+            cueLine.textContent = postLiveCurEx.cue;
+          }
+          const infoTitle = $("#stage-info-title", playerDialog);
+          if (infoTitle && postLiveCurEx.name) {
+            infoTitle.textContent = postLiveCurEx.name;
+          }
           if (a.mode === "ready" || a.mode === "prep") {
             a.intervalQueue = buildIntervalQueue(postLiveCurEx);
             a.intervalIdx = 0;
@@ -5633,6 +6078,7 @@ playerDialog.addEventListener("click", async (ev) => {
           const controlCol = $(".action-control-col", playerDialog);
           if (controlCol) {
             controlCol.innerHTML = renderActionControlColHTML(a, postLiveCurEx);
+            syncDialScrollPositions(controlCol, false);
           }
           savePlayerDraft();
         }
@@ -5653,17 +6099,83 @@ playerDialog.addEventListener("click", async (ev) => {
       .catch(() => {
         playerCoachBusy = false;
       });
+  } else if (action === "open-stage-info") {
+    const infoDlg = $(".stage-info-dialog", playerDialog);
+    if (infoDlg) {
+      if (!infoDlg._lightDismissBound && typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElement.prototype)) {
+        infoDlg._lightDismissBound = true;
+        let pressedOutside = false;
+        const isOutside = (e) => {
+          const r = infoDlg.getBoundingClientRect();
+          return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+        };
+        infoDlg.addEventListener("pointerdown", (e) => {
+          pressedOutside = e.target === infoDlg && isOutside(e);
+        });
+        infoDlg.addEventListener("pointerup", (e) => {
+          if (pressedOutside && e.target === infoDlg && isOutside(e)) infoDlg.close();
+          pressedOutside = false;
+        });
+      }
+      if (!infoDlg.open) infoDlg.showModal();
+      $(".stage-info-close", infoDlg)?.focus({ preventScroll: true });
+    }
+  } else if (action === "close-stage-info") {
+    const infoDlg = $(".stage-info-dialog", playerDialog);
+    if (infoDlg?.open) infoDlg.close();
+    $(".stage-info-btn", playerDialog)?.focus({ preventScroll: true });
   } else if (action === "player-swap") {
     showSwapModal(a.exercises[a.i], true);
   } else if (action === "add-set") {
     const sets = a.setsByIdx[a.i];
     const last = sets[sets.length - 1] || createInitialSetsForExercise(a.exercises[a.i])[0];
     sets.push({ ...last, logged: false });
-    renderPlayerScreen();
+    a.editingSetIdx = sets.length - 1;
+    refreshActionControlsUI({ smoothDial: false });
+    savePlayerDraft();
+  } else if (btn.dataset.selectSet !== undefined) {
+    const si = Number(btn.dataset.selectSet);
+    if (Number.isInteger(si) && a.setsByIdx[a.i]?.[si]) {
+      a.editingSetIdx = si;
+      refreshActionControlsUI({ smoothDial: false });
+    }
+  } else if (btn.dataset.dialPick) {
+    const vp = btn.closest?.(".dial-viewport");
+    if (vp?._suppressNextClickUntil && Date.now() < vp._suppressNextClickUntil) return;
+    const [siRaw, field, valRaw] = btn.dataset.dialPick.split(":");
+    const si = Number(siRaw);
+    const val = Number(valRaw);
+    const st = a.setsByIdx[a.i]?.[si];
+    if (st && Number.isFinite(val)) {
+      if (field === "rpe") {
+        st.rpe = Math.max(1, Math.min(10, val));
+        if (st.quality !== "pain") st.quality = st.rpe >= 9 ? "grind" : "clean";
+      } else if (field === "loadKg") {
+        st.loadKg = Math.round(val * 2) / 2;
+      } else if (field === "reps" || field === "holdSec") {
+        st[field] = Math.max(0, Math.round(val));
+      }
+      syncLiveSetFieldInPlace(si, field, st[field]);
+      if (vp) syncDialScrollPositions(vp.parentNode, true);
+    }
+  } else if (btn.dataset.rpeStep) {
+    const [siRaw, deltaRaw] = btn.dataset.rpeStep.split(":");
+    const si = Number(siRaw);
+    const delta = Number(deltaRaw);
+    const st = a.setsByIdx[a.i]?.[si];
+    if (st && Number.isFinite(delta)) {
+      const cur = Number(st.rpe) || 7.5;
+      st.rpe = Math.max(1, Math.min(10, Math.round((cur + delta) * 2) / 2));
+      if (st.quality !== "pain") st.quality = st.rpe >= 9 ? "grind" : "clean";
+      syncLiveSetFieldInPlace(si, "rpe", st.rpe);
+      const vp = playerDialog.querySelector(`.dial-viewport[data-dial-viewport="${si}:rpe"]`);
+      if (vp) syncDialScrollPositions(vp.parentNode, true);
+    }
   } else if (btn.dataset.step) {
-    const [si, field, delta] = btn.dataset.step.split(":");
+    const [siRaw, field, delta] = btn.dataset.step.split(":");
+    const si = Number(siRaw);
     const ex = a.exercises[a.i];
-    const st = a.setsByIdx[a.i]?.[Number(si)];
+    const st = a.setsByIdx[a.i]?.[si];
     if (st) {
       if (field === "loadKg" && Array.isArray(ex?.availableLoadsKg) && ex.availableLoadsKg.length > 0) {
         const loads = ex.availableLoadsKg;
@@ -5683,14 +6195,25 @@ playerDialog.addEventListener("click", async (ev) => {
             : Math.max(0, cur + Number(delta) * step);
         st[field] = next;
       }
-      renderPlayerScreen();
+      const vp = playerDialog.querySelector(`.dial-viewport[data-dial-viewport="${si}:${field}"]`);
+      const hasTick = vp && [...vp.querySelectorAll(".dial-tick")].some(
+        (t) => Math.abs(Number((t.dataset.dialPick || "").split(":")[2]) - st[field]) < 0.01,
+      );
+      if (hasTick) {
+        syncLiveSetFieldInPlace(si, field, st[field]);
+        syncDialScrollPositions(vp.parentNode, true);
+      } else {
+        if (st.logged) savePlayerDraft();
+        refreshActionControlsUI({ smoothDial: false });
+      }
     }
   } else if (btn.dataset.setLoad) {
     const [si, kg] = btn.dataset.setLoad.split(":");
     const st = a.setsByIdx[a.i]?.[Number(si)];
     if (st) {
       st.loadKg = Number(kg);
-      renderPlayerScreen();
+      if (st.logged) savePlayerDraft();
+      refreshActionControlsUI({ smoothDial: true });
     }
   } else if (btn.dataset.setRpe) {
     const [si, rpe] = btn.dataset.setRpe.split(":");
@@ -5698,13 +6221,19 @@ playerDialog.addEventListener("click", async (ev) => {
     if (st) {
       st.rpe = Number(rpe);
       st.quality = Number(rpe) >= 9 ? "grind" : "clean";
-      renderPlayerScreen();
+      if (st.logged) savePlayerDraft();
+      refreshActionControlsUI({ smoothDial: true });
     }
   } else if (btn.dataset.setPain !== undefined) {
     const st = a.setsByIdx[a.i]?.[Number(btn.dataset.setPain)];
     if (st) {
       st.quality = st.quality === "pain" ? "clean" : "pain";
-      renderPlayerScreen();
+      if (st.logged) {
+        const loggedSets = a.setsByIdx[a.i].filter((s) => s.logged);
+        a.autoreg[a.i] = loggedSets.length ? evaluateSetAutoregulation(a.exercises[a.i], loggedSets) : null;
+        savePlayerDraft();
+      }
+      refreshActionControlsUI({ smoothDial: false });
     }
   } else if (btn.dataset.logSet !== undefined) {
     const si = Number(btn.dataset.logSet);
@@ -5715,6 +6244,7 @@ playerDialog.addEventListener("click", async (ev) => {
         a.accumulated += Math.max(5, Math.min(300, (performance.now() - a.repPhaseStartedAt) / 1000));
         a.repPhaseStartedAt = performance.now();
       }
+      delete a.editingSetIdx;
       const ex = a.exercises[a.i];
       const loggedSets = a.setsByIdx[a.i].filter((s) => s.logged);
       a.autoreg[a.i] = loggedSets.length ? evaluateSetAutoregulation(ex, loggedSets) : null;
@@ -5732,16 +6262,21 @@ playerDialog.addEventListener("click", async (ev) => {
           );
         }
       }
-      renderPlayerScreen();
+      refreshActionControlsUI({ smoothDial: false });
+      updateStageBottomUI();
+      updateTimerUI();
+      updateTimerControlsUI();
+      updatePauseBtnUI();
     }
   } else if (action === "log-active-set") {
-    const { sets, activeSetIdx, activeSet } = getActiveSetInfo(a, a.exercises[a.i]);
+    const { sets, activeSet } = getActiveSetInfo(a, a.exercises[a.i]);
     if (activeSet) {
       if (a.mode === "reps" && a.repPhaseStartedAt) {
         a.accumulated += Math.max(5, Math.min(300, (performance.now() - a.repPhaseStartedAt) / 1000));
         a.repPhaseStartedAt = null;
       }
       activeSet.logged = true;
+      delete a.editingSetIdx;
       const ex = a.exercises[a.i];
       const loggedSets = sets.filter((s) => s.logged);
       a.autoreg[a.i] = loggedSets.length ? evaluateSetAutoregulation(ex, loggedSets) : null;
@@ -5761,7 +6296,11 @@ playerDialog.addEventListener("click", async (ev) => {
           );
         }
       }
-      renderPlayerScreen();
+      refreshActionControlsUI({ smoothDial: false });
+      updateStageBottomUI();
+      updateTimerUI();
+      updateTimerControlsUI();
+      updatePauseBtnUI();
     }
   } else if (action === "dismiss-warmup-warn") {
     a.warmupWarnDismissed = true;
@@ -5772,6 +6311,7 @@ playerDialog.addEventListener("click", async (ev) => {
     const nextBlockStation = a.exercises.findIndex((ex, idx) => idx > a.i && ex.idx !== curBlockIdx);
     if (nextBlockStation >= 0) {
       a.i = nextBlockStation;
+      delete a.editingSetIdx;
       initPrepPhase();
       savePlayerDraft();
       renderPlayerScreen();
@@ -6128,6 +6668,7 @@ window.addEventListener("keydown", (ev) => {
     playerDialog.open &&
     !viewerDialog.open &&
     !cmdkDialog?.open &&
+    !$(".stage-info-dialog", playerDialog)?.open &&
     activePlayer &&
     !activePlayer.confirmExit &&
     activePlayer.mode !== "debrief" &&

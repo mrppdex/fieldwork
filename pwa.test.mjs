@@ -2337,20 +2337,20 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       app.main.querySelector('[data-action="start"]').click();
       assert.match(app.playerDialog.textContent, /Warm-up/i);
 
-      // Rep-based station uses Rep Target HUD with no work countdown, and RPE 1-10 slider/pills
+      // Rep-based station uses slim Rep Target HUD with no work countdown, and unified RPE 1-10 + Reps drum dials (no range slider or RPE button rows)
       assert.equal(app.playerDialog.dataset.phase, 'reps');
       assert.ok(app.playerDialog.querySelector('.rep-target-panel'));
       assert.equal(app.playerDialog.querySelector('.timer-digits'), null);
+      assert.equal(app.playerDialog.querySelector('input[type="range"]'), null);
+      assert.equal(app.playerDialog.querySelectorAll('[data-set-rpe]').length, 0);
 
-      const rpeSlider = app.playerDialog.querySelector('[data-rpe-slider]');
-      assert.equal(rpeSlider?.getAttribute('min'), '1');
-      assert.equal(rpeSlider?.getAttribute('max'), '10');
-      const rpePills = app.playerDialog.querySelectorAll('[data-set-rpe^="0:"]');
-      assert.equal(rpePills.length, 10);
-      assert.equal(rpePills[0].dataset.rpe, '1');
-      assert.equal(rpePills[0].dataset.rpeZone, 'easy');
-      assert.equal(rpePills[9].dataset.rpe, '10');
-      assert.equal(rpePills[9].dataset.rpeZone, 'max');
+      const rpeWheel = app.playerDialog.querySelector('.dial-viewport[data-dial-viewport="0:rpe"]');
+      assert.equal(rpeWheel?.getAttribute('aria-valuemin'), '1');
+      assert.equal(rpeWheel?.getAttribute('aria-valuemax'), '10');
+      const rpeTicks = app.playerDialog.querySelectorAll('[data-dial-pick^="0:rpe:"]');
+      assert.equal(rpeTicks.length, 19);
+      assert.equal(rpeTicks[0].dataset.rpeZone, 'easy');
+      assert.equal(rpeTicks[18].dataset.rpeZone, 'max');
 
       // Log active set -> writes draft to localStorage
       app.playerDialog.querySelector('[data-action="log-active-set"]').click();
@@ -3427,8 +3427,8 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       assert.match(replyText, /Adjusted Kettlebell goblet squat \(target RPE 6\.5\)/i);
       const setsAfter = doseApp.playerDialog.querySelectorAll('.set-row').length;
       assert.equal(setsAfter, 1, '1-set station must remain 1 set on Too hard');
-      assert.equal(doseApp.playerDialog.querySelector('input[data-rpe-slider]')?.value, '6.5');
-      assert.equal(doseApp.playerDialog.querySelector('.rpe-slider-wrap strong')?.textContent, 'RPE 6.5');
+      assert.equal(doseApp.playerDialog.querySelector('.dial-viewport[data-dial-viewport="0:rpe"]')?.getAttribute('aria-valuenow'), '6.5');
+      assert.equal(doseApp.playerDialog.querySelector('[data-rpe-readout="0"]')?.textContent, 'RPE 6.5');
       assert.match(doseApp.playerDialog.querySelector('.rep-target-panel .timer-phase')?.textContent || '', /SET 1 OF 1/);
       assert.match(doseApp.playerDialog.querySelector('.rep-target-panel .help')?.textContent || '', /Target RPE 6\.5/);
       assert.match(doseApp.playerDialog.querySelector('.finger-specs')?.textContent || '', /20 kg KB/);
@@ -3468,8 +3468,8 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
 
       assert.match(multiSetApp.playerDialog.querySelector('.player-coach-reply')?.textContent || '', /Adjusted Beastmaker ramp hang \(target RPE 6\.5\)/i);
       assert.equal(multiSetApp.playerDialog.querySelectorAll('.set-row').length, 2);
-      assert.equal(multiSetApp.playerDialog.querySelector('input[data-rpe-slider]')?.value, '6.5');
-      assert.equal(multiSetApp.playerDialog.querySelector('.rpe-slider-wrap strong')?.textContent, 'RPE 6.5');
+      assert.equal(multiSetApp.playerDialog.querySelector('.dial-viewport[data-dial-viewport="0:rpe"]')?.getAttribute('aria-valuenow'), '6.5');
+      assert.equal(multiSetApp.playerDialog.querySelector('[data-rpe-readout="0"]')?.textContent, 'RPE 6.5');
 
       const multiDraft = JSON.parse(multiSetApp.store.get('fieldwork.activeDraft') || '{}');
       assert.equal(multiDraft.setsByIdx?.[multiDraft.i]?.length, 2);
@@ -3629,7 +3629,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       assert.match(tooHardReply, /Adjusted Kettlebell swing \(target RPE 6\.5\)/i);
       assert.doesNotMatch(tooHardReply, /Child/i);
       assert.equal(kbApp.playerDialog.querySelectorAll('.set-row').length, 1);
-      assert.equal(kbApp.playerDialog.querySelector('input[data-rpe-slider]')?.value, '6.5');
+      assert.equal(kbApp.playerDialog.querySelector('.dial-viewport[data-dial-viewport="0:rpe"]')?.getAttribute('aria-valuenow'), '6.5');
       assert.match(kbApp.playerDialog.querySelector('.stage-target-line')?.textContent || '', /1 × /);
 
       // Click "Pain — safe swap" on Coach-added Kettlebell swing
@@ -4656,6 +4656,121 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       app.advanceMs(6500);
       const restTicks = app.audioEvents.slice(beforeRestIdx).filter((e) => e.freq === 520);
       assert.equal(restTicks.length, 5, `expected 5-4-3-2-1 countdown ticks at end of rest, got ${restTicks.length}`);
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('delivers mobile Action Mode redesign: circled info modal, icon-only pause/next, slim HUD, and unified dual drum dials', async () => {
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'cali',
+        minutes: 35,
+        gear: ['bar'],
+        effort: 'standard',
+      },
+    });
+    try {
+      app.main.querySelector('[data-action="start"]').click();
+      // Navigate to a multi-set or bar pull-up station
+      while (!/pull-up/i.test(app.playerDialog.querySelector('#player-title')?.textContent || '')) {
+        if (app.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        app.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+
+      const stageWrap = app.playerDialog.querySelector('.player-stage-wrap');
+      const stage3dNode = stageWrap.querySelector('#player-3d');
+      assert.ok(stage3dNode);
+
+      // 1. Circled 'i' button opens centered blurred scrollable modal with X close, isolated from Esc/ArrowRight
+      const infoBtn = stageWrap.querySelector('button.stage-info-btn[data-action="open-stage-info"]');
+      const infoDlg = stageWrap.querySelector('dialog.stage-info-dialog');
+      assert.ok(infoBtn, 'expected circled info button at top-right of animation');
+      assert.ok(infoDlg, 'expected stage-info-dialog');
+      assert.equal(infoDlg.open, false, 'stage-info-dialog must be closed initially so animation is unobstructed');
+      assert.equal(infoDlg.getAttribute('closedby'), 'any');
+
+      infoBtn.click();
+      assert.equal(infoDlg.open, true, 'tapping circled i must open stage-info-dialog');
+      assert.ok(infoDlg.querySelector('.stage-target-line')?.textContent?.includes('Target:'));
+      assert.ok((infoDlg.querySelector('.stage-cue-line')?.textContent || '').length > 20);
+
+      // Esc/cancel on infoDlg must NOT trigger Leave session screen on playerDialog
+      infoDlg.dispatchEvent({ type: 'cancel', target: infoDlg });
+      assert.equal(app.playerDialog.querySelector('[data-action="player-leave"]'), null);
+      // ArrowRight while infoDlg is open must NOT advance station
+      const titleWhileInfoOpen = app.playerDialog.querySelector('#player-title').textContent;
+      app.dispatchWindowKey('ArrowRight', 'ArrowRight');
+      assert.equal(app.playerDialog.querySelector('#player-title').textContent, titleWhileInfoOpen);
+
+      const closeInfoBtn = infoDlg.querySelector('[data-action="close-stage-info"]');
+      assert.ok(closeInfoBtn, 'info modal must include X close button');
+      closeInfoBtn.click();
+      assert.equal(infoDlg.open, false, 'clicking X must close stage-info-dialog without closing playerDialog');
+      assert.equal(app.playerDialog.open, true);
+
+      // 2. Next & Previous buttons are icon-only (no unwrapped visible text nodes)
+      const visibleDirectText = (btn) =>
+        (btn?.childNodes || [])
+          .filter((n) => n.nodeType === 3)
+          .map((n) => n.textContent.trim())
+          .join('');
+      const nextStationBtn = app.playerDialog.querySelector('[data-action="player-next"]');
+      const prevStationBtn = app.playerDialog.querySelector('[data-action="player-prev"]');
+      assert.ok(nextStationBtn?.classList.contains('icon-only-ctrl'));
+      assert.equal(visibleDirectText(nextStationBtn), '', 'next button must leave only the icon visible');
+      assert.ok(prevStationBtn?.classList.contains('icon-only-ctrl'));
+      assert.equal(visibleDirectText(prevStationBtn), '', 'prev button must leave only the icon visible');
+
+      // Enter rest mode to verify Pause and Next/Skip-rest buttons are also icon-only
+      app.playerDialog.querySelector('[data-action="start-rest"]').click();
+      assert.equal(app.playerDialog.dataset.phase, 'rest');
+      const pauseBtn = app.playerDialog.querySelector('[data-action="player-pause"]');
+      const restSkipBtn = app.playerDialog.querySelector('[data-action="rest-skip"]');
+      assert.ok(pauseBtn?.classList.contains('icon-only-ctrl'));
+      assert.equal(visibleDirectText(pauseBtn), '', 'pause button must leave only the icon visible');
+      assert.ok(restSkipBtn?.classList.contains('icon-only-ctrl'));
+      assert.equal(visibleDirectText(restSkipBtn), '', 'rest-skip / next button must leave only the icon visible');
+      restSkipBtn.click();
+
+      // 3 & 4. Unified Telemetry Console replaces RPE slider & RPE buttons and unifies Reps + RPE drum dials without remounting #player-3d
+      assert.equal(app.playerDialog.querySelector('input[type="range"]'), null, 'RPE range slider must be removed');
+      assert.equal(app.playerDialog.querySelectorAll('[data-set-rpe]').length, 0, 'redundant RPE buttons must be removed');
+      const repsDial = app.playerDialog.querySelector('.telemetry-dial[data-dial-channel="reps"]');
+      const rpeDial = app.playerDialog.querySelector('.telemetry-dial[data-dial-channel="rpe"]');
+      assert.ok(repsDial && rpeDial, 'both Reps and RPE must use the unified telemetry drum dial');
+
+      // Tap tick 9 on Reps dial & tick 8.5 on RPE dial -> updates live HUD + set summary while preserving #player-3d
+      const pickRep9 = repsDial.querySelector('[data-dial-pick="0:reps:9"]');
+      assert.ok(pickRep9);
+      pickRep9.click();
+      assert.equal(app.playerDialog.querySelector('input[data-input="0:reps"]')?.value, '9');
+      assert.match(app.playerDialog.querySelector('.rep-target-value')?.textContent || '', /^9\b/);
+      assert.match(app.playerDialog.querySelector('.set-row[data-set-idx="0"] .set-metric-val')?.textContent || '', /^9 reps/);
+
+      const pickRpe85 = [...app.playerDialog.querySelectorAll('[data-dial-pick^="0:rpe:"]')].find(
+        (b) => b.dataset.dialPick === '0:rpe:8.5',
+      );
+      assert.ok(pickRpe85);
+      pickRpe85.click();
+      assert.equal(app.playerDialog.querySelector('[data-rpe-readout="0"]')?.textContent, 'RPE 8.5');
+      assert.match(app.playerDialog.querySelector('.rep-target-panel .help')?.textContent || '', /Target RPE 8\.5/);
+      assert.equal(app.playerDialog.querySelector('.set-row[data-set-idx="0"] .set-rpe-chip')?.textContent, 'RPE 8.5');
+
+      // Step RPE +0.5 via bezel button -> RPE 9
+      const stepRpeUp = [...app.playerDialog.querySelectorAll('[data-rpe-step]')].find(
+        (b) => b.dataset.rpeStep === '0:0.5',
+      );
+      stepRpeUp.click();
+      assert.equal(app.playerDialog.querySelector('[data-rpe-readout="0"]')?.textContent, 'RPE 9');
+
+      // Add a second set and switch editing focus between Set 1 and Set 2
+      app.playerDialog.querySelector('[data-action="add-set"]').click();
+      assert.equal(app.playerDialog.querySelectorAll('.set-row').length >= 2, true);
+      app.playerDialog.querySelector('[data-select-set="0"]').click();
+      assert.equal(app.playerDialog.querySelector('.telemetry-console')?.dataset?.editingSet, '0');
+      assert.strictEqual(app.playerDialog.querySelector('#player-3d'), stage3dNode, '#player-3d WebGL stage must not remount on dial/set edits');
     } finally {
       app.cleanup();
     }
