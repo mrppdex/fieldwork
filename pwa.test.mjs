@@ -4510,6 +4510,157 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
     }
   });
 
+  it('counts down prescribed targetHoldSec (not slot seconds) on standard timed exercises and records full session duration when logging via set ticks', async () => {
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        climbFocus: 'full',
+        minutes: 45,
+        gear: ['bm2000'],
+        climbingGrade: '8b',
+      },
+    });
+    try {
+      const { buildIntervalQueue } = app.appMod;
+      // 1. Multi-set standard timed hold (e.g. 3 x 12s hold, rest 45s inside a 150s slot) must queue 12s work steps, never 150s
+      const holdQueue = buildIntervalQueue({
+        id: 'l-sit',
+        seconds: 150,
+        targetHoldSec: 12,
+        targetReps: null,
+        targetSets: 3,
+        restSec: 45,
+        bothSides: false,
+        intervals: { mode: 'standard', workSec: 12, restSec: 45, sets: 3, setRestSec: 45, perSide: false },
+      });
+      assert.ok(Array.isArray(holdQueue), 'multi-set standard timed hold must build an interval queue');
+      assert.equal(holdQueue.length, 5, '3 sets -> work, rest, work, rest, work');
+      assert.equal(holdQueue[0].duration, 12);
+      assert.equal(holdQueue[0].phaseLabel, 'HOLD');
+      assert.equal(holdQueue[1].duration, 45);
+      assert.equal(holdQueue[4].duration, 12);
+
+      // 2. Live player check: single-set timed exercise (e.g. hollow-body-hold or forearm-release with 150s slot) must count down targetHoldSec, not 2:30
+      app.main.querySelector('[data-action="start"]').click();
+      let checkedTimedStation = false;
+      for (let step = 0; step < 30; step++) {
+        if (app.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        const draft = JSON.parse(app.store.get('fieldwork.activeDraft') || '{}');
+        const title = app.playerDialog.querySelector('#player-title')?.textContent?.trim() || '';
+        if (app.playerDialog.dataset.phase === 'ready') {
+          app.playerDialog.querySelector('[data-action="start-station"]')?.click();
+        }
+        if (app.playerDialog.dataset.phase === 'prep') {
+          app.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
+        }
+        if (app.playerDialog.dataset.phase === 'work' && /hollow body|forearm release|child/i.test(title)) {
+          const [mm, ss] = app.playerDialog.querySelector('.timer-digits').textContent.split(':').map(Number);
+          const displayedSec = mm * 60 + ss;
+          assert.ok(displayedSec <= 60, `${title} timer should reflect prescribed hold (<=60s), got ${displayedSec}s`);
+          checkedTimedStation = true;
+        }
+        // Log sets via the set-row tick ([data-log-set]) and let rest timers run to simulate real workout flow
+        const tickBtns = [...app.playerDialog.querySelectorAll('[data-log-set]')];
+        for (const btn of tickBtns) {
+          const idx = btn.dataset.logSet;
+          const liveBtn = app.playerDialog.querySelector(`[data-log-set="${idx}"]`);
+          if (liveBtn) {
+            app.advanceMs(15_000);
+            liveBtn.click();
+            if (app.playerDialog.dataset.phase === 'rest') {
+              const [rm, rs] = app.playerDialog.querySelector('.timer-digits').textContent.split(':').map(Number);
+              app.advanceMs((rm * 60 + rs) * 1000 + 400);
+            }
+          }
+        }
+        if (app.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        if (app.playerDialog.dataset.phase !== 'ready') {
+          app.playerDialog.querySelector('[data-action="player-next"]')?.click();
+        }
+      }
+      assert.ok(checkedTimedStation, 'should have verified at least one standard timed station countdown');
+      assert.ok(app.playerDialog.querySelector('[data-action="save-debrief"]'), 'should reach debrief screen');
+      app.playerDialog.querySelector('[data-action="save-debrief"]').click();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+
+      const savedState = JSON.parse(app.store.get('fieldwork.adaptive.v2') || '{}');
+      const lastSess = savedState.sessions?.[savedState.sessions.length - 1];
+      assert.ok(lastSess, 'session should be recorded in history');
+      assert.ok(
+        lastSess.seconds >= 600,
+        `recorded session duration should include tick-logged sets & rest intervals (>= 600s), got ${lastSess.seconds}s`,
+      );
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('pre-loads swap-sides and 5-4-3-2-1 voice cues, shows 3s blur-out swap notice, and counts down 5-4-3-2-1 on work and rest', async () => {
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        climbFocus: 'fingers',
+        fingerWorkout: 'g',
+        minutes: 45,
+        gear: ['bm2000'],
+        climbingGrade: '8b',
+      },
+    });
+    try {
+      // 1. Verify all 6 pre-generated audio files exist and are non-empty
+      for (const name of ['swap-sides', '5', '4', '3', '2', '1']) {
+        const bytes = readFileSync(path.join(ROOT, 'assets', 'audio', `${name}.mp3`));
+        assert.ok(bytes.length > 1000, `assets/audio/${name}.mp3 must be non-empty audio, got ${bytes.length}B`);
+      }
+
+      // 2. Navigate to one-arm hang (bothSides: true) in Elite G
+      app.main.querySelector('[data-action="start"]').click();
+      while (!/one-arm/i.test(app.playerDialog.querySelector('#player-title')?.textContent || '')) {
+        if (app.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        app.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(app.playerDialog.querySelector('#player-title')?.textContent || '', /one-arm/i);
+      if (app.playerDialog.dataset.phase === 'ready') {
+        app.playerDialog.querySelector('[data-action="start-station"]')?.click();
+      }
+      if (app.playerDialog.dataset.phase === 'prep') {
+        app.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
+      }
+
+      // 3. Work countdown: 7s hang should emit 5 countdown ticks (5, 4, 3, 2, 1) before switching sides
+      const beforeWorkIdx = app.audioEvents.length;
+      app.advanceMs(7400);
+      const workTicks = app.audioEvents.slice(beforeWorkIdx).filter((e) => e.freq === 520);
+      assert.equal(workTicks.length, 5, `expected 5-4-3-2-1 countdown ticks during 7s work, got ${workTicks.length}`);
+
+      // 4. Transition to SWITCH shows #player-swap-notice with .is-visible and disappears after 3s
+      const swapNotice = app.playerDialog.querySelector('#player-swap-notice');
+      assert.ok(swapNotice, 'expected #player-swap-notice element');
+      assert.equal(swapNotice.hidden, false, 'swap notice should be visible on side switch');
+      assert.ok(swapNotice.className.includes('is-visible'), 'swap notice should have .is-visible blur-out class');
+      assert.match(swapNotice.textContent, /swap sides/i);
+      app.advanceMs(3200);
+      assert.equal(swapNotice.hidden, true, 'swap notice should hide after 3 seconds');
+
+      // 5. Rest countdown: starting a 15s rest should emit 5 countdown ticks (5, 4, 3, 2, 1) before ending
+      app.playerDialog.querySelector('[data-action="start-rest"]')?.click();
+      assert.equal(app.playerDialog.dataset.phase, 'rest');
+      const [rm, rs] = app.playerDialog.querySelector('.timer-digits').textContent.split(':').map(Number);
+      const restSec = rm * 60 + rs;
+      if (restSec > 6) {
+        app.advanceMs((restSec - 6) * 1000);
+      }
+      const beforeRestIdx = app.audioEvents.length;
+      app.advanceMs(6500);
+      const restTicks = app.audioEvents.slice(beforeRestIdx).filter((e) => e.freq === 520);
+      assert.equal(restTicks.length, 5, `expected 5-4-3-2-1 countdown ticks at end of rest, got ${restTicks.length}`);
+    } finally {
+      app.cleanup();
+    }
+  });
+
   it('delivers mobile Action Mode redesign: circled info modal, icon-only pause/next, slim HUD, and unified dual drum dials', async () => {
     const app = await bootAppHarness({
       hash: '#today',

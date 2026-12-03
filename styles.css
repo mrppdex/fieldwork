@@ -4231,6 +4231,72 @@ dialog[open]::backdrop {
   line-height: 1.55;
   color: var(--ink);
 }
+.swap-sides-notice {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 6;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 12px 22px;
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--ink) 88%, transparent);
+  color: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--accent) 65%, transparent);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  text-align: center;
+  will-change: opacity, filter, transform;
+}
+.swap-sides-notice[hidden] {
+  display: none;
+}
+.swap-sides-notice strong {
+  font-size: 18px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1.15;
+}
+.swap-sides-notice span {
+  font-size: 12.5px;
+  opacity: 0.88;
+}
+.swap-sides-notice.is-visible {
+  animation: swapSidesBlurOut 3s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes swapSidesBlurOut {
+  0% {
+    opacity: 0;
+    filter: blur(10px);
+    transform: translate(-50%, -44%) scale(0.94);
+  }
+  10% {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translate(-50%, -50%) scale(1);
+  }
+  72% {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translate(-50%, -50%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    filter: blur(14px);
+    transform: translate(-50%, -54%) scale(1.04);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .swap-sides-notice.is-visible {
+    animation: none;
+    transition: opacity 0.25s ease;
+  }
+}
 .stage-target-line {
   font-weight: 500;
   padding: 10px 12px;

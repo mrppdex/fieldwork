@@ -666,3 +666,31 @@ test("active warm-ups stay strictly 5-6 min, bodyweight-only omits weights, and 
   assert.deepEqual(getAvailableLoads("dumbbells", DEFAULT_EQUIPMENT_INVENTORY, { pair: true }), [10, 20]);
   assert.deepEqual(getAvailableLoads("vest", DEFAULT_EQUIPMENT_INVENTORY), [6, 7, 8, 9, 10]);
 });
+
+test("elite Beastmaker workouts (G–J) reuse existing animations and prescribe higher elite loads", () => {
+  const eliteIds = ["g", "h", "i", "j"];
+  for (const id of eliteIds) {
+    const meta = fingerWorkouts.find((w) => w.id === id);
+    assert.ok(meta, `missing elite finger workout ${id}`);
+    assert.equal(meta.tier, "elite", `workout ${id} must have tier='elite'`);
+  }
+
+  const stdA = buildSession("fingers", 60, ["bm2000", "pinch"], "floor", "classic", "standard", "a", "8b")[1].exercises;
+  const eliteG = buildSession("fingers", 60, ["bm2000", "pinch"], "floor", "classic", "standard", "g", "8b")[1].exercises;
+  const stdMax = stdA.find((e) => e.id === "bm-max-hang");
+  const eliteMax = eliteG.find((e) => e.id === "bm-max-hang");
+  assert.ok(stdMax && eliteMax, "expected bm-max-hang in both A and G");
+  assert.ok(
+    eliteMax.recommendedLoadPctBw > stdMax.recommendedLoadPctBw,
+    `elite G max hang load (${eliteMax.recommendedLoadPctBw}%) should exceed standard A (${stdMax.recommendedLoadPctBw}%)`,
+  );
+
+  const eliteH = buildSession("fingers", 60, ["bm2000"], "floor", "classic", "standard", "h", "8b")[1].exercises;
+  assert.ok(eliteH.some((e) => e.id === "bm-shallow-pocket") && eliteH.some((e) => e.id === "bm-mono-hang"));
+
+  const eliteI = buildSession("fingers", 60, ["bm2000", "pinch"], "floor", "classic", "standard", "i", "8b")[1].exercises;
+  assert.ok(eliteI.filter((e) => e.intervals?.mode === "repeater").length >= 5, "elite I should run 5 multi-hold repeater stations");
+
+  const eliteJ = buildSession("fingers", 60, ["bm2000", "pinch"], "floor", "classic", "standard", "j", "8b")[1].exercises;
+  assert.ok(eliteJ.some((e) => e.id === "bm-one-arm-hang") && eliteJ.some((e) => e.id === "bm-offset-hang") && eliteJ.some((e) => e.id === "bm-sloper-hang"));
+});

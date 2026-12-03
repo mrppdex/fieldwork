@@ -92,6 +92,10 @@ const shortProtocolLabel = {
   d: "D · 7:3 Repeaters",
   e: "E · 1-Arm / Offset",
   f: "F · Density Hangs",
+  g: "G · Elite 1-Arm & Micro",
+  h: "H · Elite Pockets & Monos",
+  i: "I · Elite Hard Repeaters",
+  j: "J · Elite Sloper & Offset",
 };
 
 const handstandStages = {
@@ -359,8 +363,106 @@ function applyTheme(next, { persist = true } = {}) {
   if (persist) writeStorage("theme", theme);
 }
 
-// Web Audio API countdown & completion chimes
+// Web Audio API countdown, pre-loaded spoken voice cues & completion chimes
 let audioCtx = null;
+const VOICE_CUE_FILES = {
+  "swap-sides": "assets/audio/swap-sides.mp3",
+  "5": "assets/audio/5.mp3",
+  "4": "assets/audio/4.mp3",
+  "3": "assets/audio/3.mp3",
+  "2": "assets/audio/2.mp3",
+  "1": "assets/audio/1.mp3",
+};
+const voiceCueRawBytes = new Map();
+const voiceCueBuffers = new Map();
+let voiceCuePreloadStarted = false;
+
+function decodeVoiceCue(key, rawBuf) {
+  if (!audioCtx || typeof audioCtx.decodeAudioData !== "function" || voiceCueBuffers.has(key)) return;
+  try {
+    const copy = rawBuf.slice(0);
+    const p = audioCtx.decodeAudioData(
+      copy,
+      (decoded) => {
+        if (decoded) voiceCueBuffers.set(key, decoded);
+      },
+      () => {},
+    );
+    if (p && typeof p.then === "function") {
+      p.then((decoded) => {
+        if (decoded) voiceCueBuffers.set(key, decoded);
+      }).catch(() => {});
+    }
+  } catch {
+    // Ignore decode failures in restricted/mock environments
+  }
+}
+
+function preloadVoiceCues() {
+  if (voiceCuePreloadStarted || typeof fetch !== "function") return;
+  voiceCuePreloadStarted = true;
+  for (const [key, url] of Object.entries(VOICE_CUE_FILES)) {
+    try {
+      const req = fetch(url);
+      if (req && typeof req.then === "function") {
+        req
+          .then((res) => (res && res.ok && typeof res.arrayBuffer === "function" ? res.arrayBuffer() : null))
+          .then((buf) => {
+            if (!buf) return;
+            voiceCueRawBytes.set(key, buf);
+            if (audioCtx) decodeVoiceCue(key, buf);
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // Ignore fetch errors in offline/mock environments
+    }
+  }
+}
+
+function warmAudioEngine() {
+  preloadVoiceCues();
+  if (!soundEnabled) return;
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!audioCtx) audioCtx = new Ctx();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    if (typeof audioCtx.decodeAudioData === "function") {
+      for (const [key, rawBuf] of voiceCueRawBytes.entries()) {
+        if (!voiceCueBuffers.has(key)) decodeVoiceCue(key, rawBuf);
+      }
+    }
+  } catch {
+    // Ignore audio context errors on restricted devices
+  }
+}
+
+function playVoiceCue(key, fallbackChime = null) {
+  if (!soundEnabled) return false;
+  warmAudioEngine();
+  const decoded = voiceCueBuffers.get(String(key));
+  if (decoded && audioCtx && typeof audioCtx.createBufferSource === "function") {
+    try {
+      if (audioCtx.state === "suspended") audioCtx.resume();
+      const src = audioCtx.createBufferSource();
+      const gain = audioCtx.createGain();
+      src.buffer = decoded;
+      gain.gain.setValueAtTime(0.95, audioCtx.currentTime);
+      src.connect(gain);
+      gain.connect(audioCtx.destination);
+      src.start(0);
+      return true;
+    } catch {
+      // Fall through to chime fallback
+    }
+  }
+  if (fallbackChime) playChime(fallbackChime);
+  return false;
+}
+
+preloadVoiceCues();
+
 function playTone(freq = 660, dur = 0.14, delay = 0, gainPeak = 0.1) {
   if (!soundEnabled) return;
   try {
@@ -2723,8 +2825,78 @@ if (typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElemen
 // ============================================================================
 
 const PREP_SECONDS = 10;
+const SWAP_NOTICE_MS = 3000;
 let activePlayer = null;
 let playerTimerId = null;
+let swapNoticeTimerId = null;
+
+function clearSwapSidesNotice() {
+  if (swapNoticeTimerId) {
+    clearTimeout(swapNoticeTimerId);
+    swapNoticeTimerId = null;
+  }
+  const el = $("#player-swap-notice", playerDialog);
+  if (el) {
+    el.className = "swap-sides-notice";
+    el.hidden = true;
+  }
+}
+
+function showSwapSidesNotice(detail = "Switch to the other side") {
+  const el = $("#player-swap-notice", playerDialog);
+  if (!el) return;
+  if (swapNoticeTimerId) {
+    clearTimeout(swapNoticeTimerId);
+    swapNoticeTimerId = null;
+  }
+  el.className = "swap-sides-notice";
+  el.innerHTML = `<strong>Swap sides</strong><span>${escapeHtml(detail)}</span>`;
+  el.hidden = false;
+  // Force reflow so re-triggering restarts the 3s blur-out animation cleanly
+  void el.offsetWidth;
+  el.className = "swap-sides-notice is-visible";
+  swapNoticeTimerId = setTimeout(() => {
+    swapNoticeTimerId = null;
+    const live = $("#player-swap-notice", playerDialog);
+    if (live) {
+      live.className = "swap-sides-notice";
+      live.hidden = true;
+    }
+  }, SWAP_NOTICE_MS);
+}
+
+function triggerSwapSidesCue(detail = "Switch to the other side") {
+  playVoiceCue("swap-sides", "switch");
+  showSwapSidesNotice(detail);
+}
+
+function getSessionElapsedSeconds(a = activePlayer) {
+  if (!a) return 0;
+  let sec = Number(a.sessionElapsedSec) || 0;
+  if (
+    a.sessionActiveSince != null &&
+    !a.confirmExit &&
+    a.mode !== "done" &&
+    a.mode !== "debrief" &&
+    a.mode !== "summary"
+  ) {
+    const delta = Math.max(0, (Date.now() - a.sessionActiveSince) / 1000);
+    sec += Math.min(delta, 3 * 3600);
+  }
+  return Math.max(sec, Number(a.accumulated) || 0);
+}
+
+function freezeSessionClock(a = activePlayer) {
+  if (!a || a.sessionActiveSince == null) return;
+  const delta = Math.max(0, (Date.now() - a.sessionActiveSince) / 1000);
+  a.sessionElapsedSec = (Number(a.sessionElapsedSec) || 0) + Math.min(delta, 3 * 3600);
+  a.sessionActiveSince = null;
+}
+
+function resumeSessionClock(a = activePlayer) {
+  if (!a || a.confirmExit || a.mode === "done" || a.mode === "debrief" || a.mode === "summary") return;
+  if (a.sessionActiveSince == null) a.sessionActiveSince = Date.now();
+}
 
 function savePlayerDraft() {
   if (!activePlayer || activePlayer.mode === "summary") return;
@@ -2735,6 +2907,7 @@ function savePlayerDraft() {
       exercises: activePlayer.exercises,
       i: activePlayer.i,
       accumulated: activePlayer.accumulated,
+      sessionElapsedSec: Math.round(getSessionElapsedSeconds(activePlayer)),
       mode: activePlayer.mode === "debrief" ? "debrief" : "ready",
       setsByIdx: activePlayer.setsByIdx,
       autoreg: activePlayer.autoreg,
@@ -2790,14 +2963,16 @@ function resumeSessionFromDraft(draft) {
     exercises: draft.exercises,
     i: idx,
     accumulated: Number(draft.accumulated) || 0,
+    sessionElapsedSec: Number(draft.sessionElapsedSec) || Number(draft.accumulated) || 0,
+    sessionActiveSince: draft.mode === "debrief" ? null : Date.now(),
     mode: draft.mode === "debrief" ? "debrief" : "ready",
     intervalQueue: buildIntervalQueue(curEx),
     intervalIdx: 0,
     sideCueFired: false,
-    timerTotal: curEx?.seconds || 60,
+    timerTotal: getPlannedWorkSeconds(curEx),
     timerElapsed: 0,
     timerSince: performance.now(),
-    lastBeepSec: 4,
+    lastBeepSec: Math.min(6, Math.ceil(getPlannedWorkSeconds(curEx))),
     paused: true,
     skippedBoard: false,
     setsByIdx: draft.setsByIdx,
@@ -2820,6 +2995,7 @@ function resumeSessionFromDraft(draft) {
   if (activePlayer.mode !== "debrief") {
     initReadyPhase();
   }
+  warmAudioEngine();
   if (!playerDialog.open) playerDialog.showModal();
   requestScreenWakeLock();
   if (activePlayer.mode === "debrief") renderDebriefScreen();
@@ -2850,9 +3026,93 @@ function createInitialSetsForExercise(ex) {
   }));
 }
 
+function getPlannedWorkSeconds(ex) {
+  if (!ex) return 60;
+  const hold = Number(ex.targetHoldSec);
+  if (Number.isFinite(hold) && hold > 0 && ex.targetReps == null) return Math.round(hold);
+  const ivWork = Number(ex.intervals?.workSec);
+  if (Number.isFinite(ivWork) && ivWork > 0 && ex.intervals?.mode !== "standard") return Math.round(ivWork);
+  return Math.max(1, Math.round(Number(ex.seconds) || 60));
+}
+
 function buildIntervalQueue(ex) {
   const iv = ex?.intervals;
-  if (!iv || iv.mode === "standard") return null;
+  if (!iv || iv.mode === "standard") {
+    if (!ex || isRepBasedExercise(ex)) return null;
+    const holdSec = Number(ex.targetHoldSec);
+    if (!Number.isFinite(holdSec) || holdSec <= 0) return null;
+    const workSec = Math.max(1, Math.round(holdSec));
+    const sets = Math.max(1, Number(ex.targetSets ?? iv?.sets) || 1);
+    const restSec = Math.max(0, Number(ex.restSec ?? iv?.setRestSec ?? iv?.restSec) || 0);
+    const perSide = Boolean(ex.bothSides ?? iv?.perSide);
+    if (sets <= 1 && !perSide) return null;
+    const queue = [];
+    for (let s = 1; s <= sets; s++) {
+      if (perSide) {
+        queue.push({
+          kind: "work",
+          mode: "hold",
+          phaseLabel: "HOLD",
+          ringMode: "work",
+          duration: workSec,
+          setNum: s,
+          totalSets: sets,
+          repNum: 1,
+          totalReps: 2,
+          sideLabel: "LEFT",
+        });
+        queue.push({
+          kind: "switch",
+          mode: "hold",
+          phaseLabel: "SWITCH",
+          ringMode: "rest",
+          duration: 5,
+          setNum: s,
+          totalSets: sets,
+          repNum: 1,
+          totalReps: 2,
+        });
+        queue.push({
+          kind: "work",
+          mode: "hold",
+          phaseLabel: "HOLD",
+          ringMode: "work",
+          duration: workSec,
+          setNum: s,
+          totalSets: sets,
+          repNum: 2,
+          totalReps: 2,
+          sideLabel: "RIGHT",
+        });
+      } else {
+        queue.push({
+          kind: "work",
+          mode: "hold",
+          phaseLabel: "HOLD",
+          ringMode: "work",
+          duration: workSec,
+          setNum: s,
+          totalSets: sets,
+          repNum: 1,
+          totalReps: 1,
+        });
+      }
+      if (s < sets && restSec > 0) {
+        queue.push({
+          kind: "rest",
+          mode: "hold",
+          phaseLabel: "REST",
+          ringMode: "rest",
+          duration: restSec,
+          setNum: s,
+          totalSets: sets,
+          repNum: 1,
+          totalReps: 1,
+        });
+      }
+    }
+    return queue.length ? queue : null;
+  }
   const mode = iv.mode;
   const workSec = Math.max(1, Number(iv.workSec) || 10);
   const restSec = Math.max(0, Number(iv.restSec) || 0);
@@ -3103,6 +3363,8 @@ function getIntervalHudState(a = activePlayer) {
       text = `Set ${step.setNum}/${step.totalSets} · Rep ${step.repNum}/${step.totalReps} · HANG`;
     } else if (step.mode === "hang") {
       text = `Set ${step.setNum}/${step.totalSets} · HANG${step.sideLabel ? ` · ${step.sideLabel}` : ""}`;
+    } else if (step.mode === "hold") {
+      text = `Set ${step.setNum}/${step.totalSets} · HOLD${step.sideLabel ? ` · ${step.sideLabel}` : ""}`;
     } else if (step.mode === "tabata") {
       text = `Set ${step.setNum}/${step.totalSets} · Round ${step.repNum}/${step.totalReps} · WORK${sideTag}`;
     } else {
@@ -3284,15 +3546,17 @@ function startLiveSession() {
     exercises,
     i: 0,
     accumulated: 0,
+    sessionElapsedSec: 0,
+    sessionActiveSince: Date.now(),
     mode: firstIsReps ? "reps" : "prep", // 'prep' | 'work' | 'reps' | 'rest' | 'done' | 'debrief' | 'summary'
     intervalQueue: buildIntervalQueue(exercises[0]),
     intervalIdx: 0,
     sideCueFired: false,
-    timerTotal: firstIsReps ? (exercises[0]?.seconds || 60) : PREP_SECONDS,
+    timerTotal: firstIsReps ? getPlannedWorkSeconds(exercises[0]) : PREP_SECONDS,
     timerElapsed: 0,
     timerSince: performance.now(),
     repPhaseStartedAt: firstIsReps ? performance.now() : null,
-    lastBeepSec: Math.min(4, PREP_SECONDS),
+    lastBeepSec: Math.min(6, PREP_SECONDS),
     paused: firstIsReps,
     skippedBoard: false,
     warmupSkipped: !includedBlocks[0],
@@ -3317,6 +3581,7 @@ function startLiveSession() {
     savedResult: null,
   };
   playerDialog.dataset.phase = firstIsReps ? "reps" : "prep";
+  warmAudioEngine();
   if (!playerDialog.open) playerDialog.showModal();
   requestScreenWakeLock();
   renderPlayerScreen();
@@ -3360,7 +3625,7 @@ function initWorkPhase() {
     activePlayer.intervalQueue = queue;
     activePlayer.intervalIdx = 0;
     activePlayer.sideCueFired = false;
-    activePlayer.timerTotal = ex?.seconds || 60;
+    activePlayer.timerTotal = getPlannedWorkSeconds(ex);
     activePlayer.timerElapsed = 0;
     activePlayer.timerSince = performance.now();
     activePlayer.repPhaseStartedAt = performance.now();
@@ -3372,12 +3637,13 @@ function initWorkPhase() {
   activePlayer.intervalQueue = queue;
   activePlayer.intervalIdx = 0;
   activePlayer.sideCueFired = false;
-  activePlayer.timerTotal = queue ? queue[0].duration : ex?.seconds || 60;
+  activePlayer.timerTotal = queue ? queue[0].duration : getPlannedWorkSeconds(ex);
   activePlayer.timerElapsed = 0;
   activePlayer.timerSince = performance.now();
   activePlayer.repPhaseStartedAt = null;
-  activePlayer.lastBeepSec = Math.min(4, Math.ceil(activePlayer.timerTotal));
+  activePlayer.lastBeepSec = Math.min(6, Math.ceil(activePlayer.timerTotal));
   activePlayer.paused = false;
+  warmAudioEngine();
   playerDialog.dataset.phase = "work";
 }
 
@@ -3400,8 +3666,10 @@ function initPrepPhase() {
   a.timerElapsed = 0;
   a.timerSince = performance.now();
   a.repPhaseStartedAt = null;
-  a.lastBeepSec = Math.min(4, PREP_SECONDS);
+  a.lastBeepSec = Math.min(6, PREP_SECONDS);
   a.paused = false;
+  warmAudioEngine();
+  resumeSessionClock(a);
   playerDialog.dataset.phase = "prep";
 }
 
@@ -3679,10 +3947,10 @@ function initReadyPhase() {
   a.intervalQueue = queue;
   a.intervalIdx = 0;
   a.sideCueFired = false;
-  a.timerTotal = queue ? queue[0].duration : ex?.seconds || 60;
+  a.timerTotal = queue ? queue[0].duration : getPlannedWorkSeconds(ex);
   a.timerElapsed = 0;
   a.timerSince = performance.now();
-  a.lastBeepSec = Math.min(4, Math.ceil(a.timerTotal));
+  a.lastBeepSec = Math.min(6, Math.ceil(a.timerTotal));
   a.paused = true;
   playerDialog.dataset.phase = "ready";
 }
@@ -3722,6 +3990,7 @@ function completeCurrentStation({ alreadyRested = false } = {}) {
     }
     a.timerElapsed = a.timerTotal;
     a.paused = true;
+    freezeSessionClock(a);
     a.mode = "done";
     playerDialog.dataset.phase = "done";
     updateTimerUI();
@@ -3783,7 +4052,7 @@ function renderStageBottomHTML(a, e) {
           <div class="rep-target-value">${targetReps} <small>REPS${e.bothSides ? "/SIDE" : ""}</small></div>
           <span class="timer-phase">SET ${activeSetIdx + 1} OF ${sets.length}</span>
         </div>
-        <span class="help">${activeSet?.loadKg != null && activeSet.loadKg !== 0 ? `${activeSet.loadKg > 0 ? `+${activeSet.loadKg}` : activeSet.loadKg} kg · ` : ""}Target RPE ${activeSet?.rpe ?? e.targetRpe ?? 7.5}</span>
+        <span class="help">${activeSet?.loadKg != null && activeSet.loadKg !== 0 ? `${activeSet.loadKg > 0 ? `+${activeSet.loadKg}` : activeSet.loadKg} kg · ` : ""}${e.bothSides ? "Swap sides (L + R) · " : ""}Target RPE ${activeSet?.rpe ?? e.targetRpe ?? 7.5}</span>
       </div>
       <div class="timer-controls">
         ${renderTimerControlsHTML(a, e)}
@@ -3905,6 +4174,12 @@ function startWorkPhase() {
 function startRestTimer(seconds, { advanceAfter = false, nextStationName = "" } = {}) {
   if (!activePlayer) return;
   const dur = Math.max(10, Math.round(seconds || 60));
+  if (activePlayer.mode === "reps" && activePlayer.repPhaseStartedAt) {
+    activePlayer.accumulated += Math.max(0, Math.min(300, (performance.now() - activePlayer.repPhaseStartedAt) / 1000));
+    activePlayer.repPhaseStartedAt = null;
+  } else if (activePlayer.mode === "work" || activePlayer.mode === "rest") {
+    activePlayer.accumulated += Math.min(currentTimerElapsed(), activePlayer.timerTotal);
+  }
   if (activePlayer.mode !== "rest") {
     activePlayer.restReturnMode = activePlayer.mode;
   }
@@ -3914,8 +4189,9 @@ function startRestTimer(seconds, { advanceAfter = false, nextStationName = "" } 
   activePlayer.timerTotal = dur;
   activePlayer.timerElapsed = 0;
   activePlayer.timerSince = performance.now();
-  activePlayer.lastBeepSec = Math.min(4, Math.ceil(dur));
+  activePlayer.lastBeepSec = Math.min(6, Math.ceil(dur));
   activePlayer.paused = false;
+  warmAudioEngine();
   playerDialog.dataset.phase = "rest";
   updateStageBottomUI();
   updateTimerUI();
@@ -3970,7 +4246,7 @@ function resumeWorkFromRest(paused = false) {
   a.timerTotal = step.duration;
   a.timerElapsed = 0;
   a.timerSince = performance.now();
-  a.lastBeepSec = Math.min(4, Math.ceil(step.duration));
+  a.lastBeepSec = Math.min(6, Math.ceil(step.duration));
   a.paused = paused;
   playerDialog.dataset.phase = "work";
 }
@@ -3989,10 +4265,10 @@ function advanceIntervalStep() {
     a.timerElapsed = 0;
     a.timerSince = performance.now();
     a.sideCueFired = false;
-    a.lastBeepSec = Math.min(4, Math.ceil(nextStep.duration));
+    a.lastBeepSec = Math.min(6, Math.ceil(nextStep.duration));
     a.paused = false;
     if (nextStep.kind === "work") playChime("go");
-    else if (nextStep.kind === "switch") playChime("switch");
+    else if (nextStep.kind === "switch") triggerSwapSidesCue("Switch to the other side");
     else playChime("rest");
     updateTimerUI();
     updateTimerControlsUI();
@@ -4006,6 +4282,7 @@ function advanceIntervalStep() {
 function stopPlayer() {
   clearInterval(playerTimerId);
   playerTimerId = null;
+  clearSwapSidesNotice();
   clearPlayer3D();
   activePlayer = null;
   releaseScreenWakeLock();
@@ -4075,26 +4352,30 @@ function tickPlayer() {
   const rem = Math.max(0, Math.ceil(activePlayer.timerTotal - elapsed));
   const step = activePlayer.mode === "work" ? currentIntervalStep(activePlayer) : null;
 
-  if (
-    step?.perSideMidpoint &&
-    !activePlayer.sideCueFired &&
-    !activePlayer.paused &&
-    elapsed >= step.duration / 2
-  ) {
+  const curEx = activePlayer.exercises?.[activePlayer.i];
+  const needsMidpointSwap =
+    (step?.perSideMidpoint && elapsed >= step.duration / 2) ||
+    (!step && activePlayer.mode === "work" && curEx?.bothSides && activePlayer.timerTotal >= 6 && elapsed >= activePlayer.timerTotal / 2);
+  if (needsMidpointSwap && !activePlayer.sideCueFired && !activePlayer.paused) {
     activePlayer.sideCueFired = true;
-    playChime("switch");
+    triggerSwapSidesCue("Halfway — switch sides");
   }
 
   updateTimerUI();
 
+  const isCountdownPhase =
+    activePlayer.mode === "prep" ||
+    activePlayer.mode === "rest" ||
+    (activePlayer.mode === "work" && activePlayer.timerTotal >= 5);
   if (
     !activePlayer.paused &&
+    isCountdownPhase &&
     rem > 0 &&
-    rem < activePlayer.lastBeepSec &&
-    ((activePlayer.mode === "prep" && rem <= 3) || (step && activePlayer.timerTotal >= 5 && rem <= 3))
+    rem <= 5 &&
+    rem < activePlayer.lastBeepSec
   ) {
     activePlayer.lastBeepSec = rem;
-    playChime("tick");
+    playVoiceCue(String(rem), "tick");
   }
 
   if (rem === 0 && !activePlayer.paused) {
@@ -4104,6 +4385,7 @@ function tickPlayer() {
       playChime("go");
       startWorkPhase();
     } else if (prevMode === "rest") {
+      activePlayer.accumulated += activePlayer.timerTotal;
       if (activePlayer.restAdvanceAfter) {
         playChime("go");
         activateNextStationReady();
@@ -4502,6 +4784,7 @@ function renderPlayerScreen() {
       <div class="action-stage-col">
         <div class="player-stage-wrap">
           <div id="player-3d" class="stage-viewport">${demoSVG(e.id)}</div>
+          <div id="player-swap-notice" class="swap-sides-notice" role="status" aria-live="assertive" hidden></div>
           <div class="stage-hud-top">
             <div class="interval-hud" id="player-interval-hud" data-subphase="${escapeHtml(hud.subphase)}"${hud.hudText ? "" : " hidden"}>${escapeHtml(hud.hudText)}</div>
             <button
@@ -4570,17 +4853,19 @@ function renderDebriefScreen() {
   const a = activePlayer;
   if (!a) return;
   clearPlayer3D();
+  freezeSessionClock(a);
   a.mode = "debrief";
   playerDialog.dataset.phase = "done";
   pausePlayer();
   const d = a.debrief;
+  const totalSessionSec = Math.round(getSessionElapsedSeconds(a));
   const loggedSetsTotal = a.setsByIdx.reduce(
     (sum, arr) => sum + arr.filter((s) => s.logged).length,
     0,
   );
   const isCondFmt =
     ["circuit", "emom", "amrap", "tabata"].includes(d.format) || Boolean(d.benchmarkName);
-  const defaultFinishSec = Math.max(60, Math.round(a.accumulated));
+  const defaultFinishSec = Math.max(60, totalSessionSec);
   if (isCondFmt && d.format !== "amrap" && d.finishSeconds == null) {
     d.finishSeconds = defaultFinishSec;
   }
@@ -4590,7 +4875,7 @@ function renderDebriefScreen() {
       ${dialogHead("Post-session debrief", "player-close")}
       <div>
         <h1 id="player-title" tabindex="-1">How did that session feel?</h1>
-        <p class="help">${escapeHtml(planById(a.session.planId).name)} · ${fmtDuration(Math.round(a.accumulated))} timed · ${loggedSetsTotal} sets logged.</p>
+        <p class="help">${escapeHtml(planById(a.session.planId).name)} · ${fmtDuration(totalSessionSec)} timed · ${loggedSetsTotal} sets logged.</p>
       </div>
 
       ${
@@ -4769,6 +5054,7 @@ function requestPlayerClose() {
   clearPlayer3D();
   activePlayer.confirmExit = true;
   activePlayer.wasPaused = activePlayer.paused;
+  freezeSessionClock(activePlayer);
   pausePlayer();
   playerDialog.innerHTML = `<div class="debrief-view">
     <span class="kicker">Session paused</span>
@@ -5088,6 +5374,7 @@ playerDialog.addEventListener("click", async (ev) => {
     render();
   } else if (action === "player-continue") {
     delete a.confirmExit;
+    resumeSessionClock(a);
     if (!a.wasPaused) resumePlayer();
     if (a.mode === "debrief") renderDebriefScreen();
     else renderPlayerScreen();
@@ -5107,6 +5394,9 @@ playerDialog.addEventListener("click", async (ev) => {
     a.timerTotal += 15;
     updateTimerUI();
   } else if (action === "rest-skip") {
+    if (a.mode === "rest") {
+      a.accumulated += Math.min(currentTimerElapsed(), a.timerTotal);
+    }
     if (a.restAdvanceAfter) {
       playChime("go");
       activateNextStationReady();
@@ -5770,6 +6060,9 @@ playerDialog.addEventListener("click", async (ev) => {
           if (a.mode === "ready" || a.mode === "prep") {
             a.intervalQueue = buildIntervalQueue(postLiveCurEx);
             a.intervalIdx = 0;
+            if (a.mode === "ready") {
+              a.timerTotal = a.intervalQueue ? a.intervalQueue[0].duration : getPlannedWorkSeconds(postLiveCurEx);
+            }
             updateIntervalHudUI();
           } else if (Array.isArray(a.intervalQueue) && Number.isInteger(postLiveCurEx.targetSets)) {
             const nextQueue = buildIntervalQueue(postLiveCurEx);
@@ -5947,6 +6240,10 @@ playerDialog.addEventListener("click", async (ev) => {
     const st = a.setsByIdx[a.i]?.[si];
     if (st) {
       st.logged = !st.logged;
+      if (st.logged && a.mode === "reps" && a.repPhaseStartedAt) {
+        a.accumulated += Math.max(5, Math.min(300, (performance.now() - a.repPhaseStartedAt) / 1000));
+        a.repPhaseStartedAt = performance.now();
+      }
       delete a.editingSetIdx;
       const ex = a.exercises[a.i];
       const loggedSets = a.setsByIdx[a.i].filter((s) => s.logged);
@@ -6082,7 +6379,7 @@ playerDialog.addEventListener("click", async (ev) => {
       sorenessTags: a.debrief.sorenessTags,
       notes: a.debrief.notes,
       date: Date.now(),
-      seconds: Math.max(60, Math.round(a.accumulated)),
+      seconds: Math.max(60, Math.round(getSessionElapsedSeconds(a))),
       exercises: exercisesPayload,
     };
 

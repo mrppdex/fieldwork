@@ -45,6 +45,10 @@ export const fingerWorkouts = [
   { id: 'd', name: 'D · Hard 7:3 repeaters (multi-hold)', description: 'Anderson-style 7 s on / 3 s off endurance rotating across 4F edges, slopers, 3F drag, 2F pockets, and pinch.' },
   { id: 'e', name: 'E · Asymmetric, one-arm & pocket power', description: 'Offset high/low hangs, central-edge one-arm hangs (7b+–8c), front/back/shallow 2F pockets, and 8b–8c monos.' },
   { id: 'f', name: 'F · Density hangs & capacity', description: 'Grippy / Tyler Nelson style 20–30 s submaximal density hangs, 3F drag, slopers, pockets, and pinch endurance.' },
+  { id: 'g', tier: 'elite', name: 'G · Elite one-arm & micro-crimp max force', description: 'Elite 8a–8c max recruitment: 5-set one-arm hangs, bottom micro-crimps (10–14 mm), heavy 4F half-crimp, small 3F drag, and pinch.' },
+  { id: 'h', tier: 'elite', name: 'H · Elite pocket & mono power (2F / 1F)', description: 'Elite pocket power: shallow 14 mm 2F pockets, single-finger monos, back-2 and front-2 pockets, and small 3F open drag.' },
+  { id: 'i', tier: 'elite', name: 'I · Elite hard-edge 7:3 repeaters', description: 'High-output anaerobic capacity: 7:3 repeaters across 4F edges, bottom micro-edges, shallow 2F pockets, steep slopers, and 3F drag.' },
+  { id: 'j', tier: 'elite', name: 'J · Elite sloper, offset & unilateral', description: 'Elite steep-wall compression & lock-off: one-arm hangs, offset low-edge/sloper hangs, 22°/45° slopers, micro-crimps, and pinch.' },
 ];
 
 const hangDrills = new Set([
@@ -306,7 +310,21 @@ function hangWorkPerSet(step) {
 }
 
 function buildHangExerciseExtra(step, board, grade, bwRef = 70) {
-  const meta = fingerHoldMeta(step.id, board, grade, bwRef);
+  let meta = fingerHoldMeta(step.id, board, grade, bwRef);
+  if (meta && Number(step.intensityBoost) > 0) {
+    const basePct = Math.max(1, Number(meta.intensityPct) || 85);
+    const boostedPct = Math.min(98, basePct + Number(step.intensityBoost));
+    const ratio = boostedPct / basePct;
+    const bw = Number.isFinite(Number(bwRef)) && Number(bwRef) > 0 ? Math.max(30, Math.min(200, Number(bwRef))) : 70;
+    const boostedTotalBwRatio = (1 + (meta.recommendedLoadPctBw / 100)) * ratio;
+    const boostedPctBw = Math.round((boostedTotalBwRatio - 1) * 100);
+    meta = {
+      ...meta,
+      intensityPct: boostedPct,
+      recommendedLoadPctBw: boostedPctBw,
+      recommendedLoadKg: roundHalfKg((bw * boostedPctBw) / 100),
+    };
+  }
   const loadStr = meta
     ? (meta.recommendedLoadPctBw > 0 ? `+${meta.recommendedLoadPctBw}% BW`
       : meta.recommendedLoadPctBw < 0 ? `${meta.recommendedLoadPctBw}% BW assisted` : 'bodyweight')
@@ -405,6 +423,40 @@ function buildFingerSteps(workoutId, grade) {
         { id: 'bm-sloper-hang', sets: 3, work: 20, rest: 120 },
         { id: found ? 'bm-front2-pocket' : 'bm-center-edge', sets: 3, work: 20, rest: 120 },
         { id: 'pinch-hold', sets: 3, work: 30, rest: 120, pinch: true },
+      ];
+    case 'g': // Elite One-Arm & Micro-Crimp Max Force
+      return [
+        { id: 'bm-one-arm-hang', sets: 5, work: 7, rest: 180, bothSides: true, intensityBoost: 4 },
+        { id: 'bm-min-edge', sets: 5, work: 10, rest: 180, intensityBoost: 5 },
+        { id: 'bm-max-hang', sets: 4, work: 10, rest: 180, intensityBoost: 5 },
+        { id: 'bm-3f-drag', sets: 4, work: 10, rest: 150, intensityBoost: 5 },
+        { id: 'pinch-lift', sets: 4, work: 8, rest: 120, pinch: true },
+      ];
+    case 'h': // Elite Pocket & Mono Power (2F / 1F)
+      return [
+        { id: 'bm-shallow-pocket', sets: 4, work: 10, rest: 180, intensityBoost: 5 },
+        { id: 'bm-mono-hang', sets: 4, work: 8, rest: 180, intensityBoost: 5 },
+        { id: 'bm-back2-pocket', sets: 4, work: 10, rest: 150, intensityBoost: 5 },
+        { id: 'bm-front2-pocket', sets: 4, work: 10, rest: 150, intensityBoost: 5 },
+        { id: 'bm-3f-drag', sets: 3, work: 10, rest: 150, intensityBoost: 5 },
+      ];
+    case 'i': // Elite Hard-Edge 7:3 Repeaters (Anaerobic Capacity)
+      return [
+        { id: 'bm-repeaters', sets: 4, work: 60, rest: 150, repeater: true, intensityBoost: 5 },
+        { id: 'bm-min-edge', sets: 3, work: 60, rest: 150, repeater: true, intensityBoost: 4 },
+        { id: 'bm-shallow-pocket', sets: 3, work: 50, rest: 150, repeater: true, intensityBoost: 4 },
+        { id: 'bm-sloper-hang', sets: 3, work: 50, rest: 120, repeater: true, intensityBoost: 4 },
+        { id: 'bm-3f-drag', sets: 3, work: 60, rest: 150, repeater: true, intensityBoost: 4 },
+        { id: 'pinch-hold', sets: 3, work: 30, rest: 120, pinch: true },
+      ];
+    case 'j': // Elite Sloper, Offset & Unilateral Compression
+      return [
+        { id: 'bm-one-arm-hang', sets: 4, work: 7, rest: 180, bothSides: true, intensityBoost: 4 },
+        { id: 'bm-offset-hang', sets: 4, work: 10, rest: 150, bothSides: true, intensityBoost: 5 },
+        { id: 'bm-sloper-hang', sets: 4, work: 10, rest: 150, intensityBoost: 5 },
+        { id: 'bm-min-edge', sets: 4, work: 10, rest: 180, intensityBoost: 5 },
+        { id: 'bm-3f-drag', sets: 3, work: 10, rest: 150, intensityBoost: 5 },
+        { id: 'pinch-lift', sets: 4, work: 8, rest: 120, pinch: true },
       ];
     case 'a':
     default: // Max Force & Recruitment (4 distinct holds + pinch)
