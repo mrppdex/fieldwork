@@ -692,7 +692,12 @@ export function generateMesocycle(profileInput, history = [], startDate = Date.n
     skill: ['classic', 'variety', 'classic'],
   };
   const variantCycle = variantCycleByGoal[profile.goal] ?? ['classic', 'variety', 'conditioning'];
-  const fingerCycle = [profile.fingerWorkout || 'a', 'b', 'd', 'f', 'c', 'e'].filter((v, i, arr) => arr.indexOf(v) === i);
+  const gradeMeta = climbingGrades.find(g => g.id === profile.climbingGrade);
+  const isEliteGrade = gradeMeta?.tier === 'elite';
+  const fingerCycle = (isEliteGrade
+    ? [profile.fingerWorkout || 'g', 'g', 'h', 'i', 'j', 'e', 'c', 'a']
+    : [profile.fingerWorkout || 'a', 'b', 'd', 'f', 'c', 'e']
+  ).filter((v, i, arr) => arr.indexOf(v) === i);
 
   const weeks = waveSpec.map(spec => {
     const phaseMeta = MESOCYCLE_PHASES[spec.phase];
@@ -1805,6 +1810,9 @@ export function buildAdaptiveSession({
             iv.setRestSec = restSec;
           }
         } else if (!isFixedClock) {
+          if (iv.mode === 'standard' && targetHoldSec != null && targetReps == null) {
+            iv.workSec = targetHoldSec;
+          }
           iv.restSec = restSec;
           iv.setRestSec = restSec;
         }
