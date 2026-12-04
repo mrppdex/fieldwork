@@ -2381,6 +2381,21 @@ export function recordCompletedSession(stateInput, sessionPayload) {
         if (canPersistId) nextPrs[ex.id] = pr;
         if (prevPR) newPRs.push(pr);
       }
+    } else if (prof.gripAxis === 'pinch' && maxLoad != null && maxLoad > 0) {
+      if (!prevPR || prevPR.metric !== 'loadKg' || maxLoad > prevPR.value) {
+        const pr = {
+          exerciseId: ex.id,
+          exerciseName: exName,
+          metric: 'loadKg',
+          value: maxLoad,
+          previousValue: prevPR?.metric === 'loadKg' ? prevPR.value : null,
+          unit: 'kg',
+          date: now,
+          label: `${maxLoad} kg pinch`,
+        };
+        if (canPersistId) nextPrs[ex.id] = pr;
+        if (prevPR && prevPR.metric === 'loadKg') newPRs.push(pr);
+      }
     } else if (prof.unit === 'seconds' && maxHold > 0) {
       if (!prevPR || maxHold > prevPR.value) {
         const pr = {

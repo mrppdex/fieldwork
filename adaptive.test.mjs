@@ -1881,3 +1881,49 @@ test('buildAdaptiveSession and applySwappedExerciseMeta recompute loadRecipe on 
   assert.equal(noPlatesMinEdge.recommendedLoadKg, 19.5);
   assert.equal(noPlatesMinEdge.loadRecipe, undefined);
 });
+
+test('recordCompletedSession tracks pinch weight PRs when loadKg > 0 and falls back to holdSec otherwise', () => {
+  const base = migrateState({ setup: { plan: 'climb', gear: ['bm1000', 'pinch'] } });
+  const now = Date.now();
+
+  // Hold-only pinch (loadKg: 0) records holdSec PR
+  const r1 = recordCompletedSession(base, {
+    plan: 'climb',
+    seconds: 1200,
+    sessionRpe: 7,
+    date: now - 2 * 86400000,
+    exercises: [
+      { id: 'pinch-lift', name: 'Heavy pinch block lift', sets: [{ holdSec: 8, loadKg: 0, rpe: 7, quality: 'clean' }] },
+    ],
+  });
+  assert.equal(r1.state.prs['pinch-lift']?.metric, 'holdSec');
+  assert.equal(r1.state.prs['pinch-lift']?.label, '8 s hold');
+
+  // Weighted pinch (15 kg) upgrades PR to loadKg
+  const r2 = recordCompletedSession(r1.state, {
+    plan: 'climb',
+    seconds: 1200,
+    sessionRpe: 7.5,
+    date: now - 86400000,
+    exercises: [
+      { id: 'pinch-lift', name: 'Heavy pinch block lift', sets: [{ holdSec: 8, loadKg: 15, rpe: 7.5, quality: 'clean' }] },
+    ],
+  });
+  assert.equal(r2.state.prs['pinch-lift']?.metric, 'loadKg');
+  assert.equal(r2.state.prs['pinch-lift']?.value, 15);
+  assert.equal(r2.state.prs['pinch-lift']?.label, '15 kg pinch');
+
+  // Heavier pinch (17.5 kg) registers a new PR
+  const r3 = recordCompletedSession(r2.state, {
+    plan: 'climb',
+    seconds: 1200,
+    sessionRpe: 8,
+    date: now,
+    exercises: [
+      { id: 'pinch-lift', name: 'Heavy pinch block lift', sets: [{ holdSec: 8, loadKg: 17.5, rpe: 8, quality: 'clean' }] },
+    ],
+  });
+  assert.equal(r3.state.prs['pinch-lift']?.value, 17.5);
+  assert.equal(r3.state.prs['pinch-lift']?.label, '17.5 kg pinch');
+  assert.ok(r3.newPRs.some(p => p.exerciseId === 'pinch-lift' && p.value === 17.5));
+});

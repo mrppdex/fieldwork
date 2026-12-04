@@ -332,6 +332,8 @@ let coachLastMeta = {
 let coachStationOverrides = {};
 let coachAddedExercises = [];
 let progressTimeframe = "30d";
+let showAllPrs = false;
+const PR_WALL_PREVIEW_COUNT = 8;
 let progressDigest = null;
 let progressDigestBusy = false;
 let playerCoachOpen = false;
@@ -2114,11 +2116,30 @@ function renderProgressView() {
 
     ${
       analytics.prWall.length
-        ? `<section>
-            <div class="section-title"><h2>Personal Records Wall</h2><span>${icon("trophy", 14)} ${analytics.prWall.length} tracked</span></div>
+        ? (() => {
+            const totalPrs = analytics.prWall.length;
+            const hasMorePrs = totalPrs > PR_WALL_PREVIEW_COUNT;
+            const visiblePrs = showAllPrs ? analytics.prWall : analytics.prWall.slice(0, PR_WALL_PREVIEW_COUNT);
+            return `<section>
+            <div class="section-title">
+              <h2>Personal Records Wall</h2>
+              <div class="pr-wall-head-actions">
+                <span>${icon("trophy", 14)} ${
+                  hasMorePrs && !showAllPrs
+                    ? `${visiblePrs.length} of ${totalPrs} tracked`
+                    : `${totalPrs} tracked`
+                }</span>
+                ${
+                  hasMorePrs
+                    ? `<button type="button" class="tiny-btn" data-action="toggle-all-prs" aria-expanded="${showAllPrs}">${
+                        showAllPrs ? `Show top ${PR_WALL_PREVIEW_COUNT}` : `Show all (${totalPrs})`
+                      }</button>`
+                    : ""
+                }
+              </div>
+            </div>
             <div class="pr-wall">
-              ${analytics.prWall
-                .slice(0, 8)
+              ${visiblePrs
                 .map(
                   (pr) => `<div class="pr-card">
                     <span class="micro">${icon("trophy", 12)} ${escapeHtml(pr.exerciseName)}</span>
@@ -2128,7 +2149,8 @@ function renderProgressView() {
                 )
                 .join("")}
             </div>
-          </section>`
+          </section>`;
+          })()
         : ""
     }
 
@@ -3011,10 +3033,23 @@ function rpeZone(val) {
   return "max";
 }
 
+const PINCH_EXERCISE_IDS = new Set(["pinch-lift", "pinch-hold", "plate-pinch"]);
+
+function isPinchExercise(ex) {
+  return Boolean(
+    ex && (PINCH_EXERCISE_IDS.has(ex.id) || ex.gear === "Pinch block" || ex.gripAxis === "pinch"),
+  );
+}
+
 function createInitialSetsForExercise(ex) {
   const count = Math.max(1, ex.targetSets || 1);
   const isHold = ex.targetHoldSec != null && ex.targetReps == null;
-  const usesLoad = ex.targetLoadKg != null || ex.recommendedLoadKg != null || Boolean(ex.loadEquipment) || ex.gear?.startsWith("Beastmaker");
+  const usesLoad =
+    ex.targetLoadKg != null ||
+    ex.recommendedLoadKg != null ||
+    Boolean(ex.loadEquipment) ||
+    ex.gear?.startsWith("Beastmaker") ||
+    isPinchExercise(ex);
   const defaultRpe = ex.idx === 0 ? 3 : ex.idx === 2 ? 2 : (ex.targetRpe ? Math.round(ex.targetRpe * 2) / 2 : 7.5);
   return Array.from({ length: count }, () => ({
     reps: isHold ? null : (ex.targetReps ?? 8),
@@ -4439,12 +4474,14 @@ function buildDoseDialValues(isHold, currentVal, targetVal) {
   return [...set].sort((x, y) => x - y);
 }
 
-function buildLoadDialValues(currentKg, targetKg) {
+function buildLoadDialValues(currentKg, targetKg, { minZero = false } = {}) {
   const cur = Math.round((Number(currentKg) || 0) * 2) / 2;
   const tgt = Math.round((Number(targetKg) || 0) * 2) / 2;
-  const lo = Math.min(-15, Math.floor((Math.min(cur, tgt) - 7.5) / 2.5) * 2.5);
+  const lo = minZero
+    ? 0
+    : Math.min(-15, Math.floor((Math.min(cur, tgt) - 7.5) / 2.5) * 2.5);
   const hi = Math.max(40, Math.ceil((Math.max(cur, tgt) + 15) / 2.5) * 2.5);
-  const set = new Set([cur, tgt]);
+  const set = new Set([minZero ? Math.max(0, cur) : cur, minZero ? Math.max(0, tgt) : tgt]);
   for (let w = lo; w <= hi + 0.001; w += 2.5) {
     set.add(Math.round(w * 2) / 2);
   }
@@ -4482,6 +4519,7 @@ function renderTelemetryDialHTML({
   values,
   isRpe = false,
   isLoad = false,
+  minZero = false,
 }) {
   const numVal = Number(value) || 0;
   const zoneAttr = isRpe ? ` data-rpe-zone="${rpeZone(numVal)}"` : "";
@@ -4496,14 +4534,14 @@ function renderTelemetryDialHTML({
 
   const readoutHTML = isRpe
     ? `<strong class="dial-rpe-readout tabular" data-rpe-readout="${setIdx}"${zoneAttr}>RPE ${numVal}</strong>`
-    : `<span class="dial-input-cluster"><input type="number" class="dial-readout-input tabular" ${isLoad ? 'step="0.5"' : 'min="0" max="300"'} data-input="${setIdx}:${field}" value="${numVal}" aria-label="Set ${setIdx + 1} ${escapeHtml(label)}" /><span class="dial-unit">${escapeHtml(unit)}</span></span>`;
+    : `<span class="dial-input-cluster"><input type="number" class="dial-readout-input tabular" ${isLoad ? (minZero ? 'min="0" step="0.5"' : 'step="0.5"') : 'min="0" max="300"'} data-input="${setIdx}:${field}" value="${numVal}" aria-label="Set ${setIdx + 1} ${escapeHtml(label)}" /><span class="dial-unit">${escapeHtml(unit)}</span></span>`;
 
   const ticksHTML = values
     .map((v) => {
       const selected = Math.abs(v - numVal) < 0.01;
       const isTarget = targetValue != null && Math.abs(v - Number(targetValue)) < 0.01;
       const isWhole = Math.abs(v - Math.round(v)) < 0.01;
-      const disp = isLoad && v > 0 ? `+${v}` : String(v);
+      const disp = isLoad && !minZero && v > 0 ? `+${v}` : String(v);
       return `<button type="button" class="dial-tick${selected ? " is-selected" : ""}${isTarget ? " is-target" : ""}${isWhole ? " is-major" : " is-minor"}" data-dial-pick="${setIdx}:${field}:${v}"${isRpe ? ` data-rpe-zone="${rpeZone(v)}"` : ""} tabindex="-1" aria-label="${escapeHtml(label)} ${disp}"><span class="dial-tick-num tabular">${disp}</span><span class="dial-tick-mark" aria-hidden="true"></span></button>`;
     })
     .join("");
@@ -4579,8 +4617,13 @@ function renderActionControlColHTML(a, e) {
   if (!a || !e) return "";
   const { sets, editIdx, editSet } = getEditingSetInfo(a, e);
   const isHold = e.targetHoldSec != null && e.targetReps == null;
+  const isPinch = isPinchExercise(e);
   const usesLoad =
-    e.targetLoadKg != null || e.recommendedLoadKg != null || Boolean(e.loadEquipment) || e.gear?.startsWith("Beastmaker");
+    e.targetLoadKg != null ||
+    e.recommendedLoadKg != null ||
+    Boolean(e.loadEquipment) ||
+    e.gear?.startsWith("Beastmaker") ||
+    isPinch;
   const discreteLoads = Array.isArray(e.availableLoadsKg) && e.availableLoadsKg.length > 0 ? e.availableLoadsKg : null;
   const auto = a.autoreg[a.i];
 
@@ -4666,13 +4709,20 @@ function renderActionControlColHTML(a, e) {
                 : renderTelemetryDialHTML({
                     setIdx: editIdx,
                     field: "loadKg",
-                    label: "Added Load",
-                    subLabel: targetLoadKg ? `Target ${targetLoadKg > 0 ? `+${targetLoadKg}` : targetLoadKg} kg` : "Bodyweight / +kg",
+                    label: isPinch ? "Pinch Weight" : "Added Load",
+                    subLabel: isPinch
+                      ? targetLoadKg
+                        ? `Target ${targetLoadKg} kg`
+                        : "Specify block weight"
+                      : targetLoadKg
+                        ? `Target ${targetLoadKg > 0 ? `+${targetLoadKg}` : targetLoadKg} kg`
+                        : "Bodyweight / +kg",
                     unit: "kg",
                     value: curLoadKg,
                     targetValue: targetLoadKg,
-                    values: buildLoadDialValues(curLoadKg, targetLoadKg),
+                    values: buildLoadDialValues(curLoadKg, targetLoadKg, { minZero: isPinch }),
                     isLoad: true,
+                    minZero: isPinch,
                   })
               : ""
           }
@@ -4686,7 +4736,7 @@ function renderActionControlColHTML(a, e) {
                   <span class="set-num">SET ${si + 1}</span>
                   <span class="set-summary-pills">
                     <strong class="set-metric-val tabular">${isHold ? `${st.holdSec ?? 0}s` : `${st.reps ?? 0} reps`}${e.bothSides && !isHold ? "/side" : ""}</strong>
-                    ${usesLoad && st.loadKg != null && st.loadKg !== 0 ? `<span class="set-load-chip tabular">${st.loadKg > 0 ? `+${st.loadKg}` : st.loadKg} kg</span>` : ""}
+                    ${usesLoad && st.loadKg != null && st.loadKg !== 0 ? `<span class="set-load-chip tabular">${isPinch ? `${st.loadKg}` : (st.loadKg > 0 ? `+${st.loadKg}` : st.loadKg)} kg</span>` : ""}
                     <span class="set-rpe-chip tabular" data-rpe-zone="${st.quality === "pain" ? "max" : rpeZone(st.rpe)}">${st.quality === "pain" ? "PAIN !" : `RPE ${st.rpe ?? 7.5}`}</span>
                   </span>
                 </button>
@@ -5130,8 +5180,13 @@ function syncLiveSetFieldInPlace(si, field, val) {
   const st = sets[si];
   if (!ex || !st) return;
   const isHold = ex.targetHoldSec != null && ex.targetReps == null;
+  const isPinch = isPinchExercise(ex);
   const usesLoad =
-    ex.targetLoadKg != null || ex.recommendedLoadKg != null || Boolean(ex.loadEquipment) || ex.gear?.startsWith("Beastmaker");
+    ex.targetLoadKg != null ||
+    ex.recommendedLoadKg != null ||
+    Boolean(ex.loadEquipment) ||
+    ex.gear?.startsWith("Beastmaker") ||
+    isPinch;
 
   // Update matching dial ticks & readout without interrupting native scroll momentum
   const vp = playerDialog.querySelector(`.dial-viewport[data-dial-viewport="${si}:${field}"]`);
@@ -5188,7 +5243,7 @@ function syncLiveSetFieldInPlace(si, field, val) {
       const pillsWrap = $(".set-summary-pills", row);
       let loadChip = $(".set-load-chip", row);
       if (st.loadKg != null && st.loadKg !== 0) {
-        const loadTxt = `${st.loadKg > 0 ? `+${st.loadKg}` : st.loadKg} kg`;
+        const loadTxt = `${isPinch ? st.loadKg : (st.loadKg > 0 ? `+${st.loadKg}` : st.loadKg)} kg`;
         if (loadChip) {
           loadChip.textContent = loadTxt;
         } else if (pillsWrap && rpeChip) {
@@ -5244,6 +5299,7 @@ playerDialog.addEventListener("input", (ev) => {
   if (input.dataset.input) {
     const [siRaw, field] = input.dataset.input.split(":");
     const si = Number(siRaw);
+    const ex = activePlayer.exercises[activePlayer.i];
     const st = activePlayer.setsByIdx[activePlayer.i]?.[si];
     if (st && (field === "reps" || field === "holdSec" || field === "loadKg")) {
       const raw = String(input.value ?? "").trim();
@@ -5252,7 +5308,12 @@ playerDialog.addEventListener("input", (ev) => {
         if (field === "loadKg") st[field] = null;
         return;
       }
-      st[field] = field === "loadKg" ? Math.round(n * 2) / 2 : Math.max(0, Math.round(n));
+      st[field] =
+        field === "loadKg"
+          ? isPinchExercise(ex)
+            ? Math.max(0, Math.round(n * 2) / 2)
+            : Math.round(n * 2) / 2
+          : Math.max(0, Math.round(n));
       syncLiveSetFieldInPlace(si, field, st[field]);
       const vp = playerDialog.querySelector(`.dial-viewport[data-dial-viewport="${si}:${field}"]`);
       if (vp) syncDialScrollPositions(vp.parentNode, true);
@@ -6190,7 +6251,7 @@ playerDialog.addEventListener("click", async (ev) => {
         const step = field === "loadKg" ? 0.5 : 1;
         const cur = Number(st[field]) || 0;
         const next =
-          field === "loadKg"
+          field === "loadKg" && !isPinchExercise(ex)
             ? cur + Number(delta) * step
             : Math.max(0, cur + Number(delta) * step);
         st[field] = next;
@@ -6973,6 +7034,9 @@ main.addEventListener("click", (ev) => {
   } else if (d.progressTimeframe) {
     progressTimeframe = d.progressTimeframe;
     progressDigest = null;
+    render();
+  } else if (d.action === "toggle-all-prs") {
+    showAllPrs = !showAllPrs;
     render();
   } else if (d.action === "refresh-progress-digest") {
     if (!progressDigestBusy) {

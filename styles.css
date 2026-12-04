@@ -2939,6 +2939,12 @@ dialog[open]::backdrop {
 .heat-cell[data-level="2"] { background: color-mix(in srgb, var(--mint) 64%, var(--bg-elev)); }
 .heat-cell[data-level="3"] { background: var(--mint); }
 
+.pr-wall-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
 .pr-wall {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(205px, 1fr));

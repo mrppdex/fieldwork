@@ -4775,4 +4775,116 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       app.cleanup();
     }
   });
+
+  it('shows pinch weight drum-dial slider when weight is unspecified and lets users expand all Personal Records in #progress', async () => {
+    // 1. Pinch training weight telemetry dial in #player
+    const pinchApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        climbFocus: 'fingers',
+        fingerWorkout: 'a',
+        climbingGrade: '7a',
+        effort: 'standard',
+        minutes: 45,
+        gear: ['bm1000', 'pinch'],
+      },
+    });
+    try {
+      pinchApp.main.querySelector('[data-action="start"]').click();
+      // First station (warm-up) should NOT have a loadKg drum dial
+      assert.equal(pinchApp.playerDialog.querySelector('[data-dial-viewport="0:loadKg"]'), null);
+
+      while (!/pinch/i.test(pinchApp.playerDialog.querySelector('#player-title')?.textContent || '')) {
+        if (pinchApp.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        pinchApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(pinchApp.playerDialog.querySelector('#player-title')?.textContent || '', /pinch/i);
+
+      const loadViewport = pinchApp.playerDialog.querySelector('[data-dial-viewport="0:loadKg"]');
+      assert.ok(loadViewport, 'expected pinch weight drum-dial slider when weight was not pre-specified');
+      assert.equal(loadViewport.getAttribute('role'), 'slider');
+      assert.equal(loadViewport.getAttribute('aria-valuemin'), '0', 'pinch weight dial should start at 0 kg');
+      assert.match(pinchApp.playerDialog.textContent, /Pinch Weight/);
+
+      // Pick 15 kg from the drum dial
+      const pick15 = pinchApp.playerDialog.querySelector('[data-dial-pick="0:loadKg:15"]');
+      assert.ok(pick15, 'expected 15 kg tick on pinch weight dial');
+      pick15.click();
+      assert.equal(pinchApp.playerDialog.querySelector('[data-input="0:loadKg"]')?.value, '15');
+      assert.equal(loadViewport.getAttribute('aria-valuenow'), '15');
+
+      // Typing into numeric load input syncs back to the drum dial
+      const set0LoadInput = pinchApp.playerDialog.querySelector('[data-input="0:loadKg"]');
+      set0LoadInput.value = '22.5';
+      pinchApp.playerDialog.dispatchEvent({ type: 'input', target: set0LoadInput });
+      assert.equal(loadViewport.getAttribute('aria-valuenow'), '22.5');
+
+      // Logging set 0 persists loadKg in active draft
+      pinchApp.playerDialog.querySelector('[data-log-set="0"]').click();
+      const draft = JSON.parse(pinchApp.store.get('fieldwork.activeDraft') || '{}');
+      assert.equal(draft.setsByIdx?.[draft.i]?.[0]?.loadKg, 22.5);
+    } finally {
+      pinchApp.cleanup();
+    }
+
+    // 2. Personal Records Wall show-all toggle in #progress
+    const now = Date.now();
+    const prIds = [
+      'strict-pull-up',
+      'push-up',
+      'bar-dip',
+      'chin-up',
+      'pike-push-up',
+      'archer-pull-up',
+      'bm-max-hang',
+      'bm-min-edge',
+      'bm-sloper-hang',
+      'bm-pocket',
+      'pinch-lift',
+      'l-sit-hold',
+    ];
+    const twelvePrs = {};
+    prIds.forEach((id, idx) => {
+      const i = idx + 1;
+      twelvePrs[id] = {
+        exerciseId: id,
+        exerciseName: `Exercise Record ${i}`,
+        metric: 'reps',
+        value: 10 + i,
+        unit: 'reps',
+        date: now - i * 86400000,
+        label: `${10 + i} reps`,
+      };
+    });
+    const prApp = await bootAppHarness({
+      hash: '#progress',
+      adaptiveState: {
+        schemaVersion: 2,
+        prs: twelvePrs,
+        sessions: [],
+      },
+    });
+    try {
+      assert.equal(prApp.main.querySelectorAll('.pr-card').length, 8, 'initially shows 8 PR cards');
+      assert.match(prApp.main.textContent, /8 of 12 tracked/);
+      const toggleBtn = prApp.main.querySelector('[data-action="toggle-all-prs"]');
+      assert.ok(toggleBtn, 'expected Show all toggle button when > 8 PRs exist');
+      assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false');
+      assert.match(toggleBtn.textContent, /Show all \(12\)/);
+      assert.doesNotMatch(prApp.main.textContent, /Exercise Record 12/);
+
+      toggleBtn.click();
+      assert.equal(prApp.main.querySelectorAll('.pr-card').length, 12, 'shows all 12 PR cards after clicking Show all');
+      assert.match(prApp.main.textContent, /Exercise Record 12/);
+      const collapseBtn = prApp.main.querySelector('[data-action="toggle-all-prs"]');
+      assert.equal(collapseBtn?.getAttribute('aria-expanded'), 'true');
+      assert.match(collapseBtn?.textContent || '', /Show top 8/);
+
+      collapseBtn.click();
+      assert.equal(prApp.main.querySelectorAll('.pr-card').length, 8, 'collapses back to 8 PR cards');
+    } finally {
+      prApp.cleanup();
+    }
+  });
 });
