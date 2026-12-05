@@ -551,7 +551,7 @@ const fmtDuration = (s) => {
 };
 
 function currentRoute() {
-  const raw = location.hash.slice(1).toLowerCase();
+  const raw = (typeof location !== "undefined" ? location.hash : "").slice(1).toLowerCase();
   if (raw === "planner" || raw === "today" || !raw) return "today";
   if (raw === "dashboard" || raw === "progress") return "progress";
   if (raw === "program") return "program";
@@ -7811,6 +7811,7 @@ const syncBridge = createFieldworkSyncBridge({
     }
   },
   onStatusChange: () => {
+    if (typeof document === "undefined") return;
     if (coachSettingsDialog?.open) renderCoachSettingsModal();
     render();
   },
@@ -7855,8 +7856,25 @@ function renderCoachSettingsModal() {
     )
     .join("");
 
+  const host = (typeof window !== "undefined" ? window.location?.hostname : "") || "";
+  const isHostedOrigin =
+    host === "www.pawelpiela.com" ||
+    host === "pawelpiela.com" ||
+    host.endsWith(".netlify.app");
+
   const cloudSyncHtml = !syncSt.available
-    ? `<div class="cloud-sync-box"><span class="help">Cloud Sync is active when hosted on www.pawelpiela.com.</span></div>`
+    ? isHostedOrigin
+      ? `<div class="cloud-sync-box">
+          <div class="cloud-sync-head">
+            <b>Cloud Sync Unavailable</b>
+            <span class="help">Offline or updating</span>
+          </div>
+          <p class="help">Could not load the Cloud Sync module yet. Check your connection or tap Retry after the site update finishes.</p>
+          <div class="dialog-actions" style="justify-content:flex-start;margin-top:8px;">
+            <button type="button" class="neutral" data-action="cloud-retry-init">Retry Cloud Sync</button>
+          </div>
+        </div>`
+      : `<div class="cloud-sync-box"><span class="help">Cloud Sync requires opening Fieldwork on <a href="https://www.pawelpiela.com/strength/" style="color:var(--accent)">www.pawelpiela.com/strength/</a>${host ? ` (currently on ${escapeHtml(host)})` : ""}.</span></div>`
     : cloudCallbackMode === "invite" && cloudInviteToken
       ? `<div class="cloud-sync-box">
           <div class="cloud-sync-head">
@@ -8001,7 +8019,10 @@ function openCoachSettingsModal() {
   coachTestStatus = null;
   cloudAuthNotice = null;
   renderCoachSettingsModal();
-  void syncBridge.getCapabilities().then((caps) => {
+  const ensureSyncReady = !syncBridge.getStatus().available
+    ? syncBridge.retryInit().then(() => syncBridge.getCapabilities())
+    : syncBridge.getCapabilities();
+  void ensureSyncReady.then((caps) => {
     cloudCaps = caps;
     if (coachSettingsDialog.open) renderCoachSettingsModal();
   });
@@ -8027,6 +8048,14 @@ coachSettingsDialog?.addEventListener("click", (ev) => {
 
   if (action === "coach-settings-close") {
     coachSettingsDialog.close();
+  } else if (action === "cloud-retry-init") {
+    void syncBridge
+      .retryInit()
+      .then(() => syncBridge.getCapabilities())
+      .then((caps) => {
+        cloudCaps = caps;
+        if (coachSettingsDialog.open) renderCoachSettingsModal();
+      });
   } else if (btn.dataset.cloudOauth) {
     syncBridge.oauthLogin(btn.dataset.cloudOauth);
   } else if (action === "cloud-sign-in") {

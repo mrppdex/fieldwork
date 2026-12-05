@@ -6,11 +6,27 @@
 
 const CROSS_APP_CACHE_KEY = "fieldwork.crossAppCache";
 
+let sdkMod = null;
 let sdkModPromise = null;
-async function loadSharedSdk() {
-  if (typeof window === "undefined") return null;
-  if (!sdkModPromise) {
-    sdkModPromise = import("/shared/auth-sync-sdk.mjs").catch(() => null);
+let sdkRetryNonce = 0;
+
+async function loadSharedSdk({ forceRetry = false } = {}) {
+  if (typeof window === "undefined" || !/^https?:$/.test(window.location?.protocol || "")) return null;
+  if (sdkMod) return sdkMod;
+  if (!sdkModPromise || forceRetry) {
+    const specifier =
+      sdkRetryNonce > 0
+        ? `/shared/auth-sync-sdk.mjs?retry=${sdkRetryNonce}`
+        : "/shared/auth-sync-sdk.mjs";
+    sdkModPromise = import(specifier)
+      .then((mod) => {
+        sdkMod = mod;
+        return mod;
+      })
+      .catch(() => {
+        sdkRetryNonce += 1;
+        return null;
+      });
   }
   return sdkModPromise;
 }
@@ -30,7 +46,7 @@ export function createFieldworkSyncBridge({
 }) {
   let client = null;
   let sdk = null;
-  let initialized = false;
+  let initInFlight = null;
 
   function readCachedCrossApp() {
     try {
@@ -59,48 +75,61 @@ export function createFieldworkSyncBridge({
     return ctx || readCachedCrossApp();
   }
 
-  async function init() {
-    if (initialized) return getStatus();
-    initialized = true;
-    sdk = await loadSharedSdk();
-    if (!sdk) {
-      onStatusChange?.({ available: false, user: null, state: "local_only", revision: 0, error: null });
+  async function init({ forceRetry = false } = {}) {
+    if (client) return getStatus();
+    if (initInFlight && !forceRetry) return initInFlight;
+    const run = (async () => {
+      sdk = await loadSharedSdk({ forceRetry });
+      if (!sdk) {
+        onStatusChange?.({ available: false, user: null, state: "local_only", revision: 0, error: null });
+        return getStatus();
+      }
+      if (client) return getStatus();
+
+      client = sdk.createCloudSyncClient({
+        appId: "fieldwork",
+        schemaVersion: 2,
+        readLocal: readLocalState,
+        writeLocal: (nextState) => {
+          writeLocalState(nextState);
+          onRemoteHydrated?.(nextState);
+        },
+        hasLocalData,
+        mergeState: mergeLocalAndRemote,
+        readSecrets: () => {
+          const key = readDeepSeekKey?.() || "";
+          return key ? { deepseek_api_key: key } : {};
+        },
+        writeSecrets: (secrets) => {
+          if (typeof secrets?.deepseek_api_key === "string" && secrets.deepseek_api_key) {
+            writeDeepSeekKey?.(secrets.deepseek_api_key);
+          }
+        },
+        clearSecrets: () => {
+          clearDeepSeekKey?.();
+        },
+        onStatusChange: (st) => {
+          onStatusChange?.({ available: true, ...st });
+        },
+        onAuthCallback,
+      });
+
+      await client.init();
+      if (client.getCurrentUser()) {
+        await refreshCrossAppContext().catch(() => {});
+      }
       return getStatus();
-    }
-
-    client = sdk.createCloudSyncClient({
-      appId: "fieldwork",
-      schemaVersion: 2,
-      readLocal: readLocalState,
-      writeLocal: (nextState) => {
-        writeLocalState(nextState);
-        onRemoteHydrated?.(nextState);
-      },
-      hasLocalData,
-      mergeState: mergeLocalAndRemote,
-      readSecrets: () => {
-        const key = readDeepSeekKey?.() || "";
-        return key ? { deepseek_api_key: key } : {};
-      },
-      writeSecrets: (secrets) => {
-        if (typeof secrets?.deepseek_api_key === "string" && secrets.deepseek_api_key) {
-          writeDeepSeekKey?.(secrets.deepseek_api_key);
-        }
-      },
-      clearSecrets: () => {
-        clearDeepSeekKey?.();
-      },
-      onStatusChange: (st) => {
-        onStatusChange?.({ available: true, ...st });
-      },
-      onAuthCallback,
+    })().finally(() => {
+      if (initInFlight === run) initInFlight = null;
     });
+    initInFlight = run;
+    return run;
+  }
 
-    await client.init();
-    if (client.getCurrentUser()) {
-      await refreshCrossAppContext().catch(() => {});
-    }
-    return getStatus();
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", () => {
+      if (!client) void init({ forceRetry: true });
+    });
   }
 
   function getStatus() {
@@ -206,6 +235,7 @@ export function createFieldworkSyncBridge({
 
   return {
     init,
+    retryInit: () => init({ forceRetry: true }),
     getStatus,
     getCapabilities,
     login,
