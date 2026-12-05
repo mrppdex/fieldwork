@@ -978,7 +978,7 @@ export function importBackup(jsonString) {
   }
 }
 
-export function computeReadiness(checkInInput = {}, profileInput = {}, recentSessions = [], now = Date.now()) {
+export function computeReadiness(checkInInput = {}, profileInput = {}, recentSessions = [], now = Date.now(), crossAppContext = null) {
   const checkIn = { ...DEFAULT_CHECKIN, ...(checkInInput || {}) };
   const profile = createDefaultProfile(profileInput);
 
@@ -1025,7 +1025,47 @@ export function computeReadiness(checkInInput = {}, profileInput = {}, recentSes
       : null;
 
   const rawScore = (sleepPct * 0.35) + (energyPct * 0.35) + (motivationPct * 0.15) + (100 * 0.15) - sorenessPenalty - fatiguePenalty;
-  const score = clamp(Math.round(rawScore), 0, 100);
+
+  // Cross-app running load & peer coach note awareness (BiegaTak -> Fieldwork)
+  const crossAppWarnings = [];
+  let crossAppPenalty = 0;
+  let crossAppLowerBodyFatigue = false;
+  if (crossAppContext && typeof crossAppContext === 'object') {
+    const peerLoad = Array.isArray(crossAppContext.peerLoad)
+      ? crossAppContext.peerLoad
+      : Array.isArray(crossAppContext.recentLoad)
+        ? crossAppContext.recentLoad.filter(e => (e.source_app ?? e.sourceApp) === 'biegatak')
+        : [];
+    const cutoff48h = now - 48 * 3600 * 1000;
+    const hardRuns48h = peerLoad.filter(ev => {
+      const ts = Date.parse(ev.occurred_at ?? ev.occurredAt ?? '');
+      if (!Number.isFinite(ts) || ts < cutoff48h || ts > now + 6 * 3600 * 1000) return false;
+      const lower = Number(ev.lower_body_load ?? ev.lowerBodyLoad ?? 0);
+      const dist = Number(ev.distance_km ?? ev.distanceKm ?? 0);
+      const elev = Number(ev.elevation_gain_m ?? ev.elevationGainM ?? 0);
+      const rpe = Number(ev.rpe ?? 0);
+      return lower >= 65 || dist >= 16 || elev >= 400 || rpe >= 8;
+    });
+    if (hardRuns48h.length > 0) {
+      crossAppLowerBodyFatigue = true;
+      crossAppPenalty += 8;
+      const latest = hardRuns48h[0];
+      const dist = latest.distance_km ?? latest.distanceKm;
+      crossAppWarnings.push(
+        `BiegaTak logged a demanding run within 48h (${dist ? `${dist} km` : `${latest.duration_min ?? latest.durationMin}m`}). Lower-body volume should be moderated.`,
+      );
+    }
+    const activeNotes = Array.isArray(crossAppContext.activePeerNotes) ? crossAppContext.activePeerNotes : [];
+    for (const note of activeNotes) {
+      if (note.priority === 'high' && (note.category === 'fatigue_warning' || note.category === 'injury_caution')) {
+        crossAppLowerBodyFatigue = true;
+        crossAppPenalty = Math.max(crossAppPenalty, 10);
+        crossAppWarnings.push(String(note.message || 'BiegaTak coach flagged elevated lower-body fatigue.'));
+      }
+    }
+  }
+
+  const score = clamp(Math.round(rawScore - crossAppPenalty), 0, 100);
 
   let band = 'ready';
   let label = 'Ready to train';
@@ -1071,6 +1111,10 @@ export function computeReadiness(checkInInput = {}, profileInput = {}, recentSes
       sessionsLast7Days: fingerSessions7d.length,
       blocked: fingerBlocked,
       reason: fingerReason,
+    },
+    crossApp: {
+      lowerBodyFatigue: crossAppLowerBodyFatigue,
+      warnings: crossAppWarnings,
     },
   };
 }
@@ -1419,6 +1463,7 @@ export function buildAdaptiveSession({
   sessionEquipment,
   manualSwaps = {},
   now = Date.now(),
+  crossAppContext = null,
 } = {}) {
   const profile = createDefaultProfile(profileInput);
   const activeEquipment = Array.isArray(sessionEquipment)
@@ -1445,7 +1490,7 @@ export function buildAdaptiveSession({
   const volumeFactor = finiteNum(weekPlan.volumeFactor, 1.0);
   const phase = own(MESOCYCLE_PHASES, weekPlan.phase) ?? MESOCYCLE_PHASES.accumulation;
 
-  const readiness = computeReadiness(checkIn, profile, history, now);
+  const readiness = computeReadiness(checkIn, profile, history, now, crossAppContext);
   const isLegacyFingers = planId === 'fingers';
   const chosenPlanId = isLegacyFingers ? 'climb' : (VALID_PLAN_IDS.has(planId) ? planId : profile.primaryPlan);
   const chosenClimbFocus = isLegacyFingers || climbFocus === 'fingers'
@@ -1513,6 +1558,13 @@ export function buildAdaptiveSession({
       type: 'readiness',
       title: `Readiness ${readiness.score}/100 · ${readiness.label}`,
       detail: readiness.summary,
+    });
+  }
+  if (readiness.crossApp?.lowerBodyFatigue && readiness.crossApp.warnings.length > 0) {
+    adaptations.push({
+      type: 'cross_app',
+      title: 'Cross-App Running Load Guardrail',
+      detail: readiness.crossApp.warnings[0],
     });
   }
 
@@ -1594,14 +1646,26 @@ export function buildAdaptiveSession({
 
       if (isMainBlock) {
         // Adjust set count for standalone (non-superset-step) exercises
+        const isLowerBodyEx =
+          (exProfile.stressZones || []).some(z => z === 'knees' || z === 'ankles_calves' || z === 'hips') ||
+          exProfile.pattern === 'squat' ||
+          exProfile.pattern === 'hinge' ||
+          exProfile.pattern === 'lunge';
+        const effectiveScale =
+          readiness.crossApp?.lowerBodyFatigue && isLowerBodyEx
+            ? Math.min(combinedVolumeScale, 0.7)
+            : combinedVolumeScale;
+
         if (!current.round && targetSets > 1) {
-          const scaledSets = Math.max(1, Math.round(targetSets * combinedVolumeScale));
+          const scaledSets = Math.max(1, Math.round(targetSets * effectiveScale));
           if (scaledSets !== targetSets) {
             deltas.push(`${scaledSets > targetSets ? '+' : ''}${scaledSets - targetSets} set${Math.abs(scaledSets - targetSets) === 1 ? '' : 's'}`);
             rationaleParts.push(
-              scaledSets < targetSets
-                ? `Volume trimmed to ${scaledSets} sets for ${phase.id === 'deload' ? 'deload recovery' : 'current readiness'}.`
-                : `Added set for ${phase.name.toLowerCase()} volume build.`,
+              readiness.crossApp?.lowerBodyFatigue && isLowerBodyEx
+                ? `Lower-body sets trimmed to ${scaledSets} to account for recent BiegaTak running load.`
+                : scaledSets < targetSets
+                  ? `Volume trimmed to ${scaledSets} sets for ${phase.id === 'deload' ? 'deload recovery' : 'current readiness'}.`
+                  : `Added set for ${phase.name.toLowerCase()} volume build.`,
             );
             targetSets = scaledSets;
           }

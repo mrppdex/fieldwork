@@ -18,6 +18,7 @@ import {
 } from "./tools.mjs";
 import { BODY_ZONES, computeAnalytics } from "../adaptive.mjs";
 import { getExerciseCatalog } from "../engine.mjs";
+import { summarizePeerLoadForFieldwork } from "./crossApp.mjs";
 
 const ZONE_KEYWORDS = {
   fingers: ["finger", "fingers", "pulley", "pulleys", "crimp", "knuckle", "knuckles"],
@@ -350,7 +351,21 @@ function parseLocalIntent(userMessage = "", surface = "home", ctx, explicitConfi
     sessionPatch.reason = "Tailored to your request";
     calls.push({ name: "build_tailored_session", args: sessionPatch });
   } else if (calls.length === 0) {
-    calls.push({ name: "get_athlete_context", args: {} });
+    const crossSummary = summarizePeerLoadForFieldwork(ctx.crossAppContext, ctx.now);
+    if (crossSummary.hardRunWithin48h || crossSummary.activePeerNotes.length > 0) {
+      calls.push({ name: "get_cross_app_context", args: {} });
+      if (ctx.sessionConfig?.planId === "run" && crossSummary.hardRunWithin48h) {
+        calls.push({
+          name: "build_tailored_session",
+          args: {
+            effortId: "easy",
+            reason: "Moderated lower-body intensity after recent BiegaTak running load",
+          },
+        });
+      }
+    } else {
+      calls.push({ name: "get_athlete_context", args: {} });
+    }
   }
 
   return calls;
@@ -405,9 +420,12 @@ export function runLocalCoachFallback({
     reply = failedAddCall.result.error || "Could not find a safe matching exercise for your active equipment.";
   } else {
     const prog = toolCalls.find((t) => t.name === "get_progress_insights");
+    const cross = toolCalls.find((t) => t.name === "get_cross_app_context");
     if (prog?.result?.summary) {
       const s = prog.result.summary;
       reply = `You've logged ${s.totalSessions} total workouts (${s.sessionsThisWeek}/${s.weeklyGoal} this week) with a ${s.currentStreakWeeks}-week streak. Recovery looks ${prog.result.recoveryStatus?.overall || "good"}.`;
+    } else if (cross?.result?.available && (cross.result.hardRunWithin48h || cross.result.activePeerNotes?.length)) {
+      reply = `${cross.result.summaryLine || "Recent BiegaTak running load detected."} Keeping today's lower-body strain controlled.`;
     } else {
       reply = `Your ${ctx.sessionConfig.minutes}-minute ${ctx.session?.planName || "training"} session is ready. Tell me how you feel, how much time you have, or what gear you want to use.`;
     }
@@ -463,11 +481,14 @@ export async function runCoachTurn({
       : [],
     newlyAddedExercises: [],
     guardrailsApplied: [],
+    crossAppContext: runtimeCtx.crossAppContext || null,
+    peerNoteActions: [],
     sessionConfigChanged: false,
     checkinChanged: false,
     profileChanged: false,
   };
 
+  const crossSummary = summarizePeerLoadForFieldwork(ctx.crossAppContext, now);
   const activeSkills = routeSkills({
     userMessage,
     surface,
@@ -476,6 +497,7 @@ export async function runCoachTurn({
       readinessScore: runtimeCtx.readinessScore ?? 80,
       planId: ctx.sessionConfig.planId,
       equipment: ctx.gearMode === "bodyweight" ? [] : ctx.equipmentIds,
+      hasCrossAppAlerts: crossSummary.hardRunWithin48h || crossSummary.activePeerNotes.length > 0,
     },
   });
 
@@ -493,6 +515,7 @@ export async function runCoachTurn({
       changes: ctx.changes,
       addedExercises: ctx.newlyAddedExercises,
       allAddedExercises: ctx.addedExercises,
+      peerNoteActions: ctx.peerNoteActions,
       sessionConfigChanged: ctx.sessionConfigChanged,
       checkinChanged: ctx.checkinChanged,
       profileChanged: ctx.profileChanged,
@@ -509,6 +532,13 @@ export async function runCoachTurn({
     totalSessions: ctx.state?.sessions?.length || 0,
     surface,
     activeStationIndex: ctx.activeStationIndex,
+    crossAppSummary: crossSummary.available
+      ? {
+          hardRunWithin48h: crossSummary.hardRunWithin48h,
+          lowerBodyFatigueScore: crossSummary.lowerBodyFatigueScore,
+          activePeerNotesCount: crossSummary.activePeerNotes.length,
+        }
+      : null,
   };
 
   const messages = [
@@ -591,6 +621,7 @@ export async function runCoachTurn({
       changes: ctx.changes,
       addedExercises: ctx.newlyAddedExercises,
       allAddedExercises: ctx.addedExercises,
+      peerNoteActions: ctx.peerNoteActions,
       sessionConfigChanged: ctx.sessionConfigChanged,
       checkinChanged: ctx.checkinChanged,
       profileChanged: ctx.profileChanged,
@@ -625,6 +656,7 @@ export async function runCoachTurn({
       changes: ctx.changes,
       addedExercises: ctx.newlyAddedExercises,
       allAddedExercises: ctx.addedExercises,
+      peerNoteActions: ctx.peerNoteActions,
       sessionConfigChanged: ctx.sessionConfigChanged,
       checkinChanged: ctx.checkinChanged,
       profileChanged: ctx.profileChanged,

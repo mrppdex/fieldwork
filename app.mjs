@@ -56,6 +56,12 @@ import {
   buildLocalPostSessionDebrief,
   generatePostSessionDebrief,
 } from "./coach/harness.mjs";
+import { createFieldworkSyncBridge } from "./sync.mjs";
+import {
+  normalizeFieldworkSessionToLoadEvent,
+  evaluateFieldworkHandoffNotes,
+  summarizePeerLoadForFieldwork,
+} from "./coach/crossApp.mjs";
 import { mountDemo3D } from "./viewer3d.mjs";
 import { demoSVG, boardGuideSVG, getBoardHoldSpec } from "./demos.mjs";
 import {
@@ -155,9 +161,13 @@ function notice(text) {
   }, 4200);
 }
 
+let suppressSyncSchedule = false;
 function writeStorage(key, value) {
   try {
     localStorage.setItem(`fieldwork.${key}`, JSON.stringify(value));
+    if (!suppressSyncSchedule && key !== "crossAppCache") {
+      syncBridge?.schedulePush?.();
+    }
     return true;
   } catch {
     notice("Storage is unavailable. Changes will last only in this tab.");
@@ -627,6 +637,7 @@ function getAdaptiveSession() {
     climbingGrade: state.profile.climbingGrade,
     sessionEquipment: effectiveGear,
     manualSwaps,
+    crossAppContext: syncBridge?.getCachedCrossApp?.() || null,
   });
   let session = base;
   let hasCoachExtras = false;
@@ -752,8 +763,11 @@ async function handleCoachMessage(text, surface = "home", { explicitConfig = nul
         addedExercises: coachAddedExercises,
         currentSession: curSession,
         readinessScore: curSession?.readiness?.score ?? 80,
+        crossAppContext: syncBridge?.getCachedCrossApp?.() || null,
       },
     });
+
+    await applyPeerNoteActions(res.peerNoteActions);
 
     if (res.sessionConfigChanged && res.sessionConfig) {
       sessionPlanId = res.sessionConfig.planId === "fingers" ? "climb" : (res.sessionConfig.planId || sessionPlanId);
@@ -1160,6 +1174,34 @@ function renderCoachHomeCard(session) {
       </details>`
     : "";
 
+  const crossSummary = summarizePeerLoadForFieldwork(syncBridge?.getCachedCrossApp?.() || null);
+  const peerNotesHtml =
+    crossSummary.available && (crossSummary.activePeerNotes.length > 0 || crossSummary.hardRunWithin48h)
+      ? `<div class="peer-coach-banner" role="region" aria-label="BiegaTak Coach Handoff">
+          <div class="peer-coach-head">
+            <b>BiegaTak Coach Handoff</b>
+            <span>${crossSummary.hardRunWithin48h ? "Heavy running load (48h)" : "Active note"}</span>
+          </div>
+          ${
+            crossSummary.activePeerNotes.length > 0
+              ? crossSummary.activePeerNotes
+                  .slice(0, 2)
+                  .map(
+                    (n) => `
+                  <div class="peer-note-item" data-priority="${escapeHtml(n.priority || "medium")}">
+                    <p>${escapeHtml(n.message)}</p>
+                    <div class="peer-note-actions">
+                      <button type="button" class="tiny-btn" data-action="ack-peer-note" data-note-id="${escapeHtml(n.id)}">Acknowledge</button>
+                      <button type="button" class="tiny-btn" data-coach-prompt="Factor the BiegaTak coach note into today's session and trim lower-body strain if needed.">Tailor around this</button>
+                    </div>
+                  </div>`,
+                  )
+                  .join("")
+              : `<div class="peer-note-item"><p>${escapeHtml(crossSummary.summaryLine)}</p></div>`
+          }
+        </div>`
+      : "";
+
   return `<section class="coach-panel" aria-label="AI Strength Coach">
     <div class="coach-panel-head">
       <div class="coach-title-wrap">
@@ -1174,6 +1216,7 @@ function renderCoachHomeCard(session) {
       </button>
     </div>
 
+    ${peerNotesHtml}
     ${threadHtml}
     ${pillsHtml}
     ${traceHtml}
@@ -5568,9 +5611,11 @@ playerDialog.addEventListener("click", async (ev) => {
         activeStationIndex: coachStationIdx,
         currentSession: a.session,
         readinessScore: a.session?.readiness?.score ?? 80,
+        crossAppContext: syncBridge?.getCachedCrossApp?.() || null,
       },
     })
       .then((res) => {
+        void applyPeerNoteActions(res.peerNoteActions);
         playerCoachBusy = false;
         playerCoachReply = res.reply;
         if (res.sessionConfigChanged && res.sessionConfig) {
@@ -6465,6 +6510,13 @@ playerDialog.addEventListener("click", async (ev) => {
       releaseScreenWakeLock();
       renderSummaryScreen(result);
       render();
+      try {
+        const loadEv = normalizeFieldworkSessionToLoadEvent(result.session, result);
+        const handoffNotes = evaluateFieldworkHandoffNotes(result.session, result, loadEv);
+        void syncBridge?.pushLoadAndNotes?.([loadEv], handoffNotes);
+      } catch {
+        // non-blocking cross-app sync
+      }
       if (coachSettings.apiKey) {
         generatePostSessionDebrief({ result, settings: coachSettings }).then((debrief) => {
           if (activePlayer && activePlayer.mode === "summary" && activePlayer.savedResult === result) {
@@ -6946,6 +6998,11 @@ main.addEventListener("click", (ev) => {
     showProfileModal();
   } else if (d.action === "open-coach-settings") {
     openCoachSettingsModal();
+  } else if (d.action === "ack-peer-note" && d.noteId) {
+    void syncBridge?.ackPeerNote?.(d.noteId).then(() => {
+      render();
+      notice("Peer coach note acknowledged.");
+    });
   } else if (d.action === "dismiss-quickstart") {
     quickstartDismissed = true;
     writeStorage("quickstartDismissed", true);
@@ -7574,17 +7631,300 @@ main.addEventListener("submit", (ev) => {
 let coachSettingsDraft = null;
 let coachKeyVisible = false;
 let coachTestStatus = null;
+let cloudAuthNotice = null;
+let cloudCallbackMode = null;
+let cloudInviteToken = "";
+let cloudCaps = { available: false, disableSignup: true, providers: [] };
+
+function readFullFieldworkSyncSnapshot() {
+  const adaptive = readStorage("adaptive.v2", state);
+  const setup = readStorage("setup", null);
+  const checkin = readStorage("checkin", checkIn);
+  const rawCoachSettings = normalizeCoachSettings(readStorage("coach.settings", coachSettings));
+  const { apiKey: _stripKey, ...safeCoachSettings } = rawCoachSettings;
+  const history = readStorage("coach.history", coachHistory);
+  const activeDraft = readStorage("activeDraft", null);
+  return {
+    app: "fieldwork",
+    updatedAt: Date.now(),
+    adaptive,
+    legacySessions: adaptive?.sessions || [],
+    setup,
+    checkin,
+    coachSettings: safeCoachSettings,
+    coachHistory: Array.isArray(history) ? history.slice(-60) : [],
+    prefs: {
+      theme,
+      sound: soundEnabled,
+      keepAwake: keepAwakeEnabled,
+      quickstartDismissed: Boolean(readStorage("quickstartDismissed", false)),
+    },
+    activeDraft,
+  };
+}
+
+function writeFullFieldworkSyncSnapshot(snap) {
+  if (!snap || typeof snap !== "object") return;
+  suppressSyncSchedule = true;
+  try {
+    if (snap.adaptive) {
+      const migrated = migrateState({ adaptiveState: snap.adaptive });
+      state = migrated;
+      writeStorage("adaptive.v2", migrated);
+      writeStorage("sessions", migrated.sessions || []);
+    }
+    if (snap.setup && typeof snap.setup === "object") {
+      writeStorage("setup", snap.setup);
+      sessionPlanId = snap.setup.plan === "fingers" ? "climb" : (snap.setup.plan || sessionPlanId);
+      sessionClimbFocus = snap.setup.climbFocus || sessionClimbFocus;
+      sessionMinutes = snap.setup.minutes || sessionMinutes;
+      sessionGearMode = snap.setup.sessionGearMode || sessionGearMode;
+      if (Array.isArray(snap.setup.sessionEquipment)) sessionEquipment = snap.setup.sessionEquipment;
+      sessionVariant = snap.setup.sessionVariant || sessionVariant;
+      sessionEffort = snap.setup.effort || sessionEffort;
+      sessionFingerWorkout = snap.setup.fingerWorkout || sessionFingerWorkout;
+    }
+    if (snap.checkin && typeof snap.checkin === "object") {
+      checkIn = snap.checkin;
+      writeStorage("checkin", checkIn);
+    }
+    if (snap.coachSettings && typeof snap.coachSettings === "object") {
+      const merged = normalizeCoachSettings({ ...snap.coachSettings, apiKey: coachSettings.apiKey || "" });
+      coachSettings = merged;
+      writeStorage("coach.settings", merged);
+    }
+    if (Array.isArray(snap.coachHistory)) {
+      coachHistory = snap.coachHistory.slice(-16);
+      writeStorage("coach.history", coachHistory);
+    }
+    if (snap.prefs && typeof snap.prefs === "object") {
+      if (snap.prefs.theme === "dark" || snap.prefs.theme === "light") {
+        applyTheme(snap.prefs.theme, { persist: true });
+      }
+      if (typeof snap.prefs.sound === "boolean") {
+        soundEnabled = snap.prefs.sound;
+        writeStorage("sound", soundEnabled);
+      }
+      if (typeof snap.prefs.keepAwake === "boolean") {
+        keepAwakeEnabled = snap.prefs.keepAwake;
+        writeStorage("keepAwake", keepAwakeEnabled);
+      }
+      if (typeof snap.prefs.quickstartDismissed === "boolean") {
+        writeStorage("quickstartDismissed", snap.prefs.quickstartDismissed);
+      }
+    }
+    if (snap.activeDraft) {
+      writeStorage("activeDraft", snap.activeDraft);
+    }
+  } finally {
+    suppressSyncSchedule = false;
+  }
+}
+
+function mergeFieldworkLocalAndRemote(local, remote) {
+  if (!remote || typeof remote !== "object") return local;
+  if (!local || typeof local !== "object") return remote;
+
+  const byId = new Map();
+  for (const s of [...(remote.adaptive?.sessions || []), ...(local.adaptive?.sessions || [])]) {
+    if (!s || typeof s !== "object") continue;
+    const key = String(s.id || `${s.date || 0}|${s.plan || ""}|${s.seconds || 0}`);
+    const prev = byId.get(key);
+    if (!prev || Number(s.date || 0) >= Number(prev.date || 0)) byId.set(key, s);
+  }
+  const mergedSessions = [...byId.values()].sort((a, b) => Number(a.date || 0) - Number(b.date || 0));
+
+  const ciMap = new Map();
+  for (const c of [...(remote.adaptive?.checkIns || []), ...(local.adaptive?.checkIns || [])]) {
+    if (!c || typeof c !== "object") continue;
+    const key = String(c.id || (c.date ? new Date(Number(c.date)).toISOString().slice(0, 10) : JSON.stringify(c)));
+    const prev = ciMap.get(key);
+    if (!prev || Number(c.date || 0) >= Number(prev.date || 0)) ciMap.set(key, c);
+  }
+
+  const prs = { ...(remote.adaptive?.prs || {}) };
+  for (const [k, v] of Object.entries(local.adaptive?.prs || {})) {
+    const p = prs[k];
+    const pBest = Number(p?.bestLoadKg ?? p?.bestReps ?? p?.bestSec ?? 0);
+    const vBest = Number(v?.bestLoadKg ?? v?.bestReps ?? v?.bestSec ?? 0);
+    if (!p || vBest > pBest || (vBest === pBest && Number(v?.date || 0) >= Number(p?.date || 0))) prs[k] = v;
+  }
+
+  const exerciseState = { ...(remote.adaptive?.exerciseState || {}) };
+  for (const [k, v] of Object.entries(local.adaptive?.exerciseState || {})) {
+    if (!exerciseState[k] || Number(v?.lastDate || 0) >= Number(exerciseState[k]?.lastDate || 0)) {
+      exerciseState[k] = v;
+    }
+  }
+
+  const msgMap = new Map();
+  for (const m of [...(remote.coachHistory || []), ...(local.coachHistory || [])]) {
+    if (!m || typeof m.content !== "string") continue;
+    const key = m.id ? String(m.id) : `${m.ts || 0}|${m.role || "user"}|${m.content.slice(0, 48)}`;
+    if (!msgMap.has(key)) msgMap.set(key, m);
+  }
+
+  const useLocalMeta = Number(local.updatedAt || 0) >= Number(remote.updatedAt || 0);
+  const base = useLocalMeta ? local : remote;
+
+  return {
+    ...base,
+    app: "fieldwork",
+    updatedAt: Math.max(Number(local.updatedAt || 0), Number(remote.updatedAt || 0), Date.now()),
+    adaptive: {
+      version: Math.max(Number(local.adaptive?.version || 2), Number(remote.adaptive?.version || 2)),
+      profile: base.adaptive?.profile || local.adaptive?.profile || remote.adaptive?.profile,
+      mesocycle: base.adaptive?.mesocycle || local.adaptive?.mesocycle || remote.adaptive?.mesocycle,
+      checkIns: [...ciMap.values()].sort((a, b) => Number(a.date || 0) - Number(b.date || 0)),
+      sessions: mergedSessions,
+      prs,
+      exerciseState,
+    },
+    legacySessions: mergedSessions,
+    coachHistory: [...msgMap.values()].slice(-60),
+  };
+}
+
+const syncBridge = createFieldworkSyncBridge({
+  readLocalState: readFullFieldworkSyncSnapshot,
+  writeLocalState: writeFullFieldworkSyncSnapshot,
+  hasLocalData: (snap) =>
+    Boolean(snap?.adaptive?.sessions?.length || snap?.adaptive?.checkIns?.length || snap?.coachHistory?.length),
+  mergeLocalAndRemote: mergeFieldworkLocalAndRemote,
+  readDeepSeekKey: () => coachSettings.apiKey || "",
+  writeDeepSeekKey: (key) => {
+    suppressSyncSchedule = true;
+    try {
+      coachSettings = normalizeCoachSettings({ ...coachSettings, apiKey: key });
+      writeStorage("coach.settings", coachSettings);
+    } finally {
+      suppressSyncSchedule = false;
+    }
+  },
+  clearDeepSeekKey: () => {
+    suppressSyncSchedule = true;
+    try {
+      coachSettings = normalizeCoachSettings({ ...coachSettings, apiKey: "" });
+      writeStorage("coach.settings", coachSettings);
+    } finally {
+      suppressSyncSchedule = false;
+    }
+  },
+  onStatusChange: () => {
+    if (coachSettingsDialog?.open) renderCoachSettingsModal();
+    render();
+  },
+  onRemoteHydrated: () => {
+    render();
+  },
+  onCrossAppUpdated: () => {
+    render();
+  },
+  onAuthCallback: (cb) => {
+    if (cb?.type === "invite" && cb.token) {
+      cloudCallbackMode = "invite";
+      cloudInviteToken = cb.token;
+      openCoachSettingsModal();
+    } else if (cb?.type === "recovery") {
+      cloudCallbackMode = "recovery";
+      openCoachSettingsModal();
+    }
+  },
+});
+
+async function applyPeerNoteActions(actions = []) {
+  if (!Array.isArray(actions) || actions.length === 0) return;
+  for (const act of actions) {
+    if (act?.type === "ack" && act.noteId) {
+      await syncBridge?.ackPeerNote?.(act.noteId).catch(() => {});
+    } else if (act?.type === "create" && act.note) {
+      await syncBridge?.leavePeerNote?.(act.note).catch(() => {});
+    }
+  }
+}
 
 function renderCoachSettingsModal() {
   if (!coachSettingsDialog) return;
   const draft = coachSettingsDraft || normalizeCoachSettings(coachSettings);
   const hasKey = Boolean(draft.apiKey);
+  const syncSt = syncBridge?.getStatus?.() || { available: false, user: null, state: "local_only" };
+  const providerButtons = (cloudCaps.providers || [])
+    .map(
+      (p) =>
+        `<button type="button" class="neutral" data-cloud-oauth="${escapeHtml(p)}">Sign in with ${escapeHtml(p[0].toUpperCase() + p.slice(1))}</button>`,
+    )
+    .join("");
+
+  const cloudSyncHtml = !syncSt.available
+    ? `<div class="cloud-sync-box"><span class="help">Cloud Sync is active when hosted on www.pawelpiela.com.</span></div>`
+    : cloudCallbackMode === "invite" && cloudInviteToken
+      ? `<div class="cloud-sync-box">
+          <div class="cloud-sync-head">
+            <b>Activate Your Invited Account</b>
+            <span class="help">Shared across Fieldwork &amp; BiegaTak</span>
+          </div>
+          <div class="form-field" style="margin-top:8px;">
+            <label for="cloud-new-pw">Choose Password</label>
+            <input class="field-input" id="cloud-new-pw" type="password" autocomplete="new-password" minlength="8" placeholder="At least 8 characters" />
+          </div>
+          ${cloudAuthNotice ? `<p class="help" style="color:var(--ink-soft);margin-top:4px;">${escapeHtml(cloudAuthNotice)}</p>` : ""}
+          <div class="dialog-actions" style="justify-content:flex-start;margin-top:8px;">
+            <button type="button" class="primary" data-action="cloud-accept-invite">Activate Account</button>
+          </div>
+        </div>`
+      : cloudCallbackMode === "recovery" && syncSt.user
+        ? `<div class="cloud-sync-box">
+            <div class="cloud-sync-head">
+              <b>Set New Password (${escapeHtml(syncSt.user.email || "")})</b>
+            </div>
+            <div class="form-field" style="margin-top:8px;">
+              <label for="cloud-new-pw">New Password</label>
+              <input class="field-input" id="cloud-new-pw" type="password" autocomplete="new-password" minlength="8" placeholder="At least 8 characters" />
+            </div>
+            ${cloudAuthNotice ? `<p class="help" style="color:var(--ink-soft);margin-top:4px;">${escapeHtml(cloudAuthNotice)}</p>` : ""}
+            <div class="dialog-actions" style="justify-content:flex-start;margin-top:8px;">
+              <button type="button" class="primary" data-action="cloud-complete-recovery">Update Password</button>
+            </div>
+          </div>`
+      : syncSt.user
+      ? `<div class="cloud-sync-box">
+          <div class="cloud-sync-head">
+            <b>Cloud Sync: ${escapeHtml(syncSt.user.email || "Signed in")}</b>
+            <span class="help">Status: ${escapeHtml(syncSt.state || "synced")}${syncSt.revision ? ` · rev ${syncSt.revision}` : ""}</span>
+          </div>
+          <p class="help">Your Fieldwork progress, DeepSeek API key (encrypted at rest), and BiegaTak coach coordination sync across devices.</p>
+          <div class="dialog-actions" style="justify-content:flex-start;margin-top:8px;">
+            <button type="button" class="neutral" data-action="cloud-sync-now">Sync Now</button>
+            <button type="button" class="neutral" data-action="cloud-sign-out">Sign Out</button>
+          </div>
+        </div>`
+      : `<div class="cloud-sync-box">
+          <div class="cloud-sync-head">
+            <b>Cloud Sync &amp; Cross-App Coach</b>
+            <span class="help">Invite-only account shared with BiegaTak</span>
+          </div>
+          ${providerButtons ? `<div class="dialog-actions" style="justify-content:flex-start;margin:6px 0;">${providerButtons}</div>` : ""}
+          <div class="form-field" style="margin-top:8px;">
+            <label for="cloud-email">Email</label>
+            <input class="field-input" id="cloud-email" type="email" autocomplete="username" spellcheck="false" placeholder="athlete@example.com" />
+          </div>
+          <div class="form-field">
+            <label for="cloud-password">Password</label>
+            <input class="field-input" id="cloud-password" type="password" autocomplete="current-password" placeholder="••••••••" />
+          </div>
+          ${cloudAuthNotice ? `<p class="help" style="color:var(--ink-soft);margin-top:4px;">${escapeHtml(cloudAuthNotice)}</p>` : ""}
+          <div class="dialog-actions" style="justify-content:flex-start;margin-top:8px;">
+            <button type="button" class="primary" data-action="cloud-sign-in">Sign In</button>
+            <button type="button" class="neutral" data-action="cloud-forgot-pw">Reset Password</button>
+          </div>
+        </div>`;
 
   coachSettingsDialog.innerHTML = `
     <div class="viewer-body">
-      ${dialogHead("AI Coach Settings", "coach-settings-close")}
+      ${dialogHead("AI Coach & Cloud Sync", "coach-settings-close")}
+      ${cloudSyncHtml}
       <h2 id="coach-settings-title" tabindex="-1">Connect DeepSeek AI Coach</h2>
-      <p class="help">Your API key stays locally in this browser's storage and is never included in training backups. Without a key, the built-in Local Coach still works offline.</p>
+      <p class="help">Your DeepSeek API key syncs encrypted when signed in, or stays in local browser storage when offline. Without a key, Local Coach still works offline.</p>
 
       <div class="form-field">
         <label for="coach-api-key">DeepSeek API Key</label>
@@ -7659,7 +7999,12 @@ function openCoachSettingsModal() {
   coachSettingsDraft = { ...normalizeCoachSettings(coachSettings) };
   coachKeyVisible = false;
   coachTestStatus = null;
+  cloudAuthNotice = null;
   renderCoachSettingsModal();
+  void syncBridge.getCapabilities().then((caps) => {
+    cloudCaps = caps;
+    if (coachSettingsDialog.open) renderCoachSettingsModal();
+  });
   if (!coachSettingsDialog.open) coachSettingsDialog.showModal();
   coachSettingsDialog.querySelector("#coach-settings-title")?.focus({ preventScroll: true });
 }
@@ -7682,6 +8027,88 @@ coachSettingsDialog?.addEventListener("click", (ev) => {
 
   if (action === "coach-settings-close") {
     coachSettingsDialog.close();
+  } else if (btn.dataset.cloudOauth) {
+    syncBridge.oauthLogin(btn.dataset.cloudOauth);
+  } else if (action === "cloud-sign-in") {
+    const email = $("#cloud-email", coachSettingsDialog)?.value?.trim() || "";
+    const password = $("#cloud-password", coachSettingsDialog)?.value || "";
+    cloudAuthNotice = "Signing in...";
+    renderCoachSettingsModal();
+    syncBridge
+      .login(email, password)
+      .then(() => {
+        cloudAuthNotice = null;
+        renderCoachSettingsModal();
+        render();
+        notice("Signed in & synced.");
+      })
+      .catch((err) => {
+        cloudAuthNotice = err?.message || "Sign in failed.";
+        renderCoachSettingsModal();
+      });
+  } else if (action === "cloud-accept-invite") {
+    const pw = $("#cloud-new-pw", coachSettingsDialog)?.value || "";
+    cloudAuthNotice = "Activating account...";
+    renderCoachSettingsModal();
+    syncBridge
+      .acceptInvite(cloudInviteToken, pw)
+      .then(() => {
+        cloudCallbackMode = null;
+        cloudInviteToken = "";
+        cloudAuthNotice = null;
+        renderCoachSettingsModal();
+        render();
+        notice("Account activated & synced.");
+      })
+      .catch((err) => {
+        cloudAuthNotice = err?.message || "Could not accept invite.";
+        renderCoachSettingsModal();
+      });
+  } else if (action === "cloud-complete-recovery") {
+    const pw = $("#cloud-new-pw", coachSettingsDialog)?.value || "";
+    cloudAuthNotice = "Updating password...";
+    renderCoachSettingsModal();
+    syncBridge
+      .completeRecoveryPassword(pw)
+      .then(() => {
+        cloudCallbackMode = null;
+        cloudAuthNotice = null;
+        renderCoachSettingsModal();
+        notice("Password updated.");
+      })
+      .catch((err) => {
+        cloudAuthNotice = err?.message || "Could not update password.";
+        renderCoachSettingsModal();
+      });
+  } else if (action === "cloud-forgot-pw") {
+    const email = $("#cloud-email", coachSettingsDialog)?.value?.trim() || "";
+    if (!email) {
+      cloudAuthNotice = "Enter your email first to send a recovery link.";
+      renderCoachSettingsModal();
+      return;
+    }
+    syncBridge
+      .requestPasswordRecovery(email)
+      .then(() => {
+        cloudAuthNotice = "Recovery email sent if that account exists.";
+        renderCoachSettingsModal();
+      })
+      .catch((err) => {
+        cloudAuthNotice = err?.message || "Could not send recovery email.";
+        renderCoachSettingsModal();
+      });
+  } else if (action === "cloud-sync-now") {
+    void syncBridge.syncNow().then(() => {
+      renderCoachSettingsModal();
+      notice("Cloud sync complete.");
+    });
+  } else if (action === "cloud-sign-out") {
+    void syncBridge.signOut({ clearLocalSecrets: true }).then(() => {
+      coachSettingsDraft = { ...normalizeCoachSettings(coachSettings) };
+      renderCoachSettingsModal();
+      render();
+      notice("Signed out and cleared local API key.");
+    });
   } else if (action === "toggle-key-vis") {
     coachKeyVisible = !coachKeyVisible;
     renderCoachSettingsModal();
@@ -7704,6 +8131,7 @@ coachSettingsDialog?.addEventListener("click", (ev) => {
   } else if (action === "save-coach-settings") {
     coachSettings = normalizeCoachSettings(coachSettingsDraft);
     writeStorage("coach.settings", coachSettings);
+    void syncBridge.pushDeepSeekKey(coachSettings.apiKey).catch(() => {});
     coachSettingsDialog.close();
     render();
     notice(
@@ -7735,6 +8163,7 @@ window.addEventListener("hashchange", () => {
 });
 
 render();
+void syncBridge.init();
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("./sw.js").catch(() => {});

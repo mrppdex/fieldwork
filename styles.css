@@ -4422,3 +4422,29 @@ dialog[open]::backdrop {
     min-block-size: 34px;
   }
 }
+
+.peer-coach-banner,
+.cloud-sync-box {
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.25));
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  background: var(--surface-2, rgba(128, 128, 128, 0.06));
+}
+.peer-coach-head,
+.cloud-sync-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.peer-note-item p {
+  margin: 0 0 6px;
+  font-size: 0.9rem;
+}
+.peer-note-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}

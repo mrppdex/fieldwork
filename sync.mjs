@@ -1,0 +1,227 @@
+/**
+ * Fieldwork Cloud Auth, State Sync & Cross-App Coach Bridge.
+ * Dynamically imports /shared/auth-sync-sdk.mjs when hosted on www.pawelpiela.com.
+ * Gracefully degrades to local-only mode when running standalone or offline.
+ */
+
+const CROSS_APP_CACHE_KEY = "fieldwork.crossAppCache";
+
+let sdkModPromise = null;
+async function loadSharedSdk() {
+  if (typeof window === "undefined") return null;
+  if (!sdkModPromise) {
+    sdkModPromise = import("/shared/auth-sync-sdk.mjs").catch(() => null);
+  }
+  return sdkModPromise;
+}
+
+export function createFieldworkSyncBridge({
+  readLocalState,
+  writeLocalState,
+  hasLocalData,
+  mergeLocalAndRemote,
+  readDeepSeekKey,
+  writeDeepSeekKey,
+  clearDeepSeekKey,
+  onStatusChange,
+  onRemoteHydrated,
+  onCrossAppUpdated,
+  onAuthCallback,
+}) {
+  let client = null;
+  let sdk = null;
+  let initialized = false;
+
+  function readCachedCrossApp() {
+    try {
+      const raw = window.localStorage.getItem(CROSS_APP_CACHE_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function writeCachedCrossApp(ctx) {
+    try {
+      if (ctx) window.localStorage.setItem(CROSS_APP_CACHE_KEY, JSON.stringify(ctx));
+    } catch {
+      // ignore
+    }
+  }
+
+  async function refreshCrossAppContext() {
+    if (!client || !client.getCurrentUser()) return readCachedCrossApp();
+    const ctx = await client.fetchCoachContext(14);
+    if (ctx) {
+      writeCachedCrossApp(ctx);
+      onCrossAppUpdated?.(ctx);
+    }
+    return ctx || readCachedCrossApp();
+  }
+
+  async function init() {
+    if (initialized) return getStatus();
+    initialized = true;
+    sdk = await loadSharedSdk();
+    if (!sdk) {
+      onStatusChange?.({ available: false, user: null, state: "local_only", revision: 0, error: null });
+      return getStatus();
+    }
+
+    client = sdk.createCloudSyncClient({
+      appId: "fieldwork",
+      schemaVersion: 2,
+      readLocal: readLocalState,
+      writeLocal: (nextState) => {
+        writeLocalState(nextState);
+        onRemoteHydrated?.(nextState);
+      },
+      hasLocalData,
+      mergeState: mergeLocalAndRemote,
+      readSecrets: () => {
+        const key = readDeepSeekKey?.() || "";
+        return key ? { deepseek_api_key: key } : {};
+      },
+      writeSecrets: (secrets) => {
+        if (typeof secrets?.deepseek_api_key === "string" && secrets.deepseek_api_key) {
+          writeDeepSeekKey?.(secrets.deepseek_api_key);
+        }
+      },
+      clearSecrets: () => {
+        clearDeepSeekKey?.();
+      },
+      onStatusChange: (st) => {
+        onStatusChange?.({ available: true, ...st });
+      },
+      onAuthCallback,
+    });
+
+    await client.init();
+    if (client.getCurrentUser()) {
+      await refreshCrossAppContext().catch(() => {});
+    }
+    return getStatus();
+  }
+
+  function getStatus() {
+    if (!client) {
+      return { available: Boolean(sdk), user: null, state: sdk ? "signed_out" : "local_only", revision: 0, error: null };
+    }
+    return { available: true, ...client.getStatus() };
+  }
+
+  async function getCapabilities() {
+    if (!sdk) sdk = await loadSharedSdk();
+    if (!sdk) return { available: false, disableSignup: true, providers: [] };
+    return sdk.getIdentityCapabilities();
+  }
+
+  async function login(email, password) {
+    if (!sdk) throw new Error("Cloud auth is unavailable in standalone local mode.");
+    const user = await sdk.login(email, password);
+    await client?.init();
+    await refreshCrossAppContext().catch(() => {});
+    return user;
+  }
+
+  async function signup(email, password) {
+    if (!sdk) throw new Error("Cloud auth is unavailable in standalone local mode.");
+    const user = await sdk.signup(email, password);
+    await client?.init();
+    return user;
+  }
+
+  function oauthLogin(provider) {
+    if (!sdk) throw new Error("Cloud auth is unavailable in standalone local mode.");
+    sdk.oauthLogin(provider);
+  }
+
+  async function requestPasswordRecovery(email) {
+    if (!sdk) throw new Error("Cloud auth is unavailable in standalone local mode.");
+    await sdk.requestPasswordRecovery(email);
+  }
+
+  async function acceptInvite(token, password) {
+    if (!sdk) throw new Error("Cloud auth is unavailable in standalone local mode.");
+    const user = await sdk.acceptInvite(token, password);
+    await client?.init();
+    await refreshCrossAppContext().catch(() => {});
+    return user;
+  }
+
+  async function completeRecoveryPassword(newPassword) {
+    if (!sdk) throw new Error("Cloud auth is unavailable in standalone local mode.");
+    await sdk.updateUser({ password: newPassword });
+  }
+
+  async function signOut({ clearLocalSecrets = true } = {}) {
+    if (!client) return;
+    await client.signOut({ clearLocalSecrets });
+  }
+
+  function schedulePush(delayMs = 1200) {
+    client?.schedulePush(delayMs);
+  }
+
+  async function syncNow() {
+    if (!client) return;
+    await client.syncNow("push");
+    await refreshCrossAppContext().catch(() => {});
+  }
+
+  async function pushDeepSeekKey(apiKey) {
+    if (!client || !client.getCurrentUser()) return;
+    await client.pushSecrets({ deepseek_api_key: apiKey ? apiKey.trim() : null });
+  }
+
+  async function pushLoadAndNotes(events = [], notes = []) {
+    if (!client || !client.getCurrentUser()) return;
+    if (events.length > 0) {
+      await client.pushLoadEvents(events);
+    }
+    for (const n of notes) {
+      await client.createPeerNote(n);
+    }
+    await refreshCrossAppContext().catch(() => {});
+  }
+
+  async function ackPeerNote(noteId) {
+    if (!client) return { ok: false };
+    const res = await client.ackPeerNote(noteId);
+    const cached = readCachedCrossApp();
+    if (cached && Array.isArray(cached.activePeerNotes)) {
+      cached.activePeerNotes = cached.activePeerNotes.filter((n) => n.id !== noteId);
+      writeCachedCrossApp(cached);
+      onCrossAppUpdated?.(cached);
+    }
+    return res;
+  }
+
+  async function leavePeerNote(note) {
+    if (!client) return { ok: false };
+    const res = await client.createPeerNote({ fromApp: "fieldwork", toApp: "biegatak", ...note });
+    await refreshCrossAppContext().catch(() => {});
+    return res;
+  }
+
+  return {
+    init,
+    getStatus,
+    getCapabilities,
+    login,
+    signup,
+    oauthLogin,
+    requestPasswordRecovery,
+    acceptInvite,
+    completeRecoveryPassword,
+    signOut,
+    schedulePush,
+    syncNow,
+    pushDeepSeekKey,
+    pushLoadAndNotes,
+    ackPeerNote,
+    leavePeerNote,
+    refreshCrossAppContext,
+    getCachedCrossApp: readCachedCrossApp,
+  };
+}

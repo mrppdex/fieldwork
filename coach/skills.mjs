@@ -74,6 +74,17 @@ export const COACH_SKILLS = [
       "Avoid overwhelming tables; keep advice actionable for their next session.",
     ].join("\n"),
   },
+  {
+    id: "cross_app_coordination",
+    name: "Cross-App Running & Strength Coordination",
+    shortName: "Cross-App Sync",
+    description: "Coordinates Fieldwork strength/climbing with BiegaTak running load and peer coach notes.",
+    instructions: [
+      "Call `get_cross_app_context` to inspect recent BiegaTak runs (last 7–14 days) and active peer notes left by the BiegaTak coach.",
+      "If BiegaTak logged a hard/long run (e.g. >=16 km, >=400 m climb, or high lower-body load) within 48h or left a high-priority fatigue warning, reduce heavy lower-body volume (or shift to upper-body, core, or mobility) and acknowledge the note with `acknowledge_peer_coach_note` once addressed.",
+      "When prescribing heavy lower-body strength or high systemic fatigue in Fieldwork, leave a concise handoff warning for BiegaTak via `leave_peer_coach_note`.",
+    ].join("\n"),
+  },
 ];
 
 const SKILL_BY_ID = new Map(COACH_SKILLS.map((s) => [s.id, s]));
@@ -143,6 +154,13 @@ export function routeSkills({ userMessage = "", context = {}, surface = "home" }
     )
   ) {
     selected.add("session_architect");
+  }
+
+  if (
+    context.hasCrossAppAlerts ||
+    /\b(run|running|biegatak|legs|fatigue|cross-?training|peer|coach note|long run|intervals)\b/.test(msg)
+  ) {
+    selected.add("cross_app_coordination");
   }
 
   if (selected.size === 0) {

@@ -43,6 +43,7 @@ import {
   inferRequiredEquip,
   isFingerHangExercise,
 } from "./validator.mjs";
+import { summarizePeerLoadForFieldwork } from "./crossApp.mjs";
 
 export const BOX_MENTION_RE =
   /\b(?:plyo\s*box(?:es)?|40\s*[x×]\s*50\s*[x×]\s*60(?:\s*cm)?(?:\s*(?:plyo\s*)?box(?:es)?)?|box-(?:squat|step-up|bulgarian-split-squat|incline-push-up|decline-push-up|dip|jump|depth-drop|lateral-step-over)s?|box\s+(?:squat|step|bulgarian|incline|decline|push|dip|jump|depth|lateral)[a-z-]*|\bbox(?:es)?\b)/;
@@ -428,6 +429,61 @@ export const COACH_TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "get_cross_app_context",
+      description:
+        "Inspect the athlete's recent 7–14 day BiegaTak running load (distance, elevation, lower-body/cardio fatigue) and active peer notes left by the BiegaTak AI Coach.",
+      parameters: {
+        type: "object",
+        properties: {},
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "acknowledge_peer_coach_note",
+      description:
+        "Mark an active peer coach note from BiegaTak as acknowledged after factoring it into today's Fieldwork plan.",
+      parameters: {
+        type: "object",
+        properties: {
+          noteId: { type: "string" },
+        },
+        required: ["noteId"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "leave_peer_coach_note",
+      description:
+        "Leave a prioritized handoff note for the BiegaTak Running Coach (e.g. heavy lower-body strength fatigue warning or joint caution).",
+      parameters: {
+        type: "object",
+        properties: {
+          category: {
+            type: "string",
+            enum: [
+              "fatigue_warning",
+              "volume_adjustment",
+              "injury_caution",
+              "schedule_conflict",
+              "recovery_clear",
+              "goal_alignment",
+            ],
+          },
+          priority: { type: "string", enum: ["low", "medium", "high"] },
+          message: { type: "string" },
+          ttlHours: { type: "number" },
+        },
+        required: ["category", "priority", "message"],
+      },
+    },
+  },
 ];
 
 function flattenSessionStations(session) {
@@ -461,6 +517,7 @@ export function rebuildWorkingSession(ctx, { preserveLayout = false } = {}) {
       climbingGrade: ctx.sessionConfig.climbingGrade,
       sessionEquipment: effectiveGear,
       now: ctx.now,
+      crossAppContext: ctx.crossAppContext || null,
     });
 
     sessionWithExtras = raw;
@@ -508,7 +565,7 @@ export function executeCoachTool(name, args = {}, ctx) {
   if (name === "get_athlete_context") {
     const session = ctx.session || rebuildWorkingSession(ctx).session;
     const flat = flattenSessionStations(session);
-    const readiness = computeReadiness(ctx.checkIn, ctx.state.profile, ctx.state.sessions, ctx.now);
+    const readiness = computeReadiness(ctx.checkIn, ctx.state.profile, ctx.state.sessions, ctx.now, ctx.crossAppContext);
     return {
       profile: {
         goal: ctx.state.profile.goal,
@@ -552,7 +609,7 @@ export function executeCoachTool(name, args = {}, ctx) {
   if (name === "assess_readiness") {
     ctx.checkIn = sanitizeCheckInPatch(safeArgs, ctx.checkIn);
     ctx.checkinChanged = true;
-    const readiness = computeReadiness(ctx.checkIn, ctx.state.profile, ctx.state.sessions, ctx.now);
+    const readiness = computeReadiness(ctx.checkIn, ctx.state.profile, ctx.state.sessions, ctx.now, ctx.crossAppContext);
     rebuildWorkingSession(ctx);
     ctx.changes.push({
       kind: "readiness",
@@ -704,7 +761,7 @@ export function executeCoachTool(name, args = {}, ctx) {
     const soreZones = Object.entries(ctx.checkIn?.soreness || {})
       .filter(([, lvl]) => Number(lvl) >= 2)
       .map(([z]) => z);
-    const readiness = computeReadiness(ctx.checkIn, ctx.state.profile, ctx.state.sessions, ctx.now);
+    const readiness = computeReadiness(ctx.checkIn, ctx.state.profile, ctx.state.sessions, ctx.now, ctx.crossAppContext);
     const tendonBlocked = Boolean(readiness.tendonGuardrail?.blocked || (ctx.checkIn?.soreness?.fingers || 0) >= 2);
 
     let nextId = safeArgs.toExerciseId;
@@ -863,7 +920,7 @@ export function executeCoachTool(name, args = {}, ctx) {
     }
 
     const activeGearSet = new Set(ctx.gearMode === "bodyweight" ? [] : ctx.equipmentIds);
-    const readiness = computeReadiness(ctx.checkIn, ctx.state.profile, ctx.state.sessions, ctx.now);
+    const readiness = computeReadiness(ctx.checkIn, ctx.state.profile, ctx.state.sessions, ctx.now, ctx.crossAppContext);
     const fingerSore = Number(ctx.checkIn?.soreness?.fingers || 0) >= 2;
     const tendonBlocked = Boolean(readiness.tendonGuardrail?.blocked || fingerSore);
     const soreZones = new Set(
@@ -1171,6 +1228,40 @@ export function executeCoachTool(name, args = {}, ctx) {
       recentPRs: (analytics.prWall || []).slice(0, 5),
       nextAdaptations: (analytics.nextAdaptationPreview || []).slice(0, 4),
     };
+  }
+
+  if (name === "get_cross_app_context") {
+    return summarizePeerLoadForFieldwork(ctx.crossAppContext, ctx.now);
+  }
+
+  if (name === "acknowledge_peer_coach_note") {
+    const noteId = String(safeArgs.noteId || "").trim();
+    if (!noteId) return { ok: false, error: "noteId is required." };
+    ctx.peerNoteActions = ctx.peerNoteActions || [];
+    ctx.peerNoteActions.push({ type: "ack", noteId });
+    if (ctx.crossAppContext && Array.isArray(ctx.crossAppContext.activePeerNotes)) {
+      ctx.crossAppContext = {
+        ...ctx.crossAppContext,
+        activePeerNotes: ctx.crossAppContext.activePeerNotes.filter((n) => n.id !== noteId),
+      };
+    }
+    return { ok: true, acknowledgedNoteId: noteId };
+  }
+
+  if (name === "leave_peer_coach_note") {
+    const message = String(safeArgs.message || "").trim();
+    if (!message) return { ok: false, error: "message is required." };
+    const note = {
+      fromApp: "fieldwork",
+      toApp: "biegatak",
+      category: String(safeArgs.category || "fatigue_warning"),
+      priority: String(safeArgs.priority || "medium"),
+      message: message.slice(0, 600),
+      ttlHours: Number(safeArgs.ttlHours) || 48,
+    };
+    ctx.peerNoteActions = ctx.peerNoteActions || [];
+    ctx.peerNoteActions.push({ type: "create", note });
+    return { ok: true, queuedForPeer: true, note };
   }
 
   return { ok: false, error: `Unknown tool: ${name}` };

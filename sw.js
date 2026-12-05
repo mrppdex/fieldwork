@@ -1,5 +1,5 @@
 const PREFIX = `fieldwork:${self.registration.scope}:`,
-  CACHE = PREFIX + "40";
+  CACHE = PREFIX + "41";
 const shell = [
   "./",
   "index.html",
@@ -7,6 +7,7 @@ const shell = [
   "app.mjs",
   "engine.mjs",
   "adaptive.mjs",
+  "sync.mjs",
   "demos.mjs",
   "viewer3d.mjs",
   "motions3d.mjs",
@@ -26,6 +27,7 @@ const shell = [
   "coach/validator.mjs",
   "coach/tools.mjs",
   "coach/harness.mjs",
+  "coach/crossApp.mjs",
   "art/beastmaker-1000.svg",
   "art/beastmaker-2000.svg",
   "art/board-art-license.txt",
@@ -70,6 +72,16 @@ self.addEventListener("activate", (event) =>
 );
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
+  const scopeOrigin = self.location?.origin || new URL(self.registration.scope).origin;
+  const reqUrl = new URL(event.request.url, self.registration.scope);
+  if (
+    reqUrl.origin !== scopeOrigin ||
+    reqUrl.pathname.startsWith("/api/") ||
+    reqUrl.pathname.startsWith("/.netlify/") ||
+    reqUrl.pathname.startsWith("/shared/")
+  ) {
+    return;
+  }
   event.respondWith(
     (async () => {
       const cache = await caches.open(CACHE);
