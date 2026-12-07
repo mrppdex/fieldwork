@@ -334,7 +334,7 @@ function buildHangExerciseExtra(step, board, grade, bwRef = 70) {
     ? `${step.sets} sets × ${Math.round(step.work / 10)} reps of 7 s on / 3 s off (${loadStr || '70–75% max'}). Rest ${step.rest} s between sets${setupNote}.`
     : meta
       ? `${step.sets} × ${step.work} s${step.bothSides ? ' per arm' : ''} · ${meta.gripType} (${loadStr}). Rest ${step.rest} s between sets${setupNote}.`
-      : `${step.sets} × ${step.work} s heavy, effort 8/10. Rest ${step.rest} s between sets${setupNote}.`;
+      : `${step.sets} × ${step.work} s${step.bothSides ? ' per hand' : ''} heavy, effort 8/10. Rest ${step.rest} s between sets${setupNote}.`;
   const intervals = step.repeater
     ? {
         mode: 'repeater',
@@ -383,7 +383,7 @@ function buildFingerSteps(workoutId, grade) {
         { id: 'bm-min-edge', sets: elite ? 5 : 4, work: 10, rest: 180 },
         { id: found ? 'bm-front2-pocket' : 'bm-shallow-pocket', sets: 3, work: 10, rest: 150 },
         { id: 'bm-sloper-hang', sets: 3, work: 10, rest: 120 },
-        { id: 'pinch-lift', sets: 3, work: 8, rest: 120, pinch: true },
+        { id: 'pinch-lift', sets: 3, work: 8, rest: 120, pinch: true, bothSides: true },
       ];
     case 'd': // Hard 7:3 Repeaters (4 distinct holds + pinch)
       return [
@@ -391,7 +391,7 @@ function buildFingerSteps(workoutId, grade) {
         { id: 'bm-sloper-hang', sets: 2, work: 40, rest: 120, repeater: true },
         { id: 'bm-3f-drag', sets: 3, work: 60, rest: 150, repeater: true },
         { id: found ? 'bm-front2-pocket' : (elite ? 'bm-shallow-pocket' : 'bm-pocket'), sets: 2, work: 40, rest: 120, repeater: true },
-        { id: 'pinch-hold', sets: 3, work: 30, rest: 120, pinch: true },
+        { id: 'pinch-hold', sets: 3, work: 30, rest: 120, pinch: true, bothSides: true },
       ];
     case 'e': // Asymmetric, One-Arm & Pocket Power (4 distinct holds across every grade)
       if (elite) {
@@ -422,7 +422,7 @@ function buildFingerSteps(workoutId, grade) {
         { id: 'bm-3f-drag', sets: 3, work: 20, rest: 120 },
         { id: 'bm-sloper-hang', sets: 3, work: 20, rest: 120 },
         { id: found ? 'bm-front2-pocket' : 'bm-center-edge', sets: 3, work: 20, rest: 120 },
-        { id: 'pinch-hold', sets: 3, work: 30, rest: 120, pinch: true },
+        { id: 'pinch-hold', sets: 3, work: 30, rest: 120, pinch: true, bothSides: true },
       ];
     case 'g': // Elite One-Arm & Micro-Crimp Max Force
       return [
@@ -430,7 +430,7 @@ function buildFingerSteps(workoutId, grade) {
         { id: 'bm-min-edge', sets: 5, work: 10, rest: 180, intensityBoost: 5 },
         { id: 'bm-max-hang', sets: 4, work: 10, rest: 180, intensityBoost: 5 },
         { id: 'bm-3f-drag', sets: 4, work: 10, rest: 150, intensityBoost: 5 },
-        { id: 'pinch-lift', sets: 4, work: 8, rest: 120, pinch: true },
+        { id: 'pinch-lift', sets: 4, work: 8, rest: 120, pinch: true, bothSides: true },
       ];
     case 'h': // Elite Pocket & Mono Power (2F / 1F)
       return [
@@ -447,7 +447,7 @@ function buildFingerSteps(workoutId, grade) {
         { id: 'bm-shallow-pocket', sets: 3, work: 50, rest: 150, repeater: true, intensityBoost: 4 },
         { id: 'bm-sloper-hang', sets: 3, work: 50, rest: 120, repeater: true, intensityBoost: 4 },
         { id: 'bm-3f-drag', sets: 3, work: 60, rest: 150, repeater: true, intensityBoost: 4 },
-        { id: 'pinch-hold', sets: 3, work: 30, rest: 120, pinch: true },
+        { id: 'pinch-hold', sets: 3, work: 30, rest: 120, pinch: true, bothSides: true },
       ];
     case 'j': // Elite Sloper, Offset & Unilateral Compression
       return [
@@ -456,7 +456,7 @@ function buildFingerSteps(workoutId, grade) {
         { id: 'bm-sloper-hang', sets: 4, work: 10, rest: 150, intensityBoost: 5 },
         { id: 'bm-min-edge', sets: 4, work: 10, rest: 180, intensityBoost: 5 },
         { id: 'bm-3f-drag', sets: 3, work: 10, rest: 150, intensityBoost: 5 },
-        { id: 'pinch-lift', sets: 4, work: 8, rest: 120, pinch: true },
+        { id: 'pinch-lift', sets: 4, work: 8, rest: 120, pinch: true, bothSides: true },
       ];
     case 'a':
     default: // Max Force & Recruitment (4 distinct holds + pinch)
@@ -466,7 +466,7 @@ function buildFingerSteps(workoutId, grade) {
           { id: 'bm-one-arm-hang', sets: 3, work: 7, rest: 180, bothSides: true },
           { id: 'bm-3f-drag', sets: 3, work: 10, rest: 150 },
           { id: 'bm-sloper-hang', sets: 3, work: 10, rest: 120 },
-          { id: 'pinch-lift', sets: 3, work: 8, rest: 120, pinch: true },
+          { id: 'pinch-lift', sets: 3, work: 8, rest: 120, pinch: true, bothSides: true },
         ];
       }
       return [
@@ -474,7 +474,7 @@ function buildFingerSteps(workoutId, grade) {
         { id: 'bm-3f-drag', sets: 3, work: 10, rest: 150 },
         { id: 'bm-sloper-hang', sets: 3, work: 10, rest: 120 },
         { id: found ? 'bm-front2-pocket' : 'bm-pocket', sets: 3, work: 10, rest: 120 },
-        { id: 'pinch-lift', sets: 3, work: 8, rest: 120, pinch: true },
+        { id: 'pinch-lift', sets: 3, work: 8, rest: 120, pinch: true, bothSides: true },
       ];
   }
 }
@@ -799,8 +799,8 @@ const drills = {
   'bm-offset-hang': ['Offset asymmetric hang', 'Place the working hand on the lower small edge and the assisting hand on the higher large edge to overload one side cleanly. Switch sides with equal rest.', sets('10 s offset hangs per side', 10, 150)],
   'bm-one-arm-hang': ['One-arm central edge hang', 'Grip the central 20 mm (or 15 mm) edge with one hand in half-crimp or 3F drag. Use a pulley counterweight to take off weight until you can hold 7 s cleanly with a packed shoulder; switch arms.', sets('7 s one-arm hangs per arm', 7, 180)],
   'bm-mono-hang': ['One-finger mono hang', 'Middle finger only in an open-hand drag on the mono pocket (strictly no crimping). Only for 8a+–8c climbers with a full warm-up; stop immediately at any sharp tendon sensation.', sets('8 s mono hangs', 8, 150)],
-  'pinch-lift': ['Heavy pinch block lift', 'Pinch the block and stand tall, keeping the wrist neutral and the shoulder packed. Lower it under control and set it down before your grip gives way.', sets('8 s heavy pinch lifts', 8, 120), 'Pinch block'],
-  'pinch-hold': ['Pinch block hold', 'Hold the block at your side with a neutral wrist and steady breathing. Set it down as soon as the grip starts to slip, not after.', sets('30 s pinch holds', 30, 120, 4), 'Pinch block'],
+  'pinch-lift': ['Heavy pinch block lift', 'Pinch the block and stand tall, keeping the wrist neutral and the shoulder packed. Lower it under control and set it down before switching hands.', sets('8 s heavy pinch lifts per hand', 8, 120), 'Pinch block'],
+  'pinch-hold': ['Pinch block hold', 'Hold the block at your side with a neutral wrist and steady breathing. Set it down as soon as the grip starts to slip, then switch hands.', sets('30 s pinch holds per hand', 30, 120, 4), 'Pinch block'],
   'plate-pinch': ['Pinch hold', 'Use a light pinch block close to the floor. Stand tall, keep the wrist neutral and set the block down before switching hands. Skip if fingers hurt.', sets('8–10 s per hand', 30, 60, 3), 'Pinch block'],
   'prone-w-pull': ['Prone W pull', 'Lie face down and look at the floor. Hover your hands and draw elbows toward your ribs into a W without lifting your chin.', sets('6–10 controlled reps', 35)],
   'band-row': ['Seated band row', 'Inspect the band and loop it securely around both shod midfeet. Keep your torso tall, pull elbows toward ribs and return slowly; stop if the band slips.', sets('8–12 controlled reps', 40), 'Resistance band'],

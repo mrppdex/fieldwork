@@ -694,3 +694,35 @@ test("elite Beastmaker workouts (G–J) reuse existing animations and prescribe 
   const eliteJ = buildSession("fingers", 60, ["bm2000", "pinch"], "floor", "classic", "standard", "j", "8b")[1].exercises;
   assert.ok(eliteJ.some((e) => e.id === "bm-one-arm-hang") && eliteJ.some((e) => e.id === "bm-offset-hang") && eliteJ.some((e) => e.id === "bm-sloper-hang"));
 });
+
+test("all pinch training exercises mark bothSides: true and intervals.perSide: true across catalog, climb, and fingers sessions", () => {
+  const catalog = getExerciseCatalog();
+  for (const id of ["pinch-lift", "pinch-hold", "plate-pinch"]) {
+    const item = catalog.find((e) => e.id === id);
+    assert.ok(item, `missing ${id} in catalog`);
+    assert.equal(item.bothSides, true, `${id} must mark bothSides: true in catalog`);
+  }
+
+  for (const [effort, expectedId] of [["standard", "pinch-lift"], ["easy", "plate-pinch"]]) {
+    const [, work] = buildSession("climb", 45, ["bm1000", "pinch"], "floor", "classic", effort);
+    const pinchEx = work.exercises.find((e) => e.id === expectedId);
+    assert.ok(pinchEx, `missing ${expectedId} in climb ${effort}`);
+    assert.equal(pinchEx.bothSides, true);
+    assert.equal(pinchEx.intervals?.perSide, true);
+  }
+
+  const [, condWork] = buildSession("climb", 45, ["bm1000", "pinch"], "floor", "conditioning", "hard");
+  const condPinch = condWork.exercises.find((e) => e.id === "pinch-hold");
+  assert.ok(condPinch);
+  assert.equal(condPinch.bothSides, true);
+  assert.equal(condPinch.intervals?.perSide, true);
+
+  for (const [fw, expectedId] of [["a", "pinch-lift"], ["d", "pinch-hold"], ["f", "pinch-hold"], ["g", "pinch-lift"]]) {
+    const [, fWork] = buildSession("fingers", 45, ["bm2000", "pinch"], "floor", "classic", "standard", fw, "8b");
+    const pinchEx = fWork.exercises.find((e) => e.id === expectedId);
+    assert.ok(pinchEx, `missing ${expectedId} in fingers workout ${fw}`);
+    assert.equal(pinchEx.bothSides, true, `${expectedId} in fingers ${fw} must be bilateral`);
+    assert.equal(pinchEx.intervals?.perSide, true, `${expectedId} in fingers ${fw} must have intervals.perSide`);
+    assert.match(pinchEx.dose, /per hand/i);
+  }
+});

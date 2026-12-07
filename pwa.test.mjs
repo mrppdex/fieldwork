@@ -4887,4 +4887,105 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       prApp.cleanup();
     }
   });
+
+  it('runs bilateral LEFT -> 5s SWITCH -> RIGHT -> REST timer and swap-sides cues for pinch training in #player', async () => {
+    // 1. Finger-focus session (hang mode pinch-lift)
+    const fingerApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        climbFocus: 'fingers',
+        fingerWorkout: 'a',
+        climbingGrade: '7a',
+        effort: 'standard',
+        minutes: 45,
+        gear: ['bm1000', 'pinch'],
+      },
+    });
+    try {
+      const { buildIntervalQueue } = fingerApp.appMod;
+      fingerApp.main.querySelector('[data-action="start"]').click();
+      while (!/pinch/i.test(fingerApp.playerDialog.querySelector('#player-title')?.textContent || '')) {
+        if (fingerApp.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        fingerApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(fingerApp.playerDialog.querySelector('#player-title')?.textContent || '', /pinch/i);
+      assert.match(fingerApp.playerDialog.textContent, /Hold \/ Side/);
+      assert.match(fingerApp.playerDialog.textContent, /s \/side/);
+
+      const draft0 = JSON.parse(fingerApp.store.get('fieldwork.activeDraft') || '{}');
+      const pinchEx = draft0.exercises?.[draft0.i];
+      assert.ok(pinchEx && pinchEx.bothSides === true, 'pinch-lift must have bothSides: true');
+
+      const q = buildIntervalQueue(pinchEx);
+      assert.ok(Array.isArray(q) && q.length >= 4, 'expected bilateral interval queue for pinch-lift');
+      assert.equal(q[0].kind, 'work');
+      assert.equal(q[0].phaseLabel, 'HOLD');
+      assert.equal(q[0].sideLabel, 'LEFT');
+      assert.equal(q[1].kind, 'switch');
+      assert.equal(q[1].duration, 5);
+      assert.equal(q[2].kind, 'work');
+      assert.equal(q[2].phaseLabel, 'HOLD');
+      assert.equal(q[2].sideLabel, 'RIGHT');
+      assert.equal(q[3].kind, 'rest');
+
+      if (fingerApp.playerDialog.dataset.phase === 'ready') {
+        fingerApp.playerDialog.querySelector('[data-action="start-station"]')?.click();
+      }
+      if (fingerApp.playerDialog.dataset.phase === 'prep') {
+        fingerApp.playerDialog.querySelector('[data-action="skip-prep"]')?.click();
+      }
+      assert.match(fingerApp.playerDialog.querySelector('#player-interval-hud')?.textContent || '', /HOLD · LEFT/);
+
+      // Advance through 8s LEFT hold -> enters 5s SWITCH with swap-sides notice & HUD
+      fingerApp.advanceMs(8400);
+      const swapNotice = fingerApp.playerDialog.querySelector('#player-swap-notice');
+      assert.ok(swapNotice && swapNotice.hidden === false, 'expected #player-swap-notice visible on pinch switch');
+      assert.match(swapNotice.textContent, /swap sides/i);
+      assert.match(fingerApp.playerDialog.querySelector('#player-interval-hud')?.textContent || '', /SWITCH HANDS/);
+
+      // Countdown ticks fire during 5s switch window, then transitions to HOLD · RIGHT
+      const beforeSwitchIdx = fingerApp.audioEvents.length;
+      fingerApp.advanceMs(5400);
+      const switchTicks = fingerApp.audioEvents.slice(beforeSwitchIdx).filter((e) => e.freq === 520);
+      assert.ok(switchTicks.length >= 4, `expected countdown ticks during 5s pinch switch, got ${switchTicks.length}`);
+      assert.match(fingerApp.playerDialog.querySelector('#player-interval-hud')?.textContent || '', /HOLD · RIGHT/);
+    } finally {
+      fingerApp.cleanup();
+    }
+
+    // 2. Full climbing session (standard mode pinch-lift)
+    const fullApp = await bootAppHarness({
+      hash: '#today',
+      setup: {
+        plan: 'climb',
+        climbFocus: 'full',
+        climbingGrade: '7a',
+        effort: 'standard',
+        minutes: 45,
+        gear: ['bm1000', 'pinch'],
+      },
+    });
+    try {
+      const { buildIntervalQueue } = fullApp.appMod;
+      fullApp.main.querySelector('[data-action="start"]').click();
+      while (!/pinch/i.test(fullApp.playerDialog.querySelector('#player-title')?.textContent || '')) {
+        if (fullApp.playerDialog.querySelector('[data-action="save-debrief"]')) break;
+        fullApp.playerDialog.querySelector('[data-action="player-next"]').click();
+      }
+      assert.match(fullApp.playerDialog.querySelector('#player-title')?.textContent || '', /pinch/i);
+      const draftFull = JSON.parse(fullApp.store.get('fieldwork.activeDraft') || '{}');
+      const fullPinch = draftFull.exercises?.[draftFull.i];
+      const qFull = buildIntervalQueue(fullPinch);
+      assert.ok(Array.isArray(qFull) && qFull.length >= 3);
+      assert.equal(qFull[0].phaseLabel, 'HOLD');
+      assert.equal(qFull[0].sideLabel, 'LEFT');
+      assert.equal(qFull[1].kind, 'switch');
+      assert.equal(qFull[1].duration, 5);
+      assert.equal(qFull[2].phaseLabel, 'HOLD');
+      assert.equal(qFull[2].sideLabel, 'RIGHT');
+    } finally {
+      fullApp.cleanup();
+    }
+  });
 });

@@ -1098,7 +1098,7 @@ function formatIntervalChip(ex) {
   const iv = ex?.intervals;
   if (!iv || iv.mode === "standard") return "";
   if (iv.mode === "repeater") return `${iv.workSec}:${iv.restSec} × ${iv.reps}`;
-  if (iv.mode === "hang") return `${iv.workSec}s hang × ${iv.sets}${iv.perSide ? " /side" : ""}`;
+  if (iv.mode === "hang") return `${iv.workSec}s ${isPinchExercise(ex) ? "pinch" : "hang"} × ${iv.sets}${iv.perSide ? " /side" : ""}`;
   if (iv.mode === "tabata") return `TABATA ${iv.workSec}:${iv.restSec}`;
   if (iv.mode === "emom") return `EMOM ${iv.workSec}s`;
   if (iv.mode === "amrap") return `AMRAP ${iv.workSec}s`;
@@ -3197,7 +3197,7 @@ function buildIntervalQueue(ex) {
   const reps = Math.max(1, Number(iv.reps) || 1);
   const sets = Math.max(1, Number(iv.sets) || 1);
   const setRestSec = Math.max(0, Number(iv.setRestSec ?? restSec) || 0);
-  const perSide = Boolean(iv.perSide);
+  const perSide = Boolean(iv.perSide ?? ex?.bothSides);
   const queue = [];
 
   const queueDuration = () => queue.reduce((sum, item) => sum + item.duration, 0);
@@ -3247,12 +3247,13 @@ function buildIntervalQueue(ex) {
       }
     }
   } else if (mode === "hang") {
+    const workPhaseLabel = isPinchExercise(ex) ? "HOLD" : "HANG";
     for (let s = 1; s <= sets; s++) {
       if (perSide) {
         queue.push({
           kind: "work",
           mode,
-          phaseLabel: "HANG",
+          phaseLabel: workPhaseLabel,
           ringMode: "work",
           duration: workSec,
           setNum: s,
@@ -3275,7 +3276,7 @@ function buildIntervalQueue(ex) {
         queue.push({
           kind: "work",
           mode,
-          phaseLabel: "HANG",
+          phaseLabel: workPhaseLabel,
           ringMode: "work",
           duration: workSec,
           setNum: s,
@@ -3288,7 +3289,7 @@ function buildIntervalQueue(ex) {
         queue.push({
           kind: "work",
           mode,
-          phaseLabel: "HANG",
+          phaseLabel: workPhaseLabel,
           ringMode: "work",
           duration: workSec,
           setNum: s,
@@ -3440,7 +3441,7 @@ function getIntervalHudState(a = activePlayer) {
     if (step.mode === "repeater") {
       text = `Set ${step.setNum}/${step.totalSets} · Rep ${step.repNum}/${step.totalReps} · HANG`;
     } else if (step.mode === "hang") {
-      text = `Set ${step.setNum}/${step.totalSets} · HANG${step.sideLabel ? ` · ${step.sideLabel}` : ""}`;
+      text = `Set ${step.setNum}/${step.totalSets} · ${step.phaseLabel || "HANG"}${step.sideLabel ? ` · ${step.sideLabel}` : ""}`;
     } else if (step.mode === "hold") {
       text = `Set ${step.setNum}/${step.totalSets} · HOLD${step.sideLabel ? ` · ${step.sideLabel}` : ""}`;
     } else if (step.mode === "tabata") {
@@ -3457,7 +3458,7 @@ function getIntervalHudState(a = activePlayer) {
   const restText =
     step.phaseLabel === "OFF"
       ? `Set ${step.setNum}/${step.totalSets} · Rep ${step.repNum}/${step.totalReps} · OFF`
-      : step.mode === "repeater" || step.mode === "hang"
+      : step.mode === "repeater" || step.mode === "hang" || step.mode === "hold"
         ? `Set ${step.setNum}/${step.totalSets} · REST · Recover`
         : `${step.mode.toUpperCase()} · REST · Recover`;
   return { subphase: "rest", hudText: restText, statusText: restText };
@@ -4702,8 +4703,8 @@ function renderActionControlColHTML(a, e) {
             ${renderTelemetryDialHTML({
               setIdx: editIdx,
               field: doseField,
-              label: isHold ? "Hold Duration" : e.bothSides ? "Reps / Side" : "Repetitions",
-              subLabel: `Target ${targetDoseVal}${isHold ? "s" : ""}`,
+              label: isHold ? (e.bothSides ? "Hold / Side" : "Hold Duration") : e.bothSides ? "Reps / Side" : "Repetitions",
+              subLabel: `Target ${targetDoseVal}${isHold ? (e.bothSides ? "s /side" : "s") : ""}`,
               unit: isHold ? "sec" : "reps",
               value: curDoseVal,
               targetValue: targetDoseVal,
