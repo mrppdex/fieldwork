@@ -147,4 +147,45 @@ describe("Fieldwork cross-app coordination & PWA bypass", () => {
     assert.ok(serve.includes('"sync.mjs"'));
     assert.ok(serve.includes('"coach/crossApp.mjs"'));
   });
+
+  it("emits CruxLab fingerboard handoff notes and blocks Beastmaker hangs when CruxLab reports heavy climbing", () => {
+    const fingerSession = {
+      id: "fw-hang-1",
+      date: now,
+      seconds: 2400,
+      plan: "climb",
+      fingerWorkout: true,
+      sessionRpe: 8.5,
+      sorenessTags: ["fingers"],
+      exerciseLogs: [
+        { exerciseId: "bm-max-hang", exerciseName: "Beastmaker 20mm Max Hang", pattern: "grip" },
+      ],
+    };
+    const ev = normalizeFieldworkSessionToLoadEvent(fingerSession, { autoDeloadTriggered: false, newPRs: [] });
+    assert.ok(ev.fingerLoad >= 45);
+    const notes = evaluateFieldworkHandoffNotes(fingerSession, { autoDeloadTriggered: false }, ev);
+    assert.ok(notes.some((n) => n.toApp === "cruxlab" && n.category === "fatigue_warning"));
+    assert.ok(notes.some((n) => n.toApp === "cruxlab" && n.category === "injury_caution"));
+
+    const heavyClimbContext = {
+      peerLoad: [
+        {
+          source_app: "cruxlab",
+          external_event_id: "cl-1",
+          occurred_at: "2026-12-05T08:00:00Z",
+          local_date: "2026-12-05",
+          duration_min: 100,
+          modality: "climbing_boulder",
+          rpe: 8.5,
+          finger_load: 82,
+          upper_body_load: 75,
+        },
+      ],
+      activePeerNotes: [],
+    };
+    const profile = createDefaultProfile({ primaryPlan: "climb", experience: "intermediate" });
+    const readiness = computeReadiness({ sleep: 4, energy: 4, motivation: 4, soreness: {} }, profile, [], now, heavyClimbContext);
+    assert.equal(readiness.crossApp.fingerFatigue, true);
+    assert.equal(readiness.fingerGuardrail.blocked, true);
+  });
 });

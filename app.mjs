@@ -1176,11 +1176,11 @@ function renderCoachHomeCard(session) {
 
   const crossSummary = summarizePeerLoadForFieldwork(syncBridge?.getCachedCrossApp?.() || null);
   const peerNotesHtml =
-    crossSummary.available && (crossSummary.activePeerNotes.length > 0 || crossSummary.hardRunWithin48h)
-      ? `<div class="peer-coach-banner" role="region" aria-label="BiegaTak Coach Handoff">
+    crossSummary.available && (crossSummary.activePeerNotes.length > 0 || crossSummary.hardRunWithin48h || crossSummary.heavyClimbWithin48h)
+      ? `<div class="peer-coach-banner" role="region" aria-label="Cross-Lab Coach Handoff">
           <div class="peer-coach-head">
-            <b>BiegaTak Coach Handoff</b>
-            <span>${crossSummary.hardRunWithin48h ? "Heavy running load (48h)" : "Active note"}</span>
+            <b>Cross-Lab Coach Handoff</b>
+            <span>${crossSummary.heavyClimbWithin48h ? "Heavy climbing/finger load (48h)" : crossSummary.hardRunWithin48h ? "Heavy running load (48h)" : "Active note"}</span>
           </div>
           ${
             crossSummary.activePeerNotes.length > 0

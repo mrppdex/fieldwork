@@ -170,6 +170,56 @@ export function evaluateFieldworkHandoffNotes(session = {}, result = {}, loadEve
     });
   }
 
+  // CruxLab climbing & finger tendon handoff notes
+  if (ev.fingerLoad >= 45) {
+    notes.push({
+      fromApp: "fieldwork",
+      toApp: "cruxlab",
+      category: "fatigue_warning",
+      priority: ev.fingerLoad >= 65 ? "high" : "medium",
+      message: `Fieldwork logged fingerboard/grip strength (${ev.durationMin}m, finger load ${ev.fingerLoad}/100, RPE ${ev.rpe ?? "—"}). Respect 48h finger tendon recovery before max hangs or limit crimping in CruxLab.`,
+      context: {
+        externalEventId: ev.externalEventId,
+        fingerLoad: ev.fingerLoad,
+        rpe: ev.rpe,
+        localDate: ev.localDate,
+      },
+      dedupeKey: `fw-fingers-${ev.localDate}`,
+      ttlHours: 48,
+    });
+  }
+  if (ev.upperBodyLoad >= 70) {
+    notes.push({
+      fromApp: "fieldwork",
+      toApp: "cruxlab",
+      category: "volume_adjustment",
+      priority: "medium",
+      message: `Fieldwork logged heavy upper-body pulling (${ev.durationMin}m, upper load ${ev.upperBodyLoad}/100). Moderate high-volume campus/pulling work in CruxLab for 48h.`,
+      context: {
+        externalEventId: ev.externalEventId,
+        upperBodyLoad: ev.upperBodyLoad,
+        rpe: ev.rpe,
+      },
+      dedupeKey: `fw-upper-${ev.localDate}`,
+      ttlHours: 48,
+    });
+  }
+  const upperSore = ["fingers", "wrists_elbows", "shoulders"].filter((z) =>
+    Array.isArray(session.sorenessTags) ? session.sorenessTags.includes(z) : false,
+  );
+  if (upperSore.length > 0) {
+    notes.push({
+      fromApp: "fieldwork",
+      toApp: "cruxlab",
+      category: "injury_caution",
+      priority: "high",
+      message: `Athlete reported ${upperSore.join(", ")} soreness in Fieldwork (${ev.localDate}). Switch CruxLab session to open-hand/submax technique.`,
+      context: { zones: upperSore, localDate: ev.localDate },
+      dedupeKey: `fw-upper-sore-${ev.localDate}`,
+      ttlHours: 72,
+    });
+  }
+
   return notes;
 }
 
@@ -181,10 +231,15 @@ export function summarizePeerLoadForFieldwork(crossAppContext, now = Date.now())
     return {
       available: false,
       hardRunWithin48h: false,
+      heavyClimbWithin48h: false,
       lowerBodyFatigueScore: 0,
       cardioFatigueScore: 0,
+      fingerFatigueScore: 0,
+      upperBodyFatigueScore: 0,
       recentRuns48h: [],
       recentRuns7d: [],
+      recentClimbs48h: [],
+      recentClimbs7d: [],
       activePeerNotes: [],
       highPriorityNote: null,
       summaryLine: "",
@@ -194,7 +249,7 @@ export function summarizePeerLoadForFieldwork(crossAppContext, now = Date.now())
   const peerLoad = Array.isArray(crossAppContext.peerLoad)
     ? crossAppContext.peerLoad
     : Array.isArray(crossAppContext.recentLoad)
-      ? crossAppContext.recentLoad.filter((e) => (e.source_app ?? e.sourceApp) === "biegatak")
+      ? crossAppContext.recentLoad.filter((e) => (e.source_app ?? e.sourceApp) !== "fieldwork")
       : [];
 
   const cutoff48h = now - 48 * 3600 * 1000;
@@ -202,25 +257,47 @@ export function summarizePeerLoadForFieldwork(crossAppContext, now = Date.now())
 
   const recentRuns7d = [];
   const recentRuns48h = [];
+  const recentClimbs7d = [];
+  const recentClimbs48h = [];
   let lowerMax48h = 0;
   let cardioMax48h = 0;
+  let fingerMax48h = 0;
+  let upperMax48h = 0;
   let hardRunWithin48h = false;
+  let heavyClimbWithin48h = false;
 
   for (const ev of peerLoad) {
+    const source = ev.source_app ?? ev.sourceApp;
     const ts = Date.parse(ev.occurred_at ?? ev.occurredAt ?? "");
     if (!Number.isFinite(ts) || ts < cutoff7d || ts > now + 6 * 3600 * 1000) continue;
-    recentRuns7d.push(ev);
-    if (ts >= cutoff48h) {
-      recentRuns48h.push(ev);
-      const lower = Number(ev.lower_body_load ?? ev.lowerBodyLoad ?? 0);
-      const cardio = Number(ev.cardio_load ?? ev.cardioLoad ?? 0);
-      const dist = Number(ev.distance_km ?? ev.distanceKm ?? 0);
-      const elev = Number(ev.elevation_gain_m ?? ev.elevationGainM ?? 0);
-      const rpe = Number(ev.rpe ?? 0);
-      lowerMax48h = Math.max(lowerMax48h, lower);
-      cardioMax48h = Math.max(cardioMax48h, cardio);
-      if (lower >= 65 || dist >= 16 || elev >= 400 || rpe >= 8) {
-        hardRunWithin48h = true;
+
+    if (source === "cruxlab") {
+      recentClimbs7d.push(ev);
+      if (ts >= cutoff48h) {
+        recentClimbs48h.push(ev);
+        const finger = Number(ev.finger_load ?? ev.fingerLoad ?? 0);
+        const upper = Number(ev.upper_body_load ?? ev.upperBodyLoad ?? 0);
+        const rpe = Number(ev.rpe ?? 0);
+        fingerMax48h = Math.max(fingerMax48h, finger);
+        upperMax48h = Math.max(upperMax48h, upper);
+        if (finger >= 55 || upper >= 65 || rpe >= 8) {
+          heavyClimbWithin48h = true;
+        }
+      }
+    } else {
+      recentRuns7d.push(ev);
+      if (ts >= cutoff48h) {
+        recentRuns48h.push(ev);
+        const lower = Number(ev.lower_body_load ?? ev.lowerBodyLoad ?? 0);
+        const cardio = Number(ev.cardio_load ?? ev.cardioLoad ?? 0);
+        const dist = Number(ev.distance_km ?? ev.distanceKm ?? 0);
+        const elev = Number(ev.elevation_gain_m ?? ev.elevationGainM ?? 0);
+        const rpe = Number(ev.rpe ?? 0);
+        lowerMax48h = Math.max(lowerMax48h, lower);
+        cardioMax48h = Math.max(cardioMax48h, cardio);
+        if (lower >= 65 || dist >= 16 || elev >= 400 || rpe >= 8) {
+          hardRunWithin48h = true;
+        }
       }
     }
   }
@@ -234,13 +311,21 @@ export function summarizePeerLoadForFieldwork(crossAppContext, now = Date.now())
     ) || null;
 
   if (highPriorityNote) {
-    hardRunWithin48h = true;
-    lowerMax48h = Math.max(lowerMax48h, 70);
+    if ((highPriorityNote.from_app ?? "") === "cruxlab") {
+      heavyClimbWithin48h = true;
+      fingerMax48h = Math.max(fingerMax48h, 70);
+    } else {
+      hardRunWithin48h = true;
+      lowerMax48h = Math.max(lowerMax48h, 70);
+    }
   }
 
   let summaryLine = "";
   if (highPriorityNote) {
     summaryLine = highPriorityNote.message;
+  } else if (recentClimbs48h.length > 0 && heavyClimbWithin48h) {
+    const latest = recentClimbs48h[0];
+    summaryLine = `Recent CruxLab climb (${latest.local_date ?? latest.localDate}): finger ${latest.finger_load ?? latest.fingerLoad ?? 0}/100 — protect tendon recovery.`;
   } else if (recentRuns48h.length > 0) {
     const latest = recentRuns48h[0];
     const dist = latest.distance_km ?? latest.distanceKm;
@@ -250,10 +335,15 @@ export function summarizePeerLoadForFieldwork(crossAppContext, now = Date.now())
   return {
     available: true,
     hardRunWithin48h,
+    heavyClimbWithin48h,
     lowerBodyFatigueScore: lowerMax48h,
     cardioFatigueScore: cardioMax48h,
+    fingerFatigueScore: fingerMax48h,
+    upperBodyFatigueScore: upperMax48h,
     recentRuns48h,
     recentRuns7d,
+    recentClimbs48h,
+    recentClimbs7d,
     activePeerNotes,
     highPriorityNote,
     summaryLine,
