@@ -1431,13 +1431,18 @@ function renderTodayView() {
   const isWarmupOnly = includedBlocks[0] && !includedBlocks[1] && !includedBlocks[2];
 
   const orchestratedToday = getOrchestratedSessionForDate(state, todayIsoKey());
+  const orchestratedExercisesHtml =
+    Array.isArray(orchestratedToday?.exercises) && orchestratedToday.exercises.length > 0
+      ? `<div class="help" style="margin-top:4px;font-size:0.78rem;"><b>SZTAB Protocol:</b> ${orchestratedToday.exercises.slice(0, 5).map((ex) => escapeHtml(String(ex))).join(" · ")}</div>`
+      : "";
   const sztabBannerHtml = orchestratedToday
     ? `<div class="sztab-sync-banner" role="status" aria-label="Synced from SZTAB">
         <div class="sztab-sync-main">
-          <span class="spec-badge sztab-badge">Synced from SZTAB</span>
+          <span class="spec-badge sztab-badge">SZTAB</span>
           <div>
             <strong>${escapeHtml(orchestratedToday.title || "SZTAB Planned Session")}</strong>
-            <div class="help" style="margin-top:2px;">${escapeHtml(orchestratedToday.focus || orchestratedToday.rationale || "Orchestrated multi-sport session")}${orchestratedToday.priorityTier ? ` · ${escapeHtml(orchestratedToday.priorityTier.replace(/_/g, " "))}` : ""}</div>
+            <div class="help" style="margin-top:2px;">${orchestratedToday.minutes ? `${Math.round(Number(orchestratedToday.minutes))} min · ` : ""}${orchestratedToday.effortId ? `${escapeHtml(String(orchestratedToday.effortId))} effort · ` : ""}${escapeHtml(orchestratedToday.focus || orchestratedToday.rationale || "Orchestrated multi-sport session")}${orchestratedToday.priorityTier ? ` · ${escapeHtml(orchestratedToday.priorityTier.replace(/_/g, " "))}` : ""}</div>
+            ${orchestratedExercisesHtml}
           </div>
         </div>
         <a class="tiny-btn" href="/sztab/">Open SZTAB ${icon("arrow", 12)}</a>
@@ -1457,9 +1462,13 @@ function renderTodayView() {
     <section class="session-hero-card" aria-label="Today's tailored workout">
       <div class="session-hero-top">
         <div>
-          <span class="kicker">Today's Tailored Session</span>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="kicker">Today's Tailored Session</span>
+            ${orchestratedToday ? '<span class="spec-badge sztab-badge">SZTAB</span>' : ""}
+          </div>
           <h2 class="session-hero-title">${escapeHtml(titleFor[session.planId] || session.planName)} · ${isWarmupOnly ? `Warm-up only (${fmtDuration(enabledSeconds)})` : `${Math.max(1, Math.round(enabledSeconds / 60))} min`}</h2>
           <div class="session-hero-meta">
+            ${orchestratedToday ? '<span class="spec-badge sztab-badge">SZTAB</span>' : ""}
             <span class="spec-badge">${escapeHtml(gearSummary)}</span>
             <span class="spec-badge">${currentStations.length} exercises</span>
             <span class="spec-badge">Readiness ${session.readiness.score}/100</span>
@@ -1931,16 +1940,22 @@ function renderProgramView() {
             const dayIdxNum = Number.isInteger(Number(d.dayIndex)) ? Number(d.dayIndex) : idx;
             const isToday = weekNum === meso.currentWeek && dayIdxNum === todayDayIdx;
             const isDone = Boolean(d.completedSessionId);
-            const isSztab = d.orchestratedBy === "sztab" || Boolean(d.date && state.orchestratedSchedule?.[d.date]);
+            const schedEntry = d.date ? state.orchestratedSchedule?.[d.date] : null;
+            const isSztab = d.orchestratedBy === "sztab" || Boolean(schedEntry);
             const minsRaw = d.minutes != null && d.minutes !== "" ? Number(d.minutes) : NaN;
             const minsVal = Number.isFinite(minsRaw) && minsRaw > 0 ? Math.round(minsRaw) : null;
+            const schedExercises = Array.isArray(schedEntry?.exercises) && schedEntry.exercises.length > 0
+              ? schedEntry.exercises.slice(0, 3).map((ex) => escapeHtml(String(ex))).join(" · ")
+              : "";
+            const effortLabel = schedEntry?.effortId ? ` · ${escapeHtml(String(schedEntry.effortId))}` : "";
             return `<div class="sched-day ${d.isRest ? "is-rest" : ""} ${isToday ? "is-today" : ""} ${isDone ? "is-done" : ""} ${isSztab ? "is-sztab" : ""}">
               <div class="sched-day-head">
                 <span>${escapeHtml(d.dayLabel)}${isToday ? " · Today" : ""}${isSztab ? ' <span class="spec-badge sztab-badge">SZTAB</span>' : ""}</span>
                 ${isDone ? icon("checkCircle", 14) : d.isRest ? icon("leaf", 13) : icon(d.planId, 14)}
               </div>
               <h4>${escapeHtml(d.title)}</h4>
-              <p class="help">${escapeHtml(d.focus)}${minsVal !== null ? ` · ${minsVal} min` : ""}</p>
+              <p class="help">${escapeHtml(d.focus)}${minsVal !== null ? ` · ${minsVal} min` : ""}${effortLabel}</p>
+              ${schedExercises ? `<p class="help" style="font-size:0.74rem;margin-top:2px;">${schedExercises}</p>` : ""}
               ${
                 !d.isRest
                   ? `<button type="button" class="tiny-btn" data-load-day="${weekNum}:${dayIdxNum}">${isDone ? "Repeat" : "Load in Today"} ${icon("chevronRight", 12)}</button>`
