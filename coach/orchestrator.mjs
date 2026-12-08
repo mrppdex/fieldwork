@@ -128,6 +128,8 @@ function normalizeDirective(directive = {}) {
     sessionMinutes: directive.sessionMinutes ?? directive.minutes ?? null,
     availableDays: Array.isArray(directive.availableDays) ? directive.availableDays : null,
     keyRunDates: Array.isArray(directive.keyRunDates) ? directive.keyRunDates.map(toIsoDate) : [],
+    athleteProposals: typeof directive.athleteProposals === "string" ? directive.athleteProposals.trim() : "",
+    fetchImpl: typeof directive.fetchImpl === "function" ? directive.fetchImpl : undefined,
     coachSettings: directive.coachSettings || {},
   };
 }
@@ -140,12 +142,16 @@ function extractFieldworkState(fieldworkState = {}) {
   const sessions = Array.isArray(adaptive?.sessions) ? adaptive.sessions : [];
   const checkIn = fieldworkState?.checkIn || fieldworkState?.checkin || DEFAULT_CHECKIN;
   const exerciseState = adaptive?.exerciseState || {};
+  const prs = adaptive?.prs && typeof adaptive.prs === "object" ? adaptive.prs : {};
+  const coachHistory = Array.isArray(fieldworkState?.coachHistory)
+    ? fieldworkState.coachHistory.slice(-12)
+    : [];
   const mesocycle = adaptive?.mesocycle || null;
   const gearMode = fieldworkState?.gearMode || (profile.equipment.length > 0 ? "equipment" : "bodyweight");
   const equipmentIds = Array.isArray(fieldworkState?.equipmentIds)
     ? fieldworkState.equipmentIds
     : profile.equipment;
-  return { profile, sessions, checkIn, exerciseState, mesocycle, gearMode, equipmentIds };
+  return { profile, sessions, checkIn, exerciseState, prs, coachHistory, mesocycle, gearMode, equipmentIds };
 }
 
 function collectKeyRunDates(normDirective, peerContext = {}) {
@@ -475,11 +481,16 @@ export async function proposeFieldworkMicrocycle(directive = {}, fieldworkState 
     if (norm.biegatakExcluded) {
       promptParts.push("Running is excluded: prioritize general strength, calisthenics, and mobility.");
     }
+    if (norm.athleteProposals) {
+      promptParts.push(`Athlete proposal: ${norm.athleteProposals}`);
+    }
 
     const turn = await runCoachTurn({
       userMessage: promptParts.join(" "),
       surface: "home",
+      history: extracted.coachHistory,
       settings: norm.coachSettings,
+      ...(norm.fetchImpl ? { fetchImpl: norm.fetchImpl } : {}),
       explicitConfig: {
         planId: dayPlanId,
         climbFocus: "full",
@@ -494,7 +505,7 @@ export async function proposeFieldworkMicrocycle(directive = {}, fieldworkState 
           profile: alignedProfile,
           mesocycle: baseMesocycle,
           sessions: extracted.sessions,
-          prs: {},
+          prs: extracted.prs,
           exerciseState: extracted.exerciseState,
         },
         checkIn: extracted.checkIn,
