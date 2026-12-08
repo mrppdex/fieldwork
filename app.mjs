@@ -35,6 +35,7 @@ import {
   parseSetsAndTargetsFromDose,
   applySwappedExerciseMeta,
   buildAlternatives,
+  getOrchestratedSessionForDate,
 } from "./adaptive.mjs";
 import {
   DEEPSEEK_MODELS,
@@ -253,6 +254,35 @@ function normalizeIncludedBlocks(arr) {
   return clean.some(Boolean) ? clean : [true, true, true];
 }
 let includedBlocks = normalizeIncludedBlocks(legacySetup.includedBlocks);
+
+function todayIsoKey() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function applyOrchestratedTodayIfAvailable() {
+  const planned = getOrchestratedSessionForDate(state, todayIsoKey());
+  if (!planned) return false;
+  sessionPlanId = planById(planned.planId).id;
+  sessionMinutes = Number.isFinite(Number(planned.minutes))
+    ? Math.max(15, Math.min(90, Math.round(Number(planned.minutes))))
+    : sessionMinutes;
+  if (sessionVariants.some((v) => v.id === planned.variantId)) {
+    sessionVariant = planned.variantId;
+  }
+  if (planned.effortId && effortLevels.some((e) => e.id === planned.effortId)) {
+    sessionEffort = planned.effortId;
+  }
+  if (planned.suppressFingerboard) {
+    sessionClimbFocus = "full";
+  } else if (planned.climbFocus === "fingers" || planned.climbFocus === "full") {
+    sessionClimbFocus = planned.climbFocus;
+  }
+  return true;
+}
+
+if (!readStorage("activeDraft", null)) {
+  applyOrchestratedTodayIfAvailable();
+}
 
 function renderBlockSelectorStrip(compact = false) {
   const isWarmupOnly = includedBlocks[0] && !includedBlocks[1] && !includedBlocks[2];
@@ -1400,10 +1430,25 @@ function renderTodayView() {
   );
   const isWarmupOnly = includedBlocks[0] && !includedBlocks[1] && !includedBlocks[2];
 
+  const orchestratedToday = getOrchestratedSessionForDate(state, todayIsoKey());
+  const sztabBannerHtml = orchestratedToday
+    ? `<div class="sztab-sync-banner" role="status" aria-label="Synced from SZTAB">
+        <div class="sztab-sync-main">
+          <span class="spec-badge sztab-badge">Synced from SZTAB</span>
+          <div>
+            <strong>${escapeHtml(orchestratedToday.title || "SZTAB Planned Session")}</strong>
+            <div class="help" style="margin-top:2px;">${escapeHtml(orchestratedToday.focus || orchestratedToday.rationale || "Orchestrated multi-sport session")}${orchestratedToday.priorityTier ? ` · ${escapeHtml(orchestratedToday.priorityTier.replace(/_/g, " "))}` : ""}</div>
+          </div>
+        </div>
+        <a class="tiny-btn" href="/sztab/">Open SZTAB ${icon("arrow", 12)}</a>
+      </div>`
+    : "";
+
   return `<div class="coach-home">
     <h1 id="view-heading" class="sr" tabindex="-1">Coach Home</h1>
 
     ${draftBannerHtml}
+    ${sztabBannerHtml}
 
     ${state.sessions.length === 0 && !quickstartDismissed ? renderQuickStartCard() : ""}
 
@@ -1886,11 +1931,12 @@ function renderProgramView() {
             const dayIdxNum = Number.isInteger(Number(d.dayIndex)) ? Number(d.dayIndex) : idx;
             const isToday = weekNum === meso.currentWeek && dayIdxNum === todayDayIdx;
             const isDone = Boolean(d.completedSessionId);
+            const isSztab = d.orchestratedBy === "sztab" || Boolean(d.date && state.orchestratedSchedule?.[d.date]);
             const minsRaw = d.minutes != null && d.minutes !== "" ? Number(d.minutes) : NaN;
             const minsVal = Number.isFinite(minsRaw) && minsRaw > 0 ? Math.round(minsRaw) : null;
-            return `<div class="sched-day ${d.isRest ? "is-rest" : ""} ${isToday ? "is-today" : ""} ${isDone ? "is-done" : ""}">
+            return `<div class="sched-day ${d.isRest ? "is-rest" : ""} ${isToday ? "is-today" : ""} ${isDone ? "is-done" : ""} ${isSztab ? "is-sztab" : ""}">
               <div class="sched-day-head">
-                <span>${escapeHtml(d.dayLabel)}${isToday ? " · Today" : ""}</span>
+                <span>${escapeHtml(d.dayLabel)}${isToday ? " · Today" : ""}${isSztab ? ' <span class="spec-badge sztab-badge">SZTAB</span>' : ""}</span>
                 ${isDone ? icon("checkCircle", 14) : d.isRest ? icon("leaf", 13) : icon(d.planId, 14)}
               </div>
               <h4>${escapeHtml(d.title)}</h4>
@@ -7673,6 +7719,7 @@ function writeFullFieldworkSyncSnapshot(snap) {
       state = migrated;
       writeStorage("adaptive.v2", migrated);
       writeStorage("sessions", migrated.sessions || []);
+      applyOrchestratedTodayIfAvailable();
     }
     if (snap.setup && typeof snap.setup === "object") {
       writeStorage("setup", snap.setup);
@@ -7768,6 +7815,14 @@ function mergeFieldworkLocalAndRemote(local, remote) {
   const useLocalMeta = Number(local.updatedAt || 0) >= Number(remote.updatedAt || 0);
   const base = useLocalMeta ? local : remote;
 
+  const mergedSchedule = { ...(remote.adaptive?.orchestratedSchedule || {}) };
+  for (const [dk, entry] of Object.entries(local.adaptive?.orchestratedSchedule || {})) {
+    const prev = mergedSchedule[dk];
+    if (!prev || String(entry?.syncedAt || "") >= String(prev?.syncedAt || "")) {
+      mergedSchedule[dk] = entry;
+    }
+  }
+
   return {
     ...base,
     app: "fieldwork",
@@ -7780,6 +7835,7 @@ function mergeFieldworkLocalAndRemote(local, remote) {
       sessions: mergedSessions,
       prs,
       exerciseState,
+      orchestratedSchedule: mergedSchedule,
     },
     legacySessions: mergedSessions,
     coachHistory: [...msgMap.values()].slice(-60),

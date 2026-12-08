@@ -52,6 +52,7 @@ const files = new Set([
   "coach/tools.mjs",
   "coach/harness.mjs",
   "coach/crossApp.mjs",
+  "coach/orchestrator.mjs",
   "art/beastmaker-1000.svg",
   "art/beastmaker-2000.svg",
   "art/board-art-license.txt",

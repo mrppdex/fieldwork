@@ -936,6 +936,8 @@ export function migrateState({ setup, sessions, adaptiveState } = {}) {
     }
   }
 
+  const orchestratedSchedule = sanitizeOrchestratedSchedule(adaptiveState?.orchestratedSchedule, baseProfile.sessionMinutes);
+
   return {
     version: SCHEMA_VERSION,
     profile: baseProfile,
@@ -944,7 +946,46 @@ export function migrateState({ setup, sessions, adaptiveState } = {}) {
     sessions: mergedSessions,
     prs,
     exerciseState,
+    orchestratedSchedule,
   };
+}
+
+function sanitizeOrchestratedSchedule(raw, fallbackMinutes = 30) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [dateKey, entry] of Object.entries(raw)) {
+    if ((dateKey in Object.prototype) || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) continue;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const rawPlan = entry.planId === 'fingers' ? 'climb' : entry.planId;
+    const planId = VALID_PLAN_IDS.has(rawPlan) ? rawPlan : 'cali';
+    const minutes = clamp(Math.round(finiteNum(entry.minutes, fallbackMinutes)), 15, 90);
+    const variantId = VALID_VARIANT_IDS.has(entry.variantId) ? entry.variantId : 'classic';
+    const effortId = VALID_EFFORT_IDS.has(entry.effortId) ? entry.effortId : undefined;
+    out[dateKey] = {
+      ...entry,
+      date: dateKey,
+      planId,
+      climbFocus: planId === 'climb' ? (entry.climbFocus === 'fingers' ? 'fingers' : 'full') : undefined,
+      variantId,
+      ...(effortId ? { effortId } : {}),
+      minutes,
+      title: typeof entry.title === 'string' && entry.title.trim() ? entry.title.trim() : `${planId.toUpperCase()} · SZTAB`,
+      focus: typeof entry.focus === 'string' ? entry.focus : '',
+      rationale: typeof entry.rationale === 'string' ? entry.rationale : '',
+      priorityTier: typeof entry.priorityTier === 'string' ? entry.priorityTier : 'secondary_build',
+      orchestratedBy: 'sztab',
+      suppressFingerboard: Boolean(entry.suppressFingerboard),
+      capLowerEccentric: Boolean(entry.capLowerEccentric),
+    };
+  }
+  return out;
+}
+
+export function getOrchestratedSessionForDate(stateInput, dateKey = new Date().toISOString().slice(0, 10)) {
+  const sched = stateInput?.orchestratedSchedule;
+  if (!sched || typeof sched !== 'object' || !dateKey || (dateKey in Object.prototype)) return null;
+  const entry = sched[dateKey];
+  return entry && typeof entry === 'object' ? entry : null;
 }
 
 export function exportBackup(state) {

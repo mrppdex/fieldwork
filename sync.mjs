@@ -254,5 +254,6 @@ export function createFieldworkSyncBridge({
     leavePeerNote,
     refreshCrossAppContext,
     getCachedCrossApp: readCachedCrossApp,
+    getOrchestratedSchedule: () => readLocalState?.()?.adaptive?.orchestratedSchedule || {},
   };
 }
