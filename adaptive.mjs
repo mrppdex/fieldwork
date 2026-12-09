@@ -1276,7 +1276,7 @@ export function migrateState({ setup, sessions, adaptiveState } = {}) {
     adaptiveState?.sztabDossier && typeof adaptiveState.sztabDossier === 'object' && !Array.isArray(adaptiveState.sztabDossier)
       ? adaptiveState.sztabDossier
       : null;
-
+  const orchestratedSchedule = sanitizeOrchestratedSchedule(adaptiveState?.orchestratedSchedule, baseProfile.sessionMinutes);
   return {
     version: SCHEMA_VERSION,
     profile: baseProfile,
@@ -1287,7 +1287,46 @@ export function migrateState({ setup, sessions, adaptiveState } = {}) {
     exerciseState,
     orchestratedPlan,
     sztabDossier,
+    orchestratedSchedule,
   };
+}
+
+function sanitizeOrchestratedSchedule(raw, fallbackMinutes = 30) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [dateKey, entry] of Object.entries(raw)) {
+    if ((dateKey in Object.prototype) || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) continue;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const rawPlan = entry.planId === 'fingers' ? 'climb' : entry.planId;
+    const planId = VALID_PLAN_IDS.has(rawPlan) ? rawPlan : 'cali';
+    const minutes = clamp(Math.round(finiteNum(entry.minutes, fallbackMinutes)), 15, 90);
+    const variantId = VALID_VARIANT_IDS.has(entry.variantId) ? entry.variantId : 'classic';
+    const effortId = VALID_EFFORT_IDS.has(entry.effortId) ? entry.effortId : undefined;
+    out[dateKey] = {
+      ...entry,
+      date: dateKey,
+      planId,
+      climbFocus: planId === 'climb' ? (entry.climbFocus === 'fingers' ? 'fingers' : 'full') : undefined,
+      variantId,
+      ...(effortId ? { effortId } : {}),
+      minutes,
+      title: typeof entry.title === 'string' && entry.title.trim() ? entry.title.trim() : `${planId.toUpperCase()} · SZTAB`,
+      focus: typeof entry.focus === 'string' ? entry.focus : '',
+      rationale: typeof entry.rationale === 'string' ? entry.rationale : '',
+      priorityTier: typeof entry.priorityTier === 'string' ? entry.priorityTier : 'secondary_build',
+      orchestratedBy: 'sztab',
+      suppressFingerboard: Boolean(entry.suppressFingerboard),
+      capLowerEccentric: Boolean(entry.capLowerEccentric),
+    };
+  }
+  return out;
+}
+
+export function getOrchestratedSessionForDate(stateInput, dateKey = new Date().toISOString().slice(0, 10)) {
+  const sched = stateInput?.orchestratedSchedule;
+  if (!sched || typeof sched !== 'object' || !dateKey || (dateKey in Object.prototype)) return null;
+  const entry = sched[dateKey];
+  return entry && typeof entry === 'object' ? entry : null;
 }
 
 export function exportBackup(state) {
@@ -1360,8 +1399,8 @@ export function computeReadiness(checkInInput = {}, profileInput = {}, recentSes
 
   const fingerSessions7d = last7Days.filter(isFingerSession);
   const recentFingerWithin36h = last7Days.some(s => isFingerSession(s) && (now - s.date) <= 36 * 60 * 60 * 1000);
-  const fingerBlocked = fingerSessions7d.length >= 2 || recentFingerWithin36h;
-  const fingerReason = fingerSessions7d.length >= 2
+  let fingerBlocked = fingerSessions7d.length >= 2 || recentFingerWithin36h;
+  let fingerReason = fingerSessions7d.length >= 2
     ? `Already logged ${fingerSessions7d.length} finger sessions in the last 7 days (2/week tendon cap).`
     : recentFingerWithin36h
       ? 'A finger session was logged within the last 36 hours. Give flexor tendons 48h to adapt.'
@@ -1369,18 +1408,21 @@ export function computeReadiness(checkInInput = {}, profileInput = {}, recentSes
 
   const rawScore = (sleepPct * 0.35) + (energyPct * 0.35) + (motivationPct * 0.15) + (100 * 0.15) - sorenessPenalty - fatiguePenalty;
 
-  // Cross-app running load & peer coach note awareness (BiegaTak -> Fieldwork)
+  // Cross-app running & climbing load & peer coach note awareness (BiegaTak + CruxLab -> Fieldwork)
   const crossAppWarnings = [];
   let crossAppPenalty = 0;
   let crossAppLowerBodyFatigue = false;
+  let crossAppFingerFatigue = false;
+  let crossAppUpperBodyFatigue = false;
   if (crossAppContext && typeof crossAppContext === 'object') {
     const peerLoad = Array.isArray(crossAppContext.peerLoad)
       ? crossAppContext.peerLoad
       : Array.isArray(crossAppContext.recentLoad)
-        ? crossAppContext.recentLoad.filter(e => (e.source_app ?? e.sourceApp) === 'biegatak')
+        ? crossAppContext.recentLoad.filter(e => (e.source_app ?? e.sourceApp) !== 'fieldwork')
         : [];
     const cutoff48h = now - 48 * 3600 * 1000;
     const hardRuns48h = peerLoad.filter(ev => {
+      if ((ev.source_app ?? ev.sourceApp) === 'cruxlab') return false;
       const ts = Date.parse(ev.occurred_at ?? ev.occurredAt ?? '');
       if (!Number.isFinite(ts) || ts < cutoff48h || ts > now + 6 * 3600 * 1000) return false;
       const lower = Number(ev.lower_body_load ?? ev.lowerBodyLoad ?? 0);
@@ -1398,14 +1440,45 @@ export function computeReadiness(checkInInput = {}, profileInput = {}, recentSes
         `BiegaTak logged a demanding run within 48h (${dist ? `${dist} km` : `${latest.duration_min ?? latest.durationMin}m`}). Lower-body volume should be moderated.`,
       );
     }
+
+    const heavyClimbs48h = peerLoad.filter(ev => {
+      if ((ev.source_app ?? ev.sourceApp) !== 'cruxlab') return false;
+      const ts = Date.parse(ev.occurred_at ?? ev.occurredAt ?? '');
+      if (!Number.isFinite(ts) || ts < cutoff48h || ts > now + 6 * 3600 * 1000) return false;
+      const finger = Number(ev.finger_load ?? ev.fingerLoad ?? 0);
+      const upper = Number(ev.upper_body_load ?? ev.upperBodyLoad ?? 0);
+      const rpe = Number(ev.rpe ?? 0);
+      return finger >= 55 || upper >= 65 || rpe >= 8;
+    });
+    if (heavyClimbs48h.length > 0) {
+      const maxFinger = Math.max(...heavyClimbs48h.map(e => Number(e.finger_load ?? e.fingerLoad ?? 0)));
+      const maxUpper = Math.max(...heavyClimbs48h.map(e => Number(e.upper_body_load ?? e.upperBodyLoad ?? 0)));
+      if (maxFinger >= 55) crossAppFingerFatigue = true;
+      if (maxUpper >= 65) crossAppUpperBodyFatigue = true;
+      crossAppPenalty += 6;
+      crossAppWarnings.push(
+        `CruxLab logged demanding climbing within 48h (finger ${maxFinger}/100, upper ${maxUpper}/100). Protect finger tendons and moderate upper-body pulling.`,
+      );
+    }
+
     const activeNotes = Array.isArray(crossAppContext.activePeerNotes) ? crossAppContext.activePeerNotes : [];
     for (const note of activeNotes) {
       if (note.priority === 'high' && (note.category === 'fatigue_warning' || note.category === 'injury_caution')) {
-        crossAppLowerBodyFatigue = true;
+        if ((note.from_app ?? '') === 'cruxlab') {
+          crossAppFingerFatigue = true;
+          crossAppUpperBodyFatigue = true;
+        } else {
+          crossAppLowerBodyFatigue = true;
+        }
         crossAppPenalty = Math.max(crossAppPenalty, 10);
-        crossAppWarnings.push(String(note.message || 'BiegaTak coach flagged elevated lower-body fatigue.'));
+        crossAppWarnings.push(String(note.message || 'Peer coach flagged elevated fatigue.'));
       }
     }
+  }
+
+  if (crossAppFingerFatigue) {
+    fingerBlocked = true;
+    fingerReason = fingerReason || 'CruxLab logged heavy climbing or finger strain within 48h — deferring heavy Beastmaker hangs.';
   }
 
   const score = clamp(Math.round(rawScore - crossAppPenalty), 0, 100);
@@ -1463,6 +1536,8 @@ export function computeReadiness(checkInInput = {}, profileInput = {}, recentSes
     },
     crossApp: {
       lowerBodyFatigue: crossAppLowerBodyFatigue,
+      fingerFatigue: crossAppFingerFatigue,
+      upperBodyFatigue: crossAppUpperBodyFatigue,
       warnings: crossAppWarnings,
     },
     multiSystemLoad,
@@ -1947,10 +2022,10 @@ export function buildAdaptiveSession({
       detail: readiness.summary,
     });
   }
-  if (readiness.crossApp?.lowerBodyFatigue && readiness.crossApp.warnings.length > 0) {
+  if ((readiness.crossApp?.lowerBodyFatigue || readiness.crossApp?.fingerFatigue || readiness.crossApp?.upperBodyFatigue) && readiness.crossApp.warnings.length > 0) {
     adaptations.push({
       type: 'cross_app',
-      title: 'Cross-App Running Load Guardrail',
+      title: readiness.crossApp.fingerFatigue ? 'Cross-App Climbing & Running Load Guardrail' : 'Cross-App Running Load Guardrail',
       detail: readiness.crossApp.warnings[0],
     });
   }
@@ -2054,10 +2129,16 @@ export function buildAdaptiveSession({
         const baseCombinedScale = applyScaleMultipliers && requestedScalePct !== 0
           ? clamp(combinedVolumeScale * exScaleAdj.setMultiplier, 0.5, 1.35)
           : combinedVolumeScale;
+        const isUpperBodyEx =
+          (exProfile.stressZones || []).some(z => z === 'shoulders' || z === 'wrists_elbows' || z === 'fingers') ||
+          exProfile.pattern === 'pull' ||
+          exProfile.pattern === 'push';
         const effectiveScale =
           readiness.crossApp?.lowerBodyFatigue && isLowerBodyEx
             ? Math.min(baseCombinedScale, 0.7)
-            : baseCombinedScale;
+            : readiness.crossApp?.upperBodyFatigue && isUpperBodyEx
+              ? Math.min(baseCombinedScale, 0.75)
+              : baseCombinedScale;
 
         if (!current.round && targetSets > 1) {
           let scaledSets = Math.max(1, Math.round(targetSets * effectiveScale));

@@ -36,6 +36,7 @@ import {
   parseSetsAndTargetsFromDose,
   applySwappedExerciseMeta,
   buildAlternatives,
+  getOrchestratedSessionForDate,
 } from "./adaptive.mjs";
 import {
   DEEPSEEK_MODELS,
@@ -327,6 +328,35 @@ function normalizeIncludedBlocks(arr) {
   return clean.some(Boolean) ? clean : [true, true, true];
 }
 let includedBlocks = normalizeIncludedBlocks(legacySetup.includedBlocks);
+
+function todayIsoKey() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function applyOrchestratedTodayIfAvailable() {
+  const planned = getOrchestratedSessionForDate(state, todayIsoKey());
+  if (!planned) return false;
+  sessionPlanId = planById(planned.planId).id;
+  sessionMinutes = Number.isFinite(Number(planned.minutes))
+    ? Math.max(15, Math.min(90, Math.round(Number(planned.minutes))))
+    : sessionMinutes;
+  if (sessionVariants.some((v) => v.id === planned.variantId)) {
+    sessionVariant = planned.variantId;
+  }
+  if (planned.effortId && effortLevels.some((e) => e.id === planned.effortId)) {
+    sessionEffort = planned.effortId;
+  }
+  if (planned.suppressFingerboard) {
+    sessionClimbFocus = "full";
+  } else if (planned.climbFocus === "fingers" || planned.climbFocus === "full") {
+    sessionClimbFocus = planned.climbFocus;
+  }
+  return true;
+}
+
+if (!readStorage("activeDraft", null)) {
+  applyOrchestratedTodayIfAvailable();
+}
 
 function renderBlockSelectorStrip(compact = false) {
   const isWarmupOnly = includedBlocks[0] && !includedBlocks[1] && !includedBlocks[2];
@@ -1267,11 +1297,11 @@ function renderCoachHomeCard(session) {
 
   const crossSummary = summarizePeerLoadForFieldwork(syncBridge?.getCachedCrossApp?.() || null);
   const peerNotesHtml =
-    crossSummary.available && (crossSummary.activePeerNotes.length > 0 || crossSummary.hardRunWithin48h)
-      ? `<div class="peer-coach-banner" role="region" aria-label="BiegaTak Coach Handoff">
+    crossSummary.available && (crossSummary.activePeerNotes.length > 0 || crossSummary.hardRunWithin48h || crossSummary.heavyClimbWithin48h)
+      ? `<div class="peer-coach-banner" role="region" aria-label="Cross-Lab Coach Handoff">
           <div class="peer-coach-head">
-            <b>BiegaTak Coach Handoff</b>
-            <span>${crossSummary.hardRunWithin48h ? "Heavy running load (48h)" : "Active note"}</span>
+            <b>Cross-Lab Coach Handoff</b>
+            <span>${crossSummary.heavyClimbWithin48h ? "Heavy climbing/finger load (48h)" : crossSummary.hardRunWithin48h ? "Heavy running load (48h)" : "Active note"}</span>
           </div>
           ${
             crossSummary.activePeerNotes.length > 0
@@ -1566,10 +1596,30 @@ function renderTodayView() {
   );
   const isWarmupOnly = includedBlocks[0] && !includedBlocks[1] && !includedBlocks[2];
 
+  const orchestratedToday = getOrchestratedSessionForDate(state, todayIsoKey());
+  const orchestratedExercisesHtml =
+    Array.isArray(orchestratedToday?.exercises) && orchestratedToday.exercises.length > 0
+      ? `<div class="help" style="margin-top:4px;font-size:0.78rem;"><b>SZTAB Protocol:</b> ${orchestratedToday.exercises.slice(0, 5).map((ex) => escapeHtml(String(ex))).join(" · ")}</div>`
+      : "";
+  const sztabBannerHtml = orchestratedToday
+    ? `<div class="sztab-sync-banner" role="status" aria-label="Synced from SZTAB">
+        <div class="sztab-sync-main">
+          <span class="spec-badge sztab-badge">SZTAB</span>
+          <div>
+            <strong>${escapeHtml(orchestratedToday.title || "SZTAB Planned Session")}</strong>
+            <div class="help" style="margin-top:2px;">${orchestratedToday.minutes ? `${Math.round(Number(orchestratedToday.minutes))} min · ` : ""}${orchestratedToday.effortId ? `${escapeHtml(String(orchestratedToday.effortId))} effort · ` : ""}${escapeHtml(orchestratedToday.focus || orchestratedToday.rationale || "Orchestrated multi-sport session")}${orchestratedToday.priorityTier ? ` · ${escapeHtml(orchestratedToday.priorityTier.replace(/_/g, " "))}` : ""}</div>
+            ${orchestratedExercisesHtml}
+          </div>
+        </div>
+        <a class="tiny-btn" href="/sztab/">Open SZTAB ${icon("arrow", 12)}</a>
+      </div>`
+    : "";
+
   return `<div class="coach-home">
     <h1 id="view-heading" class="sr" tabindex="-1">Coach Home</h1>
 
     ${draftBannerHtml}
+    ${sztabBannerHtml}
 
     ${renderSztabOrchestratedBanner()}
 
@@ -1580,9 +1630,13 @@ function renderTodayView() {
     <section class="session-hero-card" aria-label="Today's tailored workout">
       <div class="session-hero-top">
         <div>
-          <span class="kicker">Today's Tailored Session</span>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="kicker">Today's Tailored Session</span>
+            ${orchestratedToday ? '<span class="spec-badge sztab-badge">SZTAB</span>' : ""}
+          </div>
           <h2 class="session-hero-title">${escapeHtml(titleFor[session.planId] || session.planName)} · ${isWarmupOnly ? `Warm-up only (${fmtDuration(enabledSeconds)})` : `${Math.max(1, Math.round(enabledSeconds / 60))} min`}</h2>
           <div class="session-hero-meta">
+            ${orchestratedToday ? '<span class="spec-badge sztab-badge">SZTAB</span>' : ""}
             <span class="spec-badge">${escapeHtml(gearSummary)}</span>
             <span class="spec-badge">${currentStations.length} exercises</span>
             <span class="spec-badge">Readiness ${session.readiness.score}/100</span>
@@ -2109,15 +2163,22 @@ function renderProgramView() {
             const dayIdxNum = Number.isInteger(Number(d.dayIndex)) ? Number(d.dayIndex) : idx;
             const isToday = weekNum === meso.currentWeek && dayIdxNum === todayDayIdx;
             const isDone = Boolean(d.completedSessionId);
+            const schedEntry = d.date ? state.orchestratedSchedule?.[d.date] : null;
+            const isSztab = d.orchestratedBy === "sztab" || Boolean(schedEntry);
             const minsRaw = d.minutes != null && d.minutes !== "" ? Number(d.minutes) : NaN;
             const minsVal = Number.isFinite(minsRaw) && minsRaw > 0 ? Math.round(minsRaw) : null;
-            return `<div class="sched-day ${d.isRest ? "is-rest" : ""} ${isToday ? "is-today" : ""} ${isDone ? "is-done" : ""}">
+            const schedExercises = Array.isArray(schedEntry?.exercises) && schedEntry.exercises.length > 0
+              ? schedEntry.exercises.slice(0, 3).map((ex) => escapeHtml(String(ex))).join(" · ")
+              : "";
+            const effortLabel = schedEntry?.effortId ? ` · ${escapeHtml(String(schedEntry.effortId))}` : "";
+            return `<div class="sched-day ${d.isRest ? "is-rest" : ""} ${isToday ? "is-today" : ""} ${isDone ? "is-done" : ""} ${isSztab ? "is-sztab" : ""}">
               <div class="sched-day-head">
-                <span>${escapeHtml(d.dayLabel)}${isToday ? " · Today" : ""}</span>
+                <span>${escapeHtml(d.dayLabel)}${isToday ? " · Today" : ""}${isSztab ? ' <span class="spec-badge sztab-badge">SZTAB</span>' : ""}</span>
                 ${isDone ? icon("checkCircle", 14) : d.isRest ? icon("leaf", 13) : icon(d.planId, 14)}
               </div>
               <h4>${escapeHtml(d.title)}</h4>
-              <p class="help">${escapeHtml(d.focus)}${minsVal !== null ? ` · ${minsVal} min` : ""}</p>
+              <p class="help">${escapeHtml(d.focus)}${minsVal !== null ? ` · ${minsVal} min` : ""}${effortLabel}</p>
+              ${schedExercises ? `<p class="help" style="font-size:0.74rem;margin-top:2px;">${schedExercises}</p>` : ""}
               ${(() => {
                 const dayMuscles = Array.isArray(d.targetMuscles)
                   ? d.targetMuscles
@@ -8265,6 +8326,7 @@ export function writeFullFieldworkSyncSnapshot(snap) {
     }
     if (incomingPlan) {
       setStoredOrchestratedPlan(incomingPlan, state);
+      applyOrchestratedTodayIfAvailable();
     }
     if (snap.setup && typeof snap.setup === "object") {
       writeStorage("setup", snap.setup);
@@ -8378,6 +8440,14 @@ export function mergeFieldworkLocalAndRemote(local, remote) {
     mergedOrchestratedPlan = localPlan || remotePlan || null;
   }
 
+  const mergedSchedule = { ...(remote.adaptive?.orchestratedSchedule || {}) };
+  for (const [dk, entry] of Object.entries(local.adaptive?.orchestratedSchedule || {})) {
+    const prev = mergedSchedule[dk];
+    if (!prev || String(entry?.syncedAt || "") >= String(prev?.syncedAt || "")) {
+      mergedSchedule[dk] = entry;
+    }
+  }
+
   const mergedProfile = base.adaptive?.profile || local.adaptive?.profile || remote.adaptive?.profile;
   const mergedAdaptive = {
     version: Math.max(Number(local.adaptive?.version || 2), Number(remote.adaptive?.version || 2)),
@@ -8387,12 +8457,12 @@ export function mergeFieldworkLocalAndRemote(local, remote) {
     sessions: mergedSessions,
     prs,
     exerciseState,
+    orchestratedSchedule: mergedSchedule,
     ...(mergedOrchestratedPlan ? { orchestratedPlan: mergedOrchestratedPlan } : {}),
   };
   const mergedCheckin = base.checkin || local.checkin || remote.checkin || DEFAULT_CHECKIN;
   const sztabDossier = buildFieldworkAthleteDossier(mergedAdaptive, mergedCheckin, null);
   mergedAdaptive.sztabDossier = sztabDossier;
-
   return {
     ...base,
     app: "fieldwork",

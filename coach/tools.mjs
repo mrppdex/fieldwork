@@ -503,10 +503,15 @@ export const COACH_TOOL_DEFINITIONS = [
     function: {
       name: "leave_peer_coach_note",
       description:
-        "Leave a prioritized handoff note for the BiegaTak Running Coach (e.g. heavy lower-body strength fatigue warning or joint caution).",
+        "Leave a prioritized handoff note for the BiegaTak Running Coach or CruxLab Climbing Coach (e.g. heavy lower-body strength, fingerboard fatigue, or joint caution).",
       parameters: {
         type: "object",
         properties: {
+          toApp: {
+            type: "string",
+            enum: ["biegatak", "cruxlab"],
+            description: "Target coaching lab (defaults to biegatak).",
+          },
           category: {
             type: "string",
             enum: [
@@ -1413,9 +1418,10 @@ export function executeCoachTool(name, args = {}, ctx) {
   if (name === "leave_peer_coach_note") {
     const message = String(safeArgs.message || "").trim();
     if (!message) return { ok: false, error: "message is required." };
+    const toApp = safeArgs.toApp === "cruxlab" ? "cruxlab" : "biegatak";
     const note = {
       fromApp: "fieldwork",
-      toApp: "biegatak",
+      toApp,
       category: String(safeArgs.category || "fatigue_warning"),
       priority: String(safeArgs.priority || "medium"),
       message: message.slice(0, 600),

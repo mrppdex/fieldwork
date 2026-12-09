@@ -242,7 +242,8 @@ export function createFieldworkSyncBridge({
 
   async function leavePeerNote(note) {
     if (!client) return { ok: false };
-    const res = await client.createPeerNote({ fromApp: "fieldwork", toApp: "biegatak", ...note });
+    const toApp = note?.toApp === "cruxlab" ? "cruxlab" : "biegatak";
+    const res = await client.createPeerNote({ fromApp: "fieldwork", ...note, toApp });
     await refreshCrossAppContext().catch(() => {});
     return res;
   }
@@ -278,5 +279,6 @@ export function createFieldworkSyncBridge({
       }),
     getOrchestratedPlan: () => getStoredOrchestratedPlan(readLocalState?.() || {}),
     setOrchestratedPlan: (plan) => setStoredOrchestratedPlan(plan, readLocalState?.() || {}),
+    getOrchestratedSchedule: () => readLocalState?.()?.adaptive?.orchestratedSchedule || {},
   };
 }

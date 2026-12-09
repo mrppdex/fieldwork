@@ -32,6 +32,7 @@ const shell = [
   "coach/harness.mjs",
   "coach/crossApp.mjs",
   "coach/sztabOrchestrator.mjs",
+  "coach/orchestrator.mjs",
   "art/beastmaker-1000.svg",
   "art/beastmaker-2000.svg",
   "art/board-art-license.txt",

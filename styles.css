@@ -2810,6 +2810,7 @@ dialog[open]::backdrop {
 .sched-day.is-today { border-color: var(--mint); }
 .sched-day.is-rest { opacity: 0.68; border-style: dashed; background: transparent; }
 .sched-day.is-done { border-color: color-mix(in srgb, var(--mint) 48%, transparent); }
+.sched-day.is-sztab { border-color: color-mix(in srgb, var(--accent, var(--mint)) 55%, transparent); }
 .sched-day-head {
   display: flex;
   justify-content: space-between;
@@ -4448,7 +4449,6 @@ dialog[open]::backdrop {
   gap: 6px;
   flex-wrap: wrap;
 }
-
 /* ==========================================================================
    Difficulty Scrubber, SZTAB Banner, Metadata Chips & Science Dashboards
    ========================================================================== */
@@ -4641,4 +4641,27 @@ dialog[open]::backdrop {
   font-size: 1.2rem;
   font-weight: 700;
   margin-top: 6px;
+}
+.sztab-sync-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--mint) 42%, transparent);
+  background: color-mix(in srgb, var(--mint) 8%, transparent);
+}
+.sztab-sync-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sztab-badge {
+  color: var(--mint-ink, var(--mint));
+  border-color: color-mix(in srgb, var(--mint) 45%, transparent);
+  background: color-mix(in srgb, var(--mint) 12%, transparent);
 }
