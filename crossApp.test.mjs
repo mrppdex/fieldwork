@@ -235,5 +235,4 @@ describe("Fieldwork cross-app coordination & PWA bypass", () => {
     assert.equal(readiness.crossApp.fingerFatigue, true);
     assert.equal(readiness.fingerGuardrail.blocked, true);
   });
->>>>>>> origin/main
 });

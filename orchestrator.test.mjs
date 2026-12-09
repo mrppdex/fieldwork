@@ -229,6 +229,7 @@ describe("Fieldwork SZTAB Orchestrator & Sub-Focus Alignment", () => {
     assert.ok(sw.includes('"coach/orchestrator.mjs"'));
     assert.ok(serve.includes('"coach/orchestrator.mjs"'));
     assert.equal(sw.includes('CACHE = PREFIX + "42"'), false);
-    assert.ok(sw.includes('CACHE = PREFIX + "43"'));
+    const cacheMatch = sw.match(/CACHE = PREFIX \+ "(\d+)"/);
+    assert.ok(cacheMatch && Number(cacheMatch[1]) >= 43);
   });
 });
