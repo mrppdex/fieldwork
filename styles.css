@@ -4108,6 +4108,7 @@ dialog[open]::backdrop {
   background: #f8efe0;
 }
 .player-stage-wrap #player-3d {
+  position: relative;
   min-height: 0;
   background: #f8efe0;
   border: 0;
@@ -4779,7 +4780,7 @@ dialog[open]::backdrop {
   position: absolute;
   top: 8px;
   right: 8px;
-  z-index: 3;
+  z-index: 6;
   pointer-events: none;
   width: clamp(114px, 24%, 156px);
   padding: 6px 7px;

@@ -696,6 +696,8 @@ function mount3DInto(container, exerciseId, slot = "stage", opts = {}) {
   else if (slot === "player") clearPlayer3D();
   else clearViewer3D();
 
+  const disposer = mountDemo3D(container, exerciseId);
+
   container.querySelector(".vitruvian-muscle-hud")?.remove();
   const hud = document.createElement("div");
   hud.className = "vitruvian-muscle-hud";
@@ -709,7 +711,6 @@ function mount3DInto(container, exerciseId, slot = "stage", opts = {}) {
   });
   container.append(hud);
 
-  const disposer = mountDemo3D(container, exerciseId);
   let wrappedDisposer = disposer
     ? disposer
     : () => {
@@ -721,6 +722,7 @@ function mount3DInto(container, exerciseId, slot = "stage", opts = {}) {
     hint.textContent = "Drag to orbit · Arrow keys · Pause";
     container.querySelector(".demo3d-controls")?.before(hint);
     const onContextLost = () => {
+      if (!hud.isConnected) container.append(hud);
       if (slot === "stage") disposeStage3D = undefined;
       else if (slot === "player") disposePlayer3D = undefined;
       else {

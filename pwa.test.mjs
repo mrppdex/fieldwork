@@ -5267,6 +5267,16 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       assert.ok(playerHud, 'expected .vitruvian-muscle-hud inside #player-3d');
       assert.equal(playerHud.dataset.slot, 'player');
       assert.ok(playerHud.innerHTML.includes('data-sex="female"'));
+
+      // Regression guard: mount3DInto must append .vitruvian-muscle-hud AFTER mountDemo3D (which calls replaceChildren)
+      const appSrc = readFileSync(new URL('./app.mjs', import.meta.url), 'utf8');
+      const fnStart = appSrc.indexOf('function mount3DInto(');
+      const fnEnd = appSrc.indexOf('function getAdaptiveSession(');
+      const mountBody = appSrc.slice(fnStart, fnEnd);
+      assert.ok(
+        mountBody.indexOf('mountDemo3D(') < mountBody.indexOf('container.append(hud)'),
+        'mount3DInto must append .vitruvian-muscle-hud after mountDemo3D replaceChildren',
+      );
     } finally {
       app.cleanup();
     }
