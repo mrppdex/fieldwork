@@ -619,6 +619,7 @@ export function createDefaultProfile(legacySetup = {}) {
     experience,
     climbingGrade,
     difficultyScalePct,
+    anatomySex: setup.anatomySex === 'female' ? 'female' : 'male',
     weeklyFrequency: Number.isFinite(Number(setup.weeklyFrequency))
       ? clamp(Math.round(Number(setup.weeklyFrequency)), 2, 6)
       : 3,

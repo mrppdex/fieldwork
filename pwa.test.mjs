@@ -5208,4 +5208,67 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       app.cleanup();
     }
   });
+
+  it('supports Male/Female anatomy setting, interactive #library muscle & difficulty filters, and Vitruvian 3D overlays', async () => {
+    const app = await bootAppHarness();
+    try {
+      // 1. #today stage-3d mounts Vitruvian HUD
+      const stageHud = app.main.querySelector('#stage-3d .vitruvian-muscle-hud');
+      assert.ok(stageHud, 'expected .vitruvian-muscle-hud inside #stage-3d');
+      assert.ok(stageHud.querySelector('.vitruvian-muscle-svg'), 'expected Vitruvian SVG');
+      assert.ok(stageHud.querySelector('.vitruvian-muscle-active'), 'expected colored active muscles');
+
+      // 2. Navigate to #library: verify interactive anatomy picker, Male/Female toggle, difficulty & stimulus filters
+      app.setHash('#library');
+      const pickerSvg = app.main.querySelector('.library-anatomy-panel .anatomy-picker-svg');
+      assert.ok(pickerSvg, 'expected .anatomy-picker-svg in #library');
+      assert.equal(pickerSvg.dataset.sex, 'male');
+
+      const totalCount = app.main.querySelectorAll('.library-grid .exercise-card').length;
+      assert.ok(totalCount >= 100);
+
+      // Toggle to female anatomy
+      app.main.querySelector('[data-set-anatomy-sex="female"]').click();
+      assert.equal(app.main.querySelector('.anatomy-picker-svg').dataset.sex, 'female');
+
+      // Click lats_teres muscle on vector body
+      const latsBtn = app.main.querySelector('[data-anatomy-muscle="lats_teres"]');
+      assert.ok(latsBtn, 'expected lats_teres muscle region');
+      latsBtn.click();
+      const latsCount = app.main.querySelectorAll('.library-grid .exercise-card').length;
+      assert.ok(latsCount > 0 && latsCount < totalCount, `expected filtered lats count (${latsCount}) < ${totalCount}`);
+      assert.equal(app.main.querySelector('#library-muscle').value, 'lats_teres');
+
+      // Filter by difficulty band 7-8
+      const diffSel = app.main.querySelector('#library-difficulty');
+      assert.ok(diffSel, 'expected #library-difficulty select');
+      diffSel.value = '7-8';
+      diffSel.dispatchEvent({ type: 'change', target: diffSel });
+      const hardLatsCount = app.main.querySelectorAll('.library-grid .exercise-card').length;
+      assert.ok(hardLatsCount <= latsCount);
+
+      // Clear muscle filter
+      app.main.querySelector('[data-action="clear-library-muscles"]').click();
+      diffSel.value = 'all';
+      diffSel.dispatchEvent({ type: 'change', target: diffSel });
+      assert.equal(app.main.querySelectorAll('.library-grid .exercise-card').length, totalCount);
+
+      // Open a library exercise modal (#viewer) -> Vitruvian HUD in female mode
+      app.main.querySelector('.library-grid .exercise-card').click();
+      const viewerHud = app.viewerDialog.querySelector('.demo-stage .vitruvian-muscle-hud');
+      assert.ok(viewerHud, 'expected .vitruvian-muscle-hud inside #viewer .demo-stage');
+      assert.ok(viewerHud.innerHTML.includes('data-sex="female"'));
+      app.viewerDialog.querySelector('[data-action="close-viewer"]')?.click();
+
+      // 3. Start Action Mode (#player) -> Vitruvian HUD in #player-3d
+      app.setHash('#today');
+      app.main.querySelector('[data-action="start"]')?.click();
+      const playerHud = app.playerDialog.querySelector('#player-3d .vitruvian-muscle-hud');
+      assert.ok(playerHud, 'expected .vitruvian-muscle-hud inside #player-3d');
+      assert.equal(playerHud.dataset.slot, 'player');
+      assert.ok(playerHud.innerHTML.includes('data-sex="female"'));
+    } finally {
+      app.cleanup();
+    }
+  });
 });

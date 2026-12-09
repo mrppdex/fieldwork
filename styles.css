@@ -961,6 +961,7 @@ dialog h1 {
   flex-wrap: wrap;
 }
 .stage-viewport {
+  position: relative;
   width: 100%;
   max-width: 100%;
   min-width: 0;
@@ -2574,6 +2575,7 @@ dialog[open]::backdrop {
    ========================================================================== */
 
 .demo-stage {
+  position: relative;
   width: 100%;
   border-radius: var(--r-md);
   overflow: hidden;
@@ -4664,4 +4666,170 @@ dialog[open]::backdrop {
   color: var(--mint-ink, var(--mint));
   border-color: color-mix(in srgb, var(--mint) 45%, transparent);
   background: color-mix(in srgb, var(--mint) 12%, transparent);
+}
+
+/* ==========================================================================
+   Interactive Anatomy Picker (#library) & Vitruvian 3D Muscle HUD
+   ========================================================================== */
+
+.library-browser-layout {
+  display: grid;
+  grid-template-columns: minmax(250px, 310px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 860px) {
+  .library-browser-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.library-anatomy-panel {
+  position: sticky;
+  top: 12px;
+  padding: 12px 14px;
+  border-radius: var(--r-md, 14px);
+  border: 1px solid var(--line, rgba(128, 128, 128, 0.22));
+  background: var(--surface, var(--card, rgba(255, 255, 255, 0.72)));
+}
+@media (max-width: 860px) {
+  .library-anatomy-panel {
+    position: static;
+  }
+}
+
+.library-anatomy-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.library-anatomy-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.anatomy-sex-toggle {
+  display: inline-flex;
+  border-radius: 999px;
+  border: 1px solid var(--line, rgba(128, 128, 128, 0.25));
+  overflow: hidden;
+}
+.anatomy-sex-toggle .tiny-btn {
+  border: 0;
+  border-radius: 0;
+  padding: 3px 9px;
+}
+.anatomy-sex-toggle .tiny-btn.on {
+  background: var(--accent, #2e8b57);
+  color: #fff;
+}
+.library-selected-muscles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.library-selected-muscles .muscle-chip {
+  cursor: pointer;
+  border: 0;
+}
+
+.anatomy-picker-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  user-select: none;
+}
+.anatomy-body-outline {
+  fill: color-mix(in srgb, var(--ink, #111) 5%, transparent);
+  stroke: color-mix(in srgb, var(--ink, #111) 34%, transparent);
+  stroke-width: 1.1;
+}
+.anatomy-muscle-region path {
+  fill: color-mix(in srgb, var(--ink, #111) 14%, transparent);
+  stroke: color-mix(in srgb, var(--ink, #111) 28%, transparent);
+  stroke-width: 0.7;
+  cursor: pointer;
+  transition: fill 140ms ease, stroke 140ms ease, opacity 140ms ease;
+}
+.anatomy-muscle-region:hover path,
+.anatomy-muscle-region:focus-visible path {
+  fill: color-mix(in srgb, var(--accent, #2e8b57) 52%, transparent);
+  stroke: var(--accent, #2e8b57);
+  stroke-width: 1.1;
+}
+.anatomy-muscle-region.is-selected path {
+  fill: var(--coral, #e25c47);
+  fill-opacity: 0.85;
+  stroke: var(--coral, #e25c47);
+  stroke-width: 1.25;
+}
+.anatomy-view-label,
+.vitruvian-view-label {
+  font-size: 7.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  fill: var(--muted, #666);
+}
+
+.vitruvian-muscle-hud {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  pointer-events: none;
+  width: clamp(114px, 24%, 156px);
+  padding: 6px 7px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg, #f8f6f2) 82%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid color-mix(in srgb, var(--ink, #111) 14%, transparent);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+}
+.vitruvian-muscle-hud[data-slot="player"] {
+  top: 44px;
+  width: clamp(102px, 22%, 138px);
+}
+.vitruvian-hud-inner .vitruvian-muscle-svg,
+.demo-stage .vitruvian-muscle-hud .vitruvian-muscle-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.vitruvian-body-outline {
+  fill: color-mix(in srgb, var(--ink, #111) 4%, transparent);
+  stroke: color-mix(in srgb, var(--ink, #111) 30%, transparent);
+  stroke-width: 0.95;
+}
+.vitruvian-muscle-idle {
+  fill: color-mix(in srgb, var(--ink, #111) 9%, transparent);
+  stroke: none;
+}
+.vitruvian-legend {
+  margin-top: 3px;
+}
+.vitruvian-scale-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, hsl(150 76% 52%), hsl(65 82% 52%), hsl(35 86% 52%), hsl(6 88% 50%));
+}
+.vitruvian-scale-labels {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  font-size: 0.6rem;
+  font-weight: 600;
+  color: var(--muted, #666);
+}
+.vitruvian-scale-labels span:nth-child(2) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink, #111);
 }

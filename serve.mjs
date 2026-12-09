@@ -31,6 +31,7 @@ const files = new Set([
   "icons.mjs",
   "engine.mjs",
   "adaptive.mjs",
+  "anatomy.mjs",
   "science.mjs",
   "exercise-metadata.mjs",
   "sync.mjs",

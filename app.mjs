@@ -70,7 +70,12 @@ import {
   computeDifficultyScaleAdjustment,
   computeMuscleVolumeAndRecovery,
 } from "./science.mjs";
-import { getExerciseMetadata, EXERCISE_TIERS } from "./exercise-metadata.mjs";
+import { getExerciseMetadata, EXERCISE_TIERS, PRIMARY_STIMULI } from "./exercise-metadata.mjs";
+import {
+  normalizeAnatomySex,
+  renderLibraryAnatomyPickerSVG,
+  renderVitruvianMuscleOverlaySVG,
+} from "./anatomy.mjs";
 import {
   ORCHESTRATED_PLAN_EVENT,
   getStoredOrchestratedPlan,
@@ -424,7 +429,10 @@ let readinessDrawerOpen = false;
 let libraryPlan = "all";
 let libraryBlock = "all";
 let libraryMuscle = "all";
+let libraryMuscles = [];
 let libraryTier = "all";
+let libraryDifficulty = "all";
+let libraryStimulus = "all";
 let query = "";
 let shownExercises = [];
 let currentAdaptive = null;
@@ -682,14 +690,31 @@ function clearViewer3D() {
   disposeViewer3D = undefined;
 }
 
-function mount3DInto(container, exerciseId, slot = "stage") {
+function mount3DInto(container, exerciseId, slot = "stage", opts = {}) {
   if (!container || !exerciseId) return;
   if (slot === "stage") clearStage3D();
   else if (slot === "player") clearPlayer3D();
   else clearViewer3D();
 
+  container.querySelector(".vitruvian-muscle-hud")?.remove();
+  const hud = document.createElement("div");
+  hud.className = "vitruvian-muscle-hud";
+  hud.dataset.vitruvianExercise = exerciseId;
+  hud.dataset.slot = slot;
+  hud.innerHTML = renderVitruvianMuscleOverlaySVG(exerciseId, {
+    sex: state.profile?.anatomySex || "male",
+    difficultyScalePct: sessionDifficultyScalePct,
+    targetRpe: opts?.targetRpe ?? null,
+    compact: slot === "player",
+  });
+  container.append(hud);
+
   const disposer = mountDemo3D(container, exerciseId);
-  let wrappedDisposer = disposer;
+  let wrappedDisposer = disposer
+    ? disposer
+    : () => {
+        hud.remove();
+      };
   if (disposer) {
     const hint = document.createElement("small");
     hint.className = "orbit-hint";
@@ -718,6 +743,7 @@ function mount3DInto(container, exerciseId, slot = "stage") {
     container.addEventListener?.("demo3d-contextlost", onContextLost, { once: true });
     wrappedDisposer = () => {
       container.removeEventListener?.("demo3d-contextlost", onContextLost);
+      hud.remove();
       disposer();
     };
   }
@@ -1932,6 +1958,13 @@ function profileFormFields(profile, idPrefix = "prof") {
         <select class="setup-select" id="${idPrefix}-exp" name="experience">${expOpts}</select>
       </div>
       <div class="form-field">
+        <label for="${idPrefix}-anatomy">Anatomy illustration</label>
+        <select class="setup-select" id="${idPrefix}-anatomy" name="anatomySex">
+          <option value="male" ${normalizeAnatomySex(profile.anatomySex) === "male" ? "selected" : ""}>Male</option>
+          <option value="female" ${normalizeAnatomySex(profile.anatomySex) === "female" ? "selected" : ""}>Female</option>
+        </select>
+      </div>
+      <div class="form-field">
         <label for="${idPrefix}-freq">Weekly training days (2–6)</label>
         <input class="field-input" id="${idPrefix}-freq" name="weeklyFrequency" type="number" min="2" max="6" value="${profile.weeklyFrequency}" />
       </div>
@@ -2055,6 +2088,7 @@ function saveProfileFromForm(form) {
     goal: String(fd.get("goal") || state.profile.goal),
     experience: String(fd.get("experience") || state.profile.experience),
     climbingGrade: String(fd.get("climbingGrade") || state.profile.climbingGrade || "7a"),
+    anatomySex: normalizeAnatomySex(fd.get("anatomySex") || state.profile.anatomySex),
     weeklyFrequency: Number(fd.get("weeklyFrequency") || state.profile.weeklyFrequency),
     minutes: Number(fd.get("sessionMinutes") || state.profile.sessionMinutes),
     sessionMinutes: Number(fd.get("sessionMinutes") || state.profile.sessionMinutes),
@@ -2827,20 +2861,99 @@ function libraryItems() {
   return result;
 }
 
+function matchesDifficultyBand(diff, band) {
+  if (!band || band === "all") return true;
+  const d = Number(diff) || 4;
+  if (band === "1-3") return d >= 1 && d <= 3;
+  if (band === "4-6") return d >= 4 && d <= 6;
+  if (band === "7-8") return d >= 7 && d <= 8;
+  if (band === "9-10") return d >= 9 && d <= 10;
+  return true;
+}
+
+function getLibraryMuscleCounts() {
+  const counts = Object.fromEntries(CANONICAL_MUSCLE_IDS.map((m) => [m, 0]));
+  for (const e of libraryItems()) {
+    const meta = getExerciseMetadata(e.id);
+    const seen = new Set([...(meta?.primaryMuscles || []), ...(meta?.secondaryMuscles || [])]);
+    for (const m of seen) {
+      if (m in counts) counts[m] += 1;
+    }
+  }
+  return counts;
+}
+
+function renderLibraryAnatomyPanelInner() {
+  const sex = normalizeAnatomySex(state.profile?.anatomySex);
+  const selected = libraryMuscles.length
+    ? libraryMuscles
+    : libraryMuscle !== "all"
+      ? [libraryMuscle]
+      : [];
+  const counts = getLibraryMuscleCounts();
+  return `<div class="library-anatomy-head">
+      <div>
+        <span class="micro">Target anatomy</span>
+        <p class="help" style="margin:2px 0 0;">Click muscles on the ${sex} body map to filter exercises</p>
+      </div>
+      <div class="library-anatomy-actions">
+        <div class="anatomy-sex-toggle" role="group" aria-label="Anatomy illustration model">
+          <button type="button" class="tiny-btn ${sex === "male" ? "on" : ""}" data-set-anatomy-sex="male" aria-pressed="${sex === "male"}">Male</button>
+          <button type="button" class="tiny-btn ${sex === "female" ? "on" : ""}" data-set-anatomy-sex="female" aria-pressed="${sex === "female"}">Female</button>
+        </div>
+        ${selected.length ? `<button type="button" class="textlink" data-action="clear-library-muscles">All muscles</button>` : ""}
+      </div>
+    </div>
+    ${
+      selected.length
+        ? `<div class="library-selected-muscles">${selected
+            .map(
+              (m) =>
+                `<button type="button" class="muscle-chip primary" data-anatomy-muscle="${escapeHtml(m)}" title="Remove filter">${escapeHtml(formatMuscleLabel(m))} ×</button>`,
+            )
+            .join("")}</div>`
+        : ""
+    }
+    ${renderLibraryAnatomyPickerSVG({ sex, selectedMuscles: selected, muscleCounts: counts })}`;
+}
+
+function renderLibraryAnatomyPanel() {
+  return `<div class="library-anatomy-panel">${renderLibraryAnatomyPanelInner()}</div>`;
+}
+
 function libraryCards() {
   const q = query.trim().toLowerCase();
-  shownExercises = libraryItems().filter((e) => {
-    const meta = getExerciseMetadata(e.id);
-    if (libraryMuscle !== "all") {
-      const prim = meta?.primaryMuscles || [];
-      const sec = meta?.secondaryMuscles || [];
-      if (!prim.includes(libraryMuscle) && !sec.includes(libraryMuscle)) return false;
-    }
-    if (libraryTier !== "all" && meta?.tier !== libraryTier) return false;
-    return `${e.name} ${e.gear} ${e.holdName || ""} ${e.gripType || ""} ${e.cue || ""}`
-      .toLowerCase()
-      .includes(q);
-  });
+  const activeMuscles = libraryMuscles.length
+    ? libraryMuscles
+    : libraryMuscle !== "all"
+      ? [libraryMuscle]
+      : [];
+  shownExercises = libraryItems()
+    .filter((e) => {
+      const meta = getExerciseMetadata(e.id);
+      if (activeMuscles.length > 0) {
+        const prim = meta?.primaryMuscles || [];
+        const sec = meta?.secondaryMuscles || [];
+        const hitsAny = activeMuscles.some((m) => prim.includes(m) || sec.includes(m));
+        if (!hitsAny) return false;
+      }
+      if (libraryTier !== "all" && meta?.tier !== libraryTier) return false;
+      if (!matchesDifficultyBand(meta?.difficulty, libraryDifficulty)) return false;
+      if (libraryStimulus !== "all" && meta?.primaryStimulus !== libraryStimulus) return false;
+      return `${e.name} ${e.gear} ${e.holdName || ""} ${e.gripType || ""} ${e.cue || ""}`
+        .toLowerCase()
+        .includes(q);
+    })
+    .sort((a, b) => {
+      if (activeMuscles.length > 0) {
+        const am = getExerciseMetadata(a.id);
+        const bm = getExerciseMetadata(b.id);
+        const aPrim = activeMuscles.filter((m) => (am?.primaryMuscles || []).includes(m)).length;
+        const bPrim = activeMuscles.filter((m) => (bm?.primaryMuscles || []).includes(m)).length;
+        if (bPrim !== aPrim) return bPrim - aPrim;
+      }
+      return a.name.localeCompare(b.name);
+    });
   const count = $("#library-count");
   if (count) {
     count.textContent = `${shownExercises.length} ${shownExercises.length === 1 ? "exercise" : "exercises"}`;
@@ -2861,11 +2974,19 @@ function renderLibraryView() {
   const session = getAdaptiveSession();
   updateHeaderTelemetry(session);
   const cards = libraryCards();
+  const stimulusLabel = {
+    max_strength: "Max Strength",
+    power_rfd: "Power & RFD",
+    hypertrophy: "Hypertrophy",
+    strength_endurance: "Strength Endurance",
+    plyometric_reactive: "Plyometric / Reactive",
+    mobility_skill: "Mobility & Skill",
+  };
   return (
     intro(
       "Movement index",
       "Exercise library",
-      "Inspect every movement in interactive 3D with coaching cues and Beastmaker hold guides.",
+      "Inspect every movement in interactive 3D with coaching cues, muscle maps, and Beastmaker hold guides.",
     ) +
     `<div class="toolbar">
       <label>${icon("search", 16)}<input type="search" id="search" placeholder="Search name, equipment, hold, or cue" aria-label="Search exercises by name, equipment, hold, or cue"></label>
@@ -2877,17 +2998,31 @@ function renderLibraryView() {
         <option value="all">All blocks</option>
         ${blockLabels.map((label) => `<option ${libraryBlock === label ? "selected" : ""}>${label}</option>`).join("")}
       </select>
-      <select id="library-muscle" aria-label="Filter by muscle group">
-        <option value="all">All muscles</option>
-        ${CANONICAL_MUSCLE_IDS.map((m) => `<option value="${m}" ${libraryMuscle === m ? "selected" : ""}>${escapeHtml(formatMuscleLabel(m))}</option>`).join("")}
+      <select id="library-difficulty" aria-label="Filter by difficulty score">
+        <option value="all">All difficulties</option>
+        <option value="1-3" ${libraryDifficulty === "1-3" ? "selected" : ""}>Easy (1–3)</option>
+        <option value="4-6" ${libraryDifficulty === "4-6" ? "selected" : ""}>Moderate (4–6)</option>
+        <option value="7-8" ${libraryDifficulty === "7-8" ? "selected" : ""}>Hard (7–8)</option>
+        <option value="9-10" ${libraryDifficulty === "9-10" ? "selected" : ""}>Elite (9–10)</option>
       </select>
       <select id="library-tier" aria-label="Filter by difficulty tier">
         <option value="all">All tiers</option>
         ${EXERCISE_TIERS.map((t) => `<option value="${t}" ${libraryTier === t ? "selected" : ""}>${escapeHtml(t)}</option>`).join("")}
       </select>
+      <select id="library-stimulus" aria-label="Filter by training stimulus">
+        <option value="all">All stimuli</option>
+        ${PRIMARY_STIMULI.map((st) => `<option value="${st}" ${libraryStimulus === st ? "selected" : ""}>${escapeHtml(stimulusLabel[st] || st)}</option>`).join("")}
+      </select>
+      <select id="library-muscle" class="sr-only" aria-label="Filter by muscle group">
+        <option value="all">All muscles</option>
+        ${CANONICAL_MUSCLE_IDS.map((m) => `<option value="${m}" ${libraryMuscle === m ? "selected" : ""}>${escapeHtml(formatMuscleLabel(m))}</option>`).join("")}
+      </select>
       <span class="local-label" id="library-count" role="status">${shownExercises.length} ${shownExercises.length === 1 ? "exercise" : "exercises"}</span>
     </div>
-    <div class="library-grid">${cards}</div>` +
+    <div class="library-browser-layout">
+      ${renderLibraryAnatomyPanel()}
+      <div class="library-grid">${cards}</div>
+    </div>` +
     footer
   );
 }
@@ -2957,7 +3092,7 @@ function showDemoModal(e) {
     `<div class="dialog-actions"><button type="button" class="neutral" data-action="close-viewer">Done</button></div>`;
   if (!viewerDialog.open) viewerDialog.showModal();
   const stage = viewerDialog.querySelector(".demo-stage");
-  mount3DInto(stage, item.id, "viewer");
+  mount3DInto(stage, item.id, "viewer", { targetRpe: item.targetRpe });
   if (disposeViewer3D) viewerDialog.querySelector('[data-action="motion"]')?.remove();
   viewerDialog.querySelector("#dialog-title")?.focus({ preventScroll: true });
 }
@@ -5389,7 +5524,7 @@ function renderPlayerScreen() {
     </div>
     <span class="sr" role="status" id="player-timer-status"></span>`;
 
-  mount3DInto($("#player-3d", playerDialog), e.id, "player");
+  mount3DInto($("#player-3d", playerDialog), e.id, "player", { targetRpe: e.targetRpe });
   updateTimerUI();
   updatePauseBtnUI();
   syncDialScrollPositions(playerDialog, false);
@@ -7288,7 +7423,7 @@ function render() {
     const activeEx = currentStations[activeStationIdx];
     const stage3d = $("#stage-3d", main);
     if (activeEx && stage3d) {
-      mount3DInto(stage3d, activeEx.id, "stage");
+      mount3DInto(stage3d, activeEx.id, "stage", { targetRpe: activeEx.targetRpe });
     }
     attachMetroScrollHints();
   } else if (r === "library") {
@@ -7418,6 +7553,12 @@ main.addEventListener("submit", (ev) => {
 
 // Keyboard accessibility for SVG body zones, interactive board holds, scrubbers, and mountain wave
 main.addEventListener("keydown", (ev) => {
+  const anatomyEl = ev.target.closest("[data-anatomy-muscle]");
+  if (anatomyEl && (ev.key === "Enter" || ev.key === " ")) {
+    ev.preventDefault();
+    anatomyEl.click();
+    return;
+  }
   const zoneEl = ev.target.closest(".body-zone[data-zone]");
   if (zoneEl && (ev.key === "Enter" || ev.key === " ")) {
     ev.preventDefault();
@@ -7531,6 +7672,25 @@ main.addEventListener("click", (ev) => {
   if (waveNode) {
     selectedWeek = Number(waveNode.dataset.waveWeek);
     render();
+    return;
+  }
+
+  // Interactive anatomy muscle picker regions (#library)
+  const anatomyHit = ev.target.closest("[data-anatomy-muscle]");
+  if (anatomyHit) {
+    const mId = anatomyHit.dataset.anatomyMuscle;
+    if (libraryMuscles.includes(mId)) {
+      libraryMuscles = libraryMuscles.filter((x) => x !== mId);
+    } else {
+      libraryMuscles = [...libraryMuscles, mId];
+    }
+    libraryMuscle = libraryMuscles[0] || "all";
+    const sel = $("#library-muscle");
+    if (sel) sel.value = libraryMuscle;
+    const panel = $(".library-anatomy-panel");
+    if (panel) panel.innerHTML = renderLibraryAnatomyPanelInner();
+    const grid = $(".library-grid");
+    if (grid) grid.innerHTML = libraryCards();
     return;
   }
 
@@ -7696,6 +7856,43 @@ main.addEventListener("click", (ev) => {
     checkIn.soreness = {};
     writeStorage("checkin", checkIn);
     render();
+  } else if (d.anatomyMuscle) {
+    const mId = d.anatomyMuscle;
+    if (libraryMuscles.includes(mId)) {
+      libraryMuscles = libraryMuscles.filter((x) => x !== mId);
+    } else {
+      libraryMuscles = [...libraryMuscles, mId];
+    }
+    libraryMuscle = libraryMuscles[0] || "all";
+    const sel = $("#library-muscle");
+    if (sel) sel.value = libraryMuscle;
+    const panel = $(".library-anatomy-panel");
+    if (panel) panel.innerHTML = renderLibraryAnatomyPanelInner();
+    const grid = $(".library-grid");
+    if (grid) grid.innerHTML = libraryCards();
+  } else if (d.action === "clear-library-muscles") {
+    libraryMuscles = [];
+    libraryMuscle = "all";
+    const sel = $("#library-muscle");
+    if (sel) sel.value = "all";
+    const panel = $(".library-anatomy-panel");
+    if (panel) panel.innerHTML = renderLibraryAnatomyPanelInner();
+    const grid = $(".library-grid");
+    if (grid) grid.innerHTML = libraryCards();
+  } else if (d.setAnatomySex) {
+    const nextSex = normalizeAnatomySex(d.setAnatomySex);
+    state = { ...state, profile: { ...state.profile, anatomySex: nextSex, updatedAt: Date.now() } };
+    persistState();
+    const panel = $(".library-anatomy-panel");
+    if (panel) panel.innerHTML = renderLibraryAnatomyPanelInner();
+    const stageHud = $(".vitruvian-muscle-hud");
+    if (stageHud?.dataset.vitruvianExercise) {
+      stageHud.innerHTML = renderVitruvianMuscleOverlaySVG(stageHud.dataset.vitruvianExercise, {
+        sex: nextSex,
+        difficultyScalePct: sessionDifficultyScalePct,
+        compact: stageHud.dataset.slot === "player",
+      });
+    }
   } else if (d.toggleBlock !== undefined) {
     const bIdx = Number(d.toggleBlock);
     if (bIdx >= 0 && bIdx <= 2) {
@@ -7974,10 +8171,23 @@ main.addEventListener("input", (e) => {
 
 main.addEventListener("change", async (e) => {
   const id = e.target.id;
-  if (id === "library-plan" || id === "library-block" || id === "library-muscle" || id === "library-tier") {
+  if (
+    id === "library-plan" ||
+    id === "library-block" ||
+    id === "library-muscle" ||
+    id === "library-tier" ||
+    id === "library-difficulty" ||
+    id === "library-stimulus"
+  ) {
     if (id === "library-plan") libraryPlan = e.target.value;
     else if (id === "library-block") libraryBlock = e.target.value;
-    else if (id === "library-muscle") libraryMuscle = e.target.value;
+    else if (id === "library-muscle") {
+      libraryMuscle = e.target.value;
+      libraryMuscles = libraryMuscle === "all" ? [] : [libraryMuscle];
+      const panel = $(".library-anatomy-panel");
+      if (panel) panel.innerHTML = renderLibraryAnatomyPanelInner();
+    } else if (id === "library-difficulty") libraryDifficulty = e.target.value;
+    else if (id === "library-stimulus") libraryStimulus = e.target.value;
     else libraryTier = e.target.value;
     const grid = $(".library-grid");
     if (grid) grid.innerHTML = libraryCards();
