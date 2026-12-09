@@ -4,6 +4,20 @@
  * Gracefully degrades to local-only mode when running standalone or offline.
  */
 
+import {
+  buildFieldworkAthleteDossier,
+  proposeStrengthMicrocycle,
+  getStoredOrchestratedPlan,
+  setStoredOrchestratedPlan,
+} from "./coach/sztabOrchestrator.mjs";
+
+export {
+  buildFieldworkAthleteDossier,
+  proposeStrengthMicrocycle,
+  getStoredOrchestratedPlan,
+  setStoredOrchestratedPlan,
+};
+
 const CROSS_APP_CACHE_KEY = "fieldwork.crossAppCache";
 
 let sdkMod = null;
@@ -253,5 +267,16 @@ export function createFieldworkSyncBridge({
     leavePeerNote,
     refreshCrossAppContext,
     getCachedCrossApp: readCachedCrossApp,
+    getAthleteDossier: (checkIn = null, now = Date.now()) =>
+      buildFieldworkAthleteDossier(readLocalState?.() || {}, checkIn, readCachedCrossApp(), now),
+    proposeSztabMicrocycle: (directive, checkIn = null, now = Date.now()) =>
+      proposeStrengthMicrocycle(directive, {
+        state: readLocalState?.() || {},
+        checkIn,
+        crossAppContext: readCachedCrossApp(),
+        now,
+      }),
+    getOrchestratedPlan: () => getStoredOrchestratedPlan(readLocalState?.() || {}),
+    setOrchestratedPlan: (plan) => setStoredOrchestratedPlan(plan, readLocalState?.() || {}),
   };
 }

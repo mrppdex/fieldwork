@@ -1,5 +1,6 @@
 import { getDemoMotion } from './demos.mjs';
 import { MOTIONS_3D } from './motions3d.mjs';
+import { MOCAP_MOTIONS_3D } from './mocap-exercises.mjs';
 import * as THREE from './vendor/three/three.module.min.js';
 import { GLTFLoader } from './vendor/three/GLTFLoader.js';
 import { clone as cloneSkinned } from './vendor/three/SkeletonUtils.js';
@@ -149,54 +150,67 @@ function interpolateExtras(a, b, w) {
   };
 }
 
+function getNativeMotion3D(id) {
+  if (typeof id !== 'string') return undefined;
+  if (Object.hasOwn(MOCAP_MOTIONS_3D, id)) return MOCAP_MOTIONS_3D[id];
+  if (Object.hasOwn(MOTIONS_3D, id)) return MOTIONS_3D[id];
+  return undefined;
+}
+
+export function buildMotion3DFromData(id, native) {
+  if (!native || !Array.isArray(native.frames) || native.frames.length === 0) return undefined;
+  const { label = String(id ?? 'custom-preview'), seconds = 2.8, once = false, view = 'side', surface = false, still = 0, frames, alternate, gripDetail } = native;
+  const fingers = Boolean(native.fingers);
+  const poses = fingers ? frames : frames.map(unpackBlenderFrame);
+  const other = alternate ? (fingers ? alternate : alternate.map(unpackBlenderFrame)) : undefined;
+  const times = Array.isArray(native.times) && native.times.length === poses.length
+    ? native.times
+    : poses.map((_, i) => (poses.length > 1 ? i / (poses.length - 1) : 0));
+  const points = [...poses, ...(other ?? [])].flat(fingers ? 3 : 2);
+  const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+  const isHighRig = pullups.has(id) || wallDrills.has(id) || id === 'bar-dip';
+  const target = [
+    (Math.min(...xs) + Math.max(...xs)) / 2,
+    isHighRig ? 84 : (Math.max(...ys) + (fingers ? 0 : 15)) / 2,
+    0,
+  ];
+  const facing = fingers ? 1 : faceSign(id, view, poses[0]);
+  const out = {
+    label,
+    seconds,
+    once,
+    fingers,
+    target,
+    surface,
+    facing,
+    alternate: Boolean(other),
+    still: poses[still] ?? poses[0],
+    at(time) {
+      const cycle = once ? Math.min(seconds, time) : time % (seconds * (other ? 2 : 1));
+      const track = other && cycle >= seconds ? other : poses;
+      const t = (track === other ? cycle - seconds : cycle) / seconds;
+      const next = times.findIndex(key => key > t);
+      if (next <= 0) return next === 0 ? track[0] : track.at(-1);
+      const span = times[next] - times[next - 1];
+      const weight = span > 0 ? clamp((t - times[next - 1]) / span, 0, 1) : 0;
+      if (weight <= 1e-6) return track[next - 1];
+      if (weight >= 1 - 1e-6) return track[next];
+      const a = track[next - 1], b = track[next];
+      const blend = (p, q) => typeof p[0] === 'number' ? mix(p, q, weight) : p.map((v, i) => blend(v, q[i]));
+      const interpolated = blend(a, b);
+      const ex = interpolateExtras(a, b, weight);
+      if (ex) frameExtras.set(interpolated, ex);
+      return interpolated;
+    },
+  };
+  out.extraAt = (time) => frameExtras.get(out.at(time)) ?? null;
+  if (gripDetail) out.gripDetail = gripDetail;
+  return out;
+}
+
 export function demoMotion3D(id) {
-  const native = typeof id === 'string' && Object.hasOwn(MOTIONS_3D, id) ? MOTIONS_3D[id] : undefined;
-  if (native) {
-    const { label, seconds, once = false, view, surface, still = 0, times, frames, alternate, gripDetail } = native;
-    const fingers = Boolean(native.fingers);
-    const poses = fingers ? frames : frames.map(unpackBlenderFrame);
-    const other = alternate ? (fingers ? alternate : alternate.map(unpackBlenderFrame)) : undefined;
-    const points = [...poses, ...(other ?? [])].flat(fingers ? 3 : 2);
-    const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
-    const isHighRig = pullups.has(id) || wallDrills.has(id) || id === 'bar-dip';
-    const target = [
-      (Math.min(...xs) + Math.max(...xs)) / 2,
-      isHighRig ? 84 : (Math.max(...ys) + (fingers ? 0 : 15)) / 2,
-      0,
-    ];
-    const facing = fingers ? 1 : faceSign(id, view, poses[0]);
-    const out = {
-      label,
-      seconds,
-      once,
-      fingers,
-      target,
-      surface,
-      facing,
-      alternate: Boolean(other),
-      still: poses[still] ?? poses[0],
-      at(time) {
-        const cycle = once ? Math.min(seconds, time) : time % (seconds * (other ? 2 : 1));
-        const track = other && cycle >= seconds ? other : poses;
-        const t = (track === other ? cycle - seconds : cycle) / seconds;
-        const next = times.findIndex(key => key > t);
-        if (next <= 0) return next === 0 ? track[0] : track.at(-1);
-        const span = times[next] - times[next - 1];
-        const weight = span > 0 ? clamp((t - times[next - 1]) / span, 0, 1) : 0;
-        if (weight <= 1e-6) return track[next - 1];
-        if (weight >= 1 - 1e-6) return track[next];
-        const a = track[next - 1], b = track[next];
-        const blend = (p, q) => typeof p[0] === 'number' ? mix(p, q, weight) : p.map((v, i) => blend(v, q[i]));
-        const interpolated = blend(a, b);
-        const ex = interpolateExtras(a, b, weight);
-        if (ex) frameExtras.set(interpolated, ex);
-        return interpolated;
-      },
-    };
-    out.extraAt = (time) => frameExtras.get(out.at(time)) ?? null;
-    if (gripDetail) out.gripDetail = gripDetail;
-    return out;
-  }
+  const native = getNativeMotion3D(id);
+  if (native) return buildMotion3DFromData(id, native);
 
   const source = getDemoMotion(id);
   if (!source) return;
@@ -630,17 +644,21 @@ function meshes() {
 // ============================================================================
 
 const RIG_SCALE = 1 / 80;
-let cachedRigPromise = null;
+const cachedRigPromises = new Map();
 
-function loadHumanRigTemplate() {
-  if (!cachedRigPromise) {
+function loadHumanRigTemplate(assetBase = '') {
+  const base = typeof assetBase === 'string' ? assetBase : '';
+  const url = `${base}assets/human_rig.glb`;
+  let promise = cachedRigPromises.get(url);
+  if (!promise) {
     const loader = new GLTFLoader();
-    cachedRigPromise = loader.loadAsync('assets/human_rig.glb').catch((err) => {
-      cachedRigPromise = null;
+    promise = loader.loadAsync(url).catch((err) => {
+      cachedRigPromises.delete(url);
       throw err;
     });
+    cachedRigPromises.set(url, promise);
   }
-  return cachedRigPromise;
+  return promise;
 }
 
 const MIXAMO_CHILD_MAP = {
@@ -897,7 +915,7 @@ export function getExerciseGripProfile(id, pose, extra, alt = false) {
   const relaxed = { fingerCurl: [0.18, 0.20, 0.22, 0.22], thumbPos: 'relaxed' };
   const openFlat = { fingerCurl: [0.06, 0.06, 0.06, 0.06], thumbPos: 'open' };
   const wrapBar = { fingerCurl: [0.85, 0.88, 0.88, 0.82], thumbPos: 'wrap' };
-  const gd = MOTIONS_3D[id]?.gripDetail;
+  const gd = getNativeMotion3D(id)?.gripDetail;
 
   if (boardHangs.has(id)) {
     const active = { fingerCurl: gd?.fingerCurl ?? [0.75, 0.80, 0.80, 0.72], thumbPos: gd?.thumbPos ?? 'tucked' };
@@ -1166,7 +1184,7 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
           hold = (wr.x * activeHolds[0][0] >= 0) ? activeHolds[0] : activeHolds[1];
         }
         const hy = hold[1];
-        const wa = (MOTIONS_3D[id]?.gripDetail?.wristAngle ?? 0) * Math.PI / 180;
+        const wa = (getNativeMotion3D(id)?.gripDetail?.wristAngle ?? 0) * Math.PI / 180;
         const fDir = new THREE.Vector3(0, Math.cos(wa), Math.sin(wa)).normalize();
         const pNorm = new THREE.Vector3(0, -Math.sin(wa), -Math.cos(wa)).normalize();
         // Keep MCPs (Middle1) proud of z=14.2 slab so curled fingers land cleanly on hold edge z=14.3..15.2
@@ -1899,7 +1917,7 @@ export function computeThreeCameraDist(id, motion, aspect = 640 / 384, fovDeg = 
   return Number(d.toFixed(2));
 }
 
-function createThreeRenderer(canvas, id, motion) {
+function createThreeRenderer(canvas, id, motion, options = {}) {
   const renderer3 = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
   renderer3.setSize(canvas.width, canvas.height, false);
   renderer3.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -2342,7 +2360,7 @@ function createThreeRenderer(canvas, id, motion) {
   };
 
   if (!motion.fingers) {
-    loadHumanRigTemplate().then((gltf) => {
+    loadHumanRigTemplate(options?.assetBase ?? '').then((gltf) => {
       if (disposed) return;
       rigRoot = cloneSkinned(gltf.scene);
       rigRoot.traverse((obj) => {
@@ -2440,14 +2458,14 @@ function renderer(gl, canvas) {
   }
 }
 
-export function mountDemo3D(container, id) {
-  const motion = demoMotion3D(id), doc = container?.ownerDocument, win = doc?.defaultView;
+function mountMotion3D(container, id, motion, options = {}) {
+  const doc = container?.ownerDocument, win = doc?.defaultView;
   if (!motion || !win?.requestAnimationFrame || !win.cancelAnimationFrame || !container?.replaceChildren) return null;
 
   const canvas = doc.createElement('canvas');
   canvas.className = 'demo3d-canvas';
-  canvas.width = 640;
-  canvas.height = 384;
+  canvas.width = Math.max(160, Math.round(Number(options?.canvasWidth) || 640));
+  canvas.height = Math.max(160, Math.round(Number(options?.canvasHeight) || 384));
   Object.assign(canvas.style, { display: 'block', width: '100%', height: 'auto', touchAction: 'none' });
   canvas.tabIndex = 0;
   canvas.setAttribute('role', 'img');
@@ -2466,14 +2484,16 @@ export function mountDemo3D(container, id) {
   controls.append(orbit);
 
   const reduced = win.matchMedia?.('(prefers-reduced-motion: reduce)');
-  const { yaw: initialYaw, pitch: initialPitch } = getInitialOrbit(id);
-  let yaw = initialYaw, pitch = initialPitch, paused = Boolean(reduced?.matches);
+  const defaultOrbit = getInitialOrbit(id);
+  const initialYaw = typeof options?.initialYaw === 'number' ? options.initialYaw : defaultOrbit.yaw;
+  const initialPitch = typeof options?.initialPitch === 'number' ? options.initialPitch : defaultOrbit.pitch;
+  let yaw = initialYaw, pitch = initialPitch, paused = Boolean(options?.externalClock || reduced?.matches);
   let time = 0, pose = paused ? motion.still : motion.at(0), raf, lastTime, drag, disposed = false;
   let scene;
   const isRealBrowser = typeof window !== 'undefined' && typeof HTMLCanvasElement !== 'undefined' && canvas instanceof HTMLCanvasElement && typeof fetch === 'function';
   if (isRealBrowser) {
     try {
-      scene = createThreeRenderer(canvas, id, motion);
+      scene = createThreeRenderer(canvas, id, motion, options);
       scene.draw(id, motion, pose, yaw, pitch);
     } catch {
       scene?.dispose();
@@ -2606,5 +2626,36 @@ export function mountDemo3D(container, id) {
   });
   container.replaceChildren(root);
   setPaused(paused);
+  cleanup.setTime = (nextTime) => {
+    if (disposed) return;
+    time = Math.max(0, Number(nextTime) || 0);
+    pose = motion.at(time);
+    draw();
+  };
+  cleanup.setPaused = (val) => {
+    if (disposed) return;
+    setPaused(Boolean(val));
+  };
+  cleanup.setOrbit = (nextYaw, nextPitch) => {
+    if (disposed) return;
+    if (typeof nextYaw === 'number') yaw = nextYaw;
+    if (typeof nextPitch === 'number') pitch = clamp(nextPitch, -.2, 1.33);
+    draw();
+  };
+  cleanup.getOrbit = () => ({ yaw, pitch });
   return cleanup;
+}
+
+export function mountDemo3D(container, id) {
+  return mountMotion3D(container, id, demoMotion3D(id));
+}
+
+export function mountCustomMotion3D(container, motionData, options = {}) {
+  const id = typeof options?.id === 'string' && options.id
+    ? options.id
+    : (typeof motionData?.id === 'string' && motionData.id ? motionData.id : 'custom-preview');
+  const motion = motionData && typeof motionData.at === 'function'
+    ? motionData
+    : buildMotion3DFromData(id, motionData);
+  return mountMotion3D(container, id, motion, options);
 }

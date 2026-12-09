@@ -147,4 +147,52 @@ describe("Fieldwork cross-app coordination & PWA bypass", () => {
     assert.ok(serve.includes('"sync.mjs"'));
     assert.ok(serve.includes('"coach/crossApp.mjs"'));
   });
+
+  it("enriches load events and handoff notes with fractional muscleSets, eccentric/cns/tendon load, caution hours, and citations", async () => {
+    const syncMod = await import("./sync.mjs");
+    assert.equal(typeof syncMod.buildFieldworkAthleteDossier, "function");
+    assert.equal(typeof syncMod.proposeStrengthMicrocycle, "function");
+    assert.equal(typeof syncMod.getStoredOrchestratedPlan, "function");
+    assert.equal(typeof syncMod.setStoredOrchestratedPlan, "function");
+
+    const ev = normalizeFieldworkSessionToLoadEvent(
+      {
+        id: "fw-rich-1",
+        date: Date.UTC(2026, 11, 1, 9, 0, 0),
+        seconds: 2400,
+        plan: "run",
+        sessionRpe: 8.5,
+        difficultyScalePct: 15,
+        exerciseLogs: [
+          { exerciseId: "bulgarian-split-squat", exerciseName: "Bulgarian Split Squat", setsCompleted: 4 },
+          { exerciseId: "kb-rdl", exerciseName: "Kettlebell RDL", setsCompleted: 3 },
+        ],
+      },
+      { autoDeloadTriggered: false, newPRs: [] },
+    );
+    assert.ok(ev.muscleSets.quads >= 3);
+    assert.ok(ev.muscleSets.hamstrings >= 3);
+    assert.ok(ev.eccentricLoad > 0);
+    assert.ok(ev.cnsLoad > 0);
+    assert.ok(ev.tendonLoad > 0);
+    assert.ok(ev.averageDifficulty >= 5);
+    assert.equal(ev.difficultyScalePct, 15);
+    assert.ok(ev.concurrentRunCautionHours >= 24);
+    assert.ok(Array.isArray(ev.methodsCited) && ev.methodsCited.length >= 2);
+
+    const notes = evaluateFieldworkHandoffNotes(
+      {
+        id: "fw-rich-1",
+        date: Date.UTC(2026, 11, 1, 9, 0, 0),
+        seconds: 2400,
+        plan: "run",
+        sessionRpe: 8.5,
+      },
+      {},
+      ev,
+    );
+    assert.ok(notes.length >= 1);
+    assert.ok(notes[0].concurrentRunCautionHours >= 24);
+    assert.ok(Array.isArray(notes[0].methodsCited) && notes[0].methodsCited.length >= 2);
+  });
 });

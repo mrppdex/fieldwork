@@ -2101,4 +2101,191 @@ describe("AI Coach Harness, Skills, Validator & DeepSeek Client", () => {
     assert.equal(adj0.loadRecipe, undefined);
     assert.equal(adj0.recommendedLoadPctBw, 0);
   });
+
+  it("supports enriched context/search, difficultyScalePct, planned training tools, and NL intents in local & DeepSeek modes", async () => {
+    const state = {
+      profile: createDefaultProfile({
+        primaryPlan: "climb",
+        climbFocus: "full",
+        equipment: ["bm1000", "bar", "band", "dumbbells", "plates"],
+      }),
+      sessions: [],
+    };
+    const makeCtx = () => ({
+      state,
+      checkIn: { sleep: 4, energy: 4, motivation: 4, soreness: {} },
+      sessionConfig: {
+        planId: "climb",
+        climbFocus: "full",
+        minutes: 35,
+        variantId: "classic",
+        effortId: "standard",
+        fingerWorkoutId: "a",
+        climbingGrade: "7a",
+      },
+      gearMode: "equipment",
+      equipmentIds: ["bm1000", "bar", "band", "dumbbells", "plates"],
+      stationOverrides: {},
+      changes: [],
+      guardrailsApplied: [],
+      now: Date.UTC(2026, 11, 1, 10, 0, 0),
+    });
+
+    // 1. Enriched get_athlete_context
+    const ctx1 = makeCtx();
+    const athleteCtx = executeCoachTool("get_athlete_context", {}, ctx1);
+    assert.equal(athleteCtx.difficultyScalePct, 0);
+    assert.ok(athleteCtx.planIntelligence);
+    assert.ok(athleteCtx.multiSystemLoad?.muscular);
+    assert.ok(athleteCtx.muscleVolumeStatus?.lats_teres);
+    assert.ok(athleteCtx.capacityEstimates);
+    assert.equal(athleteCtx.orchestratedPlan, null);
+
+    // 2. Enriched search_exercises filters
+    const latSearch = executeCoachTool(
+      "search_exercises",
+      { muscle: "lats_teres", bodyRegion: "upper", minDifficulty: 2, maxDifficulty: 9, limit: 10 },
+      makeCtx(),
+    );
+    assert.ok(latSearch.count >= 1);
+    for (const ex of latSearch.exercises) {
+      assert.equal(ex.bodyRegion, "upper");
+      assert.ok(ex.primaryMuscles.includes("lats_teres") || ex.secondaryMuscles.includes("lats_teres"));
+      assert.ok(ex.difficulty >= 2 && ex.difficulty <= 9);
+    }
+
+    // 3. build_tailored_session with difficultyScalePct
+    const ctxBuild = makeCtx();
+    const builtScaled = executeCoachTool(
+      "build_tailored_session",
+      { planId: "cali", difficultyScalePct: 25, reason: "Push harder" },
+      ctxBuild,
+    );
+    assert.equal(builtScaled.difficultyScalePct, 25);
+    assert.equal(ctxBuild.state.profile.difficultyScalePct, 25);
+
+    // 4. get_planned_training, scale_training_difficulty, adjust_planned_microcycle
+    const planned = executeCoachTool("get_planned_training", {}, makeCtx());
+    assert.equal(planned.ok, true);
+    assert.ok(planned.microcycle?.days?.length === 7);
+    assert.ok(planned.mesocycleOverview?.weeks?.length === 5);
+    assert.ok(planned.muscleVolumeStatus?.lats_teres);
+    assert.ok(planned.scientificMethods?.length >= 3);
+
+    const ctxScale = makeCtx();
+    const scaled = executeCoachTool("scale_training_difficulty", { deltaPct: -20, reason: "Easier today" }, ctxScale);
+    assert.equal(scaled.ok, true);
+    assert.equal(scaled.difficultyScalePct, -20);
+    assert.ok(scaled.physiologicalChanges.rirDelta >= 0);
+
+    const ctxAdj = makeCtx();
+    const adj = executeCoachTool(
+      "adjust_planned_microcycle",
+      { boostMuscles: ["lats_teres", "hamstrings"], reduceMuscles: ["anterior_delts"], weeklyDifficultyBiasPct: 10 },
+      ctxAdj,
+    );
+    assert.equal(adj.ok, true);
+    assert.equal(ctxAdj.mesocycleChanged, true);
+    assert.ok(adj.methodsCited.length >= 2);
+
+    // 5. Natural-language offline turns
+    const musclesTurn = await runCoachTurn({
+      userMessage: "What muscles am I training this week?",
+      surface: "home",
+      settings: {},
+      runtimeCtx: makeCtx(),
+    });
+    assert.equal(musclesTurn.mode, "local");
+    assert.ok(musclesTurn.skillsUsed.some((s) => s.id === "periodization_planner"));
+    assert.match(musclesTurn.reply, /Schoenfeld/i);
+
+    const biasTurn = await runCoachTurn({
+      userMessage: "More lats and hamstrings, less shoulders",
+      surface: "home",
+      settings: {},
+      runtimeCtx: makeCtx(),
+    });
+    assert.equal(biasTurn.mesocycleChanged, true);
+    assert.match(biasTurn.reply, /lats/i);
+
+    const harderTurn = await runCoachTurn({
+      userMessage: "Make today 25% harder",
+      surface: "home",
+      settings: {},
+      runtimeCtx: makeCtx(),
+    });
+    assert.equal(harderTurn.difficultyScalePct, 25);
+    assert.match(harderTurn.reply, /\+25%/);
+    assert.match(harderTurn.reply, /Zourdos/i);
+
+    const easierTurn = await runCoachTurn({
+      userMessage: "Scale down 20%",
+      surface: "player",
+      settings: {},
+      runtimeCtx: makeCtx(),
+    });
+    assert.equal(easierTurn.difficultyScalePct, -20);
+    assert.match(easierTurn.reply, /-20%/);
+
+    // 6. Mocked DeepSeek mode calling scale_training_difficulty
+    let callNum = 0;
+    const mockFetch = async () => {
+      callNum += 1;
+      if (callNum === 1) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              model: "deepseek-chat",
+              choices: [
+                {
+                  message: {
+                    role: "assistant",
+                    content: "",
+                    tool_calls: [
+                      {
+                        id: "call_scale_1",
+                        type: "function",
+                        function: {
+                          name: "scale_training_difficulty",
+                          arguments: JSON.stringify({ difficultyScalePct: 30, reason: "Athlete requested +30%" }),
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            model: "deepseek-chat",
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: "Scaled today +30% using Zourdos et al. 2016 RIR autoregulation.",
+                },
+              },
+            ],
+          }),
+      };
+    };
+
+    const dsTurn = await runCoachTurn({
+      userMessage: "Make today 30% harder",
+      surface: "home",
+      settings: { apiKey: "sk-test-123", model: "deepseek-chat" },
+      runtimeCtx: makeCtx(),
+      fetchImpl: mockFetch,
+    });
+    assert.equal(dsTurn.mode, "deepseek");
+    assert.equal(dsTurn.difficultyScalePct, 30);
+    assert.match(dsTurn.reply, /30%/);
+  });
 });

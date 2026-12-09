@@ -37,6 +37,8 @@ import {
   createDefaultProfile,
   parseSetsAndTargetsFromDose,
 } from "../adaptive.mjs";
+import { enrichExerciseWithMetadata, getExerciseMetadata } from "../exercise-metadata.mjs";
+import { clampDifficultyScalePct } from "../science.mjs";
 
 const VALID_PLANS = new Set(plans.map((p) => p.id));
 const VALID_EQUIP = new Set(equipment.map((e) => e.id));
@@ -110,9 +112,11 @@ export function findSafeReplacement({
   tendonBlocked = false,
   excludeIds = new Set(),
   preferredPattern = null,
+  excludedMuscles = [],
 }) {
   const prof = EXERCISE_PROFILES[exerciseId];
   const soreSet = new Set(soreZones);
+  const excludedMuscleSet = new Set(excludedMuscles || []);
 
   const isSafeCandidate = (candId) => {
     if (!candId || candId === exerciseId || excludeIds.has(candId)) return false;
@@ -122,6 +126,11 @@ export function findSafeReplacement({
     if (!isExerciseCompatibleWithGear(ex, activeGearSet)) return false;
     const cProf = EXERCISE_PROFILES[candId];
     if (cProf?.stressZones?.some((z) => soreSet.has(z))) return false;
+    if (excludedMuscleSet.size > 0) {
+      const meta = getExerciseMetadata(candId);
+      const primaries = meta?.primaryMuscles || [];
+      if (primaries.some((m) => excludedMuscleSet.has(m))) return false;
+    }
     return true;
   };
 
@@ -183,6 +192,9 @@ export function sanitizeSessionPatch(patch = {}) {
   const rawEffort = EFFORT_ALIASES[patch.effortId] || patch.effortId;
   if (rawEffort && VALID_EFFORTS.has(rawEffort)) {
     clean.effortId = rawEffort;
+  }
+  if (patch.difficultyScalePct != null && Number.isFinite(Number(patch.difficultyScalePct))) {
+    clean.difficultyScalePct = clampDifficultyScalePct(Number(patch.difficultyScalePct));
   }
   if (patch.fingerWorkoutId && VALID_FINGER.has(patch.fingerWorkoutId)) {
     clean.fingerWorkoutId = patch.fingerWorkoutId;
@@ -269,6 +281,7 @@ export function validateAndRepairTailoring({
       minutes: proposedConfig.minutes,
       variantId: proposedConfig.variantId,
       effortId: proposedConfig.effortId,
+      difficultyScalePct: proposedConfig.difficultyScalePct,
       fingerWorkoutId: proposedConfig.fingerWorkoutId,
       climbingGrade: proposedConfig.climbingGrade,
       sessionEquipment: resolvedGear,
@@ -485,14 +498,17 @@ export function validateAndRepairTailoring({
           );
         }
         const parsed = parseSetsAndTargetsFromDose(nextCurrent);
-        current = {
-          ...nextCurrent,
-          targetSets: parsed.targetSets,
-          targetReps: parsed.targetReps,
-          targetHoldSec: parsed.targetHoldSec,
-          restSec: parsed.restSec,
-          pattern: parsed.profile?.pattern || EXERCISE_PROFILES[targetId]?.pattern || nextCurrent.pattern,
-        };
+        current = enrichExerciseWithMetadata(
+          {
+            ...nextCurrent,
+            targetSets: parsed.targetSets,
+            targetReps: parsed.targetReps,
+            targetHoldSec: parsed.targetHoldSec,
+            restSec: parsed.restSec,
+            pattern: parsed.profile?.pattern || EXERCISE_PROFILES[targetId]?.pattern || nextCurrent.pattern,
+          },
+          EXERCISE_PROFILES[targetId],
+        );
       } else {
         if (current.targetSets == null || current.pattern == null) {
           const parsed = parseSetsAndTargetsFromDose(current);

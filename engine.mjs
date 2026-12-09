@@ -1,3 +1,6 @@
+import { MOCAP_EXERCISES } from './mocap-exercises.mjs';
+import { enrichExerciseWithMetadata } from './exercise-metadata.mjs';
+
 export const plans = [
   { id: 'climb', name: 'Climbing & finger strength', category: 'Climbing', description: 'Unified climbing and Beastmaker finger training: edge strength, repeaters, pinch, pulling power, steep-wall core, and slab control.', focus: 'Beastmaker grip, pulling, core & climbing strength', level: 'All levels' },
   { id: 'run', name: 'Runner’s strength', category: 'Running', description: 'Build single-leg strength, eccentric hamstring resilience, reactive plyometrics, and trunk control for running.', focus: 'Single-leg power, hips, calves and plyometrics', level: 'All levels' },
@@ -542,7 +545,7 @@ function fingerSession(workoutId, budget, gear, board, gradeId = '7a', bwRef = 7
   }
 
   const exercises = steps.map(step => {
-    const [name, cue, , gearName] = drills[step.id];
+    const [name, cue, , gearName] = getDrill(step.id);
     const extra = buildHangExerciseExtra(step, board, grade, bwRef);
     return {
       id: step.id,
@@ -554,7 +557,7 @@ function fingerSession(workoutId, budget, gear, board, gradeId = '7a', bwRef = 7
   });
 
   for (const slot of antagonistSlots) {
-    const [name, cue, doseFn, gearName = 'Bodyweight'] = drills[slot.id];
+    const [name, cue, doseFn, gearName = 'Bodyweight'] = getDrill(slot.id);
     const prescription = typeof doseFn === 'function' ? doseFn(slot.seconds) : doseFn;
     const bothSides = /per (side|hand)\b/.test(prescription);
     const count = typeof doseFn === 'function' && doseFn.count ? doseFn.count(slot.seconds) : 1;
@@ -934,6 +937,29 @@ const drills = {
   'box-lateral-step-over': ['Lateral box step-over (40 cm)', 'Stand beside the 40 cm box face, plant the inside foot firmly on top, drive across cleanly to touch down on the opposite side, and repeat briskly.', sets('20–30 s brisk step-overs', 30, 45, 4), 'Plyo box (40×50×60 cm)'],
 };
 
+function buildMocapDoseSpec(ex) {
+  const d = ex?.dose;
+  if (!d) return sets('8–12 controlled reps', 35, 60, 5);
+  if (typeof d === 'string') return d;
+  if (d.kind === 'easy') return easy(d.label || '6–8 smooth reps', d.restSec ?? 20);
+  if (d.kind === 'fixed') return d.label || '3 × 30 s';
+  return sets(d.label || '8–12 controlled reps', d.effortSec ?? 35, d.restSec ?? 60, d.maxSets ?? 5);
+}
+
+function buildMocapDrillTuple(id, ex) {
+  return [ex?.name || id, ex?.cue || '', buildMocapDoseSpec(ex), ex?.gear || 'Bodyweight'];
+}
+
+function getDrill(id) {
+  if (Object.hasOwn(drills, id)) return drills[id];
+  if (Object.hasOwn(MOCAP_EXERCISES, id)) return buildMocapDrillTuple(id, MOCAP_EXERCISES[id]);
+  return undefined;
+}
+
+for (const [id, ex] of Object.entries(MOCAP_EXERCISES)) {
+  if (!Object.hasOwn(drills, id)) drills[id] = buildMocapDrillTuple(id, ex);
+}
+
 const progressions = {
   'strict-pull-up': ['Strict pull-up', 'On a secure pull-up bar, start from a controlled hang. Pull without kicking, clear the bar without craning your neck and lower under control. Stop before reps slow or shorten.', 'Pull-up bar'],
   'tempo-push-up': ['Tempo push-up', 'Keep a straight line from shoulders to heels. Lower for 3 seconds, pause briefly near the floor and press up without letting the hips sag. Use knees if needed.'],
@@ -1067,7 +1093,7 @@ function prescribe(exercise, level, bar, recovery) {
   const { seconds } = exercise;
   let { id } = exercise;
   // Keep the original slot's set count and rest, even when the movement changes.
-  const dose = drills[id][2];
+  const dose = getDrill(id)[2];
   let work = dose.work;
   if (level && targets[id]) {
     if (level !== 'easy') {
@@ -1129,7 +1155,7 @@ function block(name, seconds, ids, fixed = {}, board, effortId = 'standard') {
   let extra = flexible ? remaining % flexible : 0;
   const isWarmup = name === 'Warm-up';
   const exercises = ids.map(id => {
-    const [exName, cue, dose, gear = 'Bodyweight'] = drills[id];
+    const [exName, cue, dose, gear = 'Bodyweight'] = getDrill(id);
     const slotSec = fixed[id] ?? (share + (extra-- > 0 ? 1 : 0));
     if (isWarmup && !hangDrills.has(id)) {
       const flow = warmupFlowDose(id, slotSec, effortId, dose);
@@ -1254,7 +1280,9 @@ function mainBlock(name, seconds, ids, fixed, board, level, bar, variantId = 'cl
     }
     if (exercises.length === 1) return { rounds: 1, exercises };
     const rounds = Math.min(maxRounds, ...exercises.map(e => {
-      const { effort, rest } = drills[e.id][2];
+      const doseSpec = getDrill(e.id)?.[2];
+      const effort = typeof doseSpec === 'function' ? doseSpec.effort : 35;
+      const rest = typeof doseSpec === 'function' ? doseSpec.rest : 60;
       const scaledRest = Math.max(30, Math.round((rest * restScale) / 5) * 5);
       return Math.max(1, Math.floor(e.seconds / (effort + scaledRest)));
     }));
@@ -1266,8 +1294,9 @@ function mainBlock(name, seconds, ids, fixed, board, level, bar, variantId = 'cl
     if (!number) {
       group.exercises = exercises.map(e => {
         const prescribed = prescribe(e, level, bar);
-        if (prescribed.id !== e.id && drills[e.id]?.[2] && typeof drills[e.id][2] === 'function') {
-          const doseFn = drills[e.id][2];
+        const drillTuple = getDrill(e.id);
+        if (prescribed.id !== e.id && drillTuple?.[2] && typeof drillTuple[2] === 'function') {
+          const doseFn = drillTuple[2];
           return {
             ...prescribed,
             intervals: {
@@ -1352,7 +1381,9 @@ function mainBlock(name, seconds, ids, fixed, board, level, bar, variantId = 'cl
     }
 
     const steps = Array.from({ length: rounds }, (_, i) => exercises.map(e => {
-      const { effort, rest } = drills[e.id][2];
+      const doseSpec = getDrill(e.id)?.[2];
+      const effort = typeof doseSpec === 'function' ? doseSpec.effort : 35;
+      const rest = typeof doseSpec === 'function' ? doseSpec.rest : 60;
       const scaledRest = Math.max(30, Math.round((rest * restScale) / 5) * 5);
       const slotSec = Math.floor(e.seconds / rounds) + (i < e.seconds % rounds ? 1 : 0);
       const recovery = Math.min(scaledRest, Math.max(10, slotSec - effort));
@@ -1615,27 +1646,27 @@ function attachDiscreteLoads(sections, planId, gear, effortId, inventory, accent
   }
 
   return sections.map((section, idx) => {
-    if (idx !== 1) return section;
     const mapEx = (e) => {
+      if (idx !== 1) return enrichExerciseWithMetadata(e);
       const spec = WEIGHTED_EXERCISE_SPECS[e.id];
       if (spec) {
         const opts = { singlePlate: Boolean(spec.singlePlate), pair: Boolean(spec.pair) };
         const desired = spec.effortKg[effortId] ?? spec.effortKg.standard;
         const availableLoadsKg = getAvailableLoads(spec.loadEquipment, inventory, opts);
         const loadKg = snapLoadToInventory(desired, spec.loadEquipment, inventory, opts);
-        return decorateExerciseWithLoad(e, spec.loadEquipment, loadKg, availableLoadsKg, opts, false);
+        return enrichExerciseWithMetadata(decorateExerciseWithLoad(e, spec.loadEquipment, loadKg, availableLoadsKg, opts, false));
       }
       if (vestTargetIds.has(e.id)) {
         const desired = VEST_LOWER_IDS.has(e.id) ? (VEST_EFFORT_LOWER[effortId] ?? 8) : (VEST_EFFORT_UPPER[effortId] ?? 7);
         const availableLoadsKg = getAvailableLoads('vest', inventory);
         const loadKg = snapLoadToInventory(desired, 'vest', inventory);
-        return decorateExerciseWithLoad(e, 'vest', loadKg, availableLoadsKg, {}, true);
+        return enrichExerciseWithMetadata(decorateExerciseWithLoad(e, 'vest', loadKg, availableLoadsKg, {}, true));
       }
       if (hangDrills.has(e.id) && e.recommendedLoadKg > 0 && (gear.has('vest') || gear.has('plates'))) {
         const loadRecipe = formatPlateRecipe(e.recommendedLoadKg, inventory, gear);
-        return loadRecipe ? { ...e, loadRecipe } : e;
+        return enrichExerciseWithMetadata(loadRecipe ? { ...e, loadRecipe } : e);
       }
-      return e;
+      return enrichExerciseWithMetadata(e);
     };
     const exercises = section.exercises.map(mapEx);
     const groups = section.groups ? section.groups.map(g => ({ ...g, exercises: g.exercises.map(mapEx) })) : undefined;
@@ -1905,6 +1936,17 @@ export function buildSession(planId, minutes, equipmentIds, handstandStage = 'fl
 
   const accentSwappedCount = applyWeightedAccents(work, plan.id, resolvedVariant, gear, duration, fixed);
 
+  for (const [id, ex] of Object.entries(MOCAP_EXERCISES)) {
+    if (!ex || typeof ex !== 'object') continue;
+    const eligiblePlans = Array.isArray(ex.plans) ? ex.plans : [];
+    const matchesPlan = eligiblePlans.includes(plan.id) || (resolvedClimbFocus === 'fingers' && eligiblePlans.includes('fingers'));
+    if (!matchesPlan) continue;
+    if (!hasGearForName(ex.gear || 'Bodyweight', gear)) continue;
+    const slot = ex.slot === 'warmup' || ex.slot === 'recovery' ? ex.slot : 'work';
+    const targetPool = slot === 'warmup' ? warmup : slot === 'recovery' ? recovery : work;
+    if (!targetPool.includes(id)) targetPool.push(id);
+  }
+
   const rawSections = [
     block('Warm-up', warm, warmup, fixed, board, resolvedEffort),
     mainBlock(plan.id === 'hands' ? 'Skill practice' : 'Strength', duration * 60 - warm - cool, work, fixed, board, level, gear.has('bar'), resolvedVariant, resolvedClimbFocus === 'fingers' ? 'fingers' : plan.id, resolvedEffort),
@@ -1961,7 +2003,7 @@ const BOX_HEIGHTS_CM = {
 const exerciseCatalog = [
   ...Object.entries(drills).map(([id, [name, cue, doseSpec, gear = 'Bodyweight']]) => {
     const doseLabel = typeof doseSpec === 'function' ? doseSpec.work : doseSpec;
-    return {
+    return enrichExerciseWithMetadata({
       id,
       name,
       cue,
@@ -1970,9 +2012,9 @@ const exerciseCatalog = [
       isProgression: false,
       bothSides: isBilateralText(doseLabel),
       ...(BOX_HEIGHTS_CM[id] ? { boxHeightCm: BOX_HEIGHTS_CM[id] } : {}),
-    };
+    });
   }),
-  ...Object.entries(progressions).map(([id, [name, cue, gear = 'Bodyweight']]) => ({
+  ...Object.entries(progressions).map(([id, [name, cue, gear = 'Bodyweight']]) => enrichExerciseWithMetadata({
     id,
     name,
     cue,
@@ -1983,19 +2025,58 @@ const exerciseCatalog = [
   })),
 ];
 
+function hasGearForName(gearName, gearSet) {
+  const g = gearName || 'Bodyweight';
+  if (g === 'Bodyweight' || g === 'Clear wall') return true;
+  if (g === 'Pull-up bar') return gearSet.has('bar');
+  if (g === 'Resistance band') return gearSet.has('band');
+  if (g === 'Pinch block') return gearSet.has('pinch');
+  if (g === 'Weight plates') return gearSet.has('plates');
+  if (g === 'Dumbbells') return gearSet.has('dumbbells');
+  if (g === 'Kettlebells') return gearSet.has('kettlebells');
+  if (g === 'Weighted vest') return gearSet.has('vest');
+  if (g === 'Pulley + bar') return gearSet.has('pulley');
+  if (g === 'Training bench') return gearSet.has('bench');
+  if (g.startsWith('Plyo box')) return gearSet.has('box');
+  if (g.startsWith('Beastmaker')) return gearSet.has('bm1000') || gearSet.has('bm2000');
+  return true;
+}
+
+function buildMocapCatalogItem(id, ex) {
+  const [name, cue, doseSpec, gear = 'Bodyweight'] = buildMocapDrillTuple(id, ex);
+  const doseLabel = typeof doseSpec === 'function' ? doseSpec.work : doseSpec;
+  return enrichExerciseWithMetadata({
+    id,
+    name,
+    cue,
+    gear,
+    isHang: false,
+    isProgression: false,
+    bothSides: Boolean(ex?.bothSides) || isBilateralText(doseLabel),
+  });
+}
+
 const exerciseByIdMap = new Map(exerciseCatalog.map(item => [item.id, item]));
 
 export function getExerciseCatalog() {
-  return exerciseCatalog.map(item => ({ ...item }));
+  const base = exerciseCatalog.map(item => ({ ...item }));
+  for (const [id, ex] of Object.entries(MOCAP_EXERCISES)) {
+    if (!exerciseByIdMap.has(id)) base.push(buildMocapCatalogItem(id, ex));
+  }
+  return base;
 }
 
 export function getExerciseById(id) {
   const item = exerciseByIdMap.get(id);
-  return item ? { ...item } : null;
+  if (item) return { ...item };
+  if (typeof id === 'string' && Object.hasOwn(MOCAP_EXERCISES, id)) {
+    return buildMocapCatalogItem(id, MOCAP_EXERCISES[id]);
+  }
+  return null;
 }
 
 export function getExercisePrescription(id, slotSeconds = 180, board = 'Beastmaker 1000', climbingGrade = '7a', bodyweightKg = 70) {
-  const item = exerciseByIdMap.get(id);
+  const item = getExerciseById(id);
   if (!item) return null;
   const grade = gradeById.get(climbingGrade) ?? gradeById.get('7a');
   const bw = Number.isFinite(Number(bodyweightKg)) && Number(bodyweightKg) > 0 ? Math.max(30, Math.min(200, Number(bodyweightKg))) : 70;
@@ -2036,8 +2117,9 @@ export function getExercisePrescription(id, slotSeconds = 180, board = 'Beastmak
     );
   }
 
-  if (drills[id]) {
-    const doseSpec = drills[id][2];
+  const drillEntry = getDrill(id);
+  if (drillEntry) {
+    const doseSpec = drillEntry[2];
     if (typeof doseSpec === 'function') {
       const effectiveSec = Math.max(120, sec);
       const setsCount = doseSpec.count(effectiveSec);

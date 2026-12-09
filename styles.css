@@ -4448,3 +4448,197 @@ dialog[open]::backdrop {
   gap: 6px;
   flex-wrap: wrap;
 }
+
+/* ==========================================================================
+   Difficulty Scrubber, SZTAB Banner, Metadata Chips & Science Dashboards
+   ========================================================================== */
+
+.difficulty-scrubber-dial {
+  grid-column: 1 / -1;
+}
+.difficulty-snap-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.difficulty-telemetry-readout {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  align-items: center;
+}
+.difficulty-guardrail-note {
+  margin-top: 6px;
+  color: var(--coral, #e25c47);
+}
+.player-difficulty-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--surface-2, rgba(128, 128, 128, 0.08));
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
+}
+.player-difficulty-val {
+  min-width: 38px;
+  text-align: center;
+  font-weight: 700;
+}
+
+.sztab-orchestrated-banner {
+  border: 1px solid var(--accent, #2e8b57);
+  border-radius: 14px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  background: var(--surface-2, rgba(46, 139, 87, 0.07));
+}
+.sztab-banner-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sztab-banner-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sztab-badge {
+  font-weight: 700;
+  font-size: 0.85rem;
+  letter-spacing: 0.02em;
+}
+.sztab-tier-pill {
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-1, #fff);
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.25));
+}
+.sztab-session-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+.sztab-session-chip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface-1, #fff);
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
+}
+.sztab-session-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.exercise-meta-chips,
+.sched-day-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+.meta-diff-pill,
+.muscle-chip,
+.stimulus-tag,
+.recovery-tag {
+  font-size: 0.72rem;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.24));
+  background: var(--surface-2, rgba(128, 128, 128, 0.06));
+}
+.muscle-chip.primary {
+  font-weight: 600;
+}
+.muscle-chip.secondary {
+  opacity: 0.82;
+}
+
+.muscle-volume-grid,
+.scientific-methods-grid,
+.multisystem-grid,
+.capacity-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.muscle-vol-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.muscle-vol-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+.muscle-vol-track {
+  position: relative;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--surface-2, rgba(128, 128, 128, 0.14));
+  overflow: hidden;
+}
+.muscle-vol-fill.completed {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  background: var(--mint, #2e8b57);
+}
+.muscle-vol-fill.planned {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--accent, #4a90e2);
+  opacity: 0.55;
+}
+.muscle-vol-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--ink, #111);
+  opacity: 0.55;
+}
+.science-method-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
+  background: var(--surface-2, rgba(128, 128, 128, 0.05));
+}
+.science-method-cites {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+.multisystem-stats {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 0.85rem;
+}
+.capacity-primary-val {
+  font-size: 1.2rem;
+  font-weight: 700;
+  margin-top: 6px;
+}

@@ -122,6 +122,75 @@ function getExerciseNameStripRe() {
   return cachedExerciseNameStripRe;
 }
 
+const MUSCLE_PHRASE_MAP = [
+  ["upper back", "upper_back_scapular"],
+  ["lower back", "lower_back_erectors"],
+  ["hip flexors", "hip_flexors_adductors"],
+  ["hip flexor", "hip_flexors_adductors"],
+  ["forearms", "finger_flexors"],
+  ["forearm", "finger_flexors"],
+  ["flexors", "finger_flexors"],
+  ["extensors", "forearm_extensors_pronators"],
+  ["hamstrings", "hamstrings"],
+  ["hamstring", "hamstrings"],
+  ["shoulders", "anterior_delts"],
+  ["shoulder", "anterior_delts"],
+  ["delts", "lateral_posterior_delts"],
+  ["quads", "quads"],
+  ["quad", "quads"],
+  ["glutes", "glutes"],
+  ["glute", "glutes"],
+  ["calves", "calves_achilles"],
+  ["calf", "calves_achilles"],
+  ["biceps", "biceps_brachialis"],
+  ["bicep", "biceps_brachialis"],
+  ["triceps", "triceps"],
+  ["tricep", "triceps"],
+  ["chest", "pecs"],
+  ["pecs", "pecs"],
+  ["lats", "lats_teres"],
+  ["lat", "lats_teres"],
+  ["core", "core_anterior"],
+  ["abs", "core_anterior"],
+  ["obliques", "core_obliques"],
+  ["adductors", "hip_flexors_adductors"],
+];
+
+function extractMuscleMentions(text) {
+  const found = [];
+  const lower = String(text || "").toLowerCase();
+  for (const [phrase, canonical] of MUSCLE_PHRASE_MAP) {
+    if (new RegExp(`\\b${escapeRegExp(phrase)}\\b`, "i").test(lower) && !found.includes(canonical)) {
+      found.push(canonical);
+    }
+  }
+  return found;
+}
+
+function parseDifficultyScaleIntent(msg) {
+  const pctMatch =
+    msg.match(/(?:make\s+(?:it|today|session|this)\s+|scale\s+(?:up|down)\s+(?:by\s+)?)?(\d{1,2})\s*%\s*(harder|heavier|more intense|up|easier|lighter|down|less intense)?/i) ||
+    msg.match(/(harder|easier|lighter|heavier|scale\s+up|scale\s+down)\s+(?:by\s+)?(\d{1,2})\s*%/i);
+  if (!pctMatch) return null;
+
+  let pct = 0;
+  let dir = "";
+  if (/^\d+$/.test(pctMatch[1])) {
+    pct = Number(pctMatch[1]);
+    dir = (pctMatch[2] || "").toLowerCase();
+  } else {
+    dir = (pctMatch[1] || "").toLowerCase();
+    pct = Number(pctMatch[2]);
+  }
+  if (!Number.isFinite(pct) || pct <= 0) return null;
+
+  const isDown =
+    /easier|lighter|down|less/.test(dir) ||
+    /\bscale\s+down\b|\beasier\b|\blighter\b/.test(msg);
+  const signedDelta = isDown ? -pct : pct;
+  return { deltaPct: signedDelta };
+}
+
 function parseLocalIntent(userMessage = "", surface = "home", ctx, explicitConfig = null) {
   const msg = String(userMessage || "").toLowerCase();
   const calls = [];
@@ -143,6 +212,46 @@ function parseLocalIntent(userMessage = "", surface = "home", ctx, explicitConfi
 
   const negCtx = collectNegatedSpans(msg);
   const sorenessText = negCtx.stripped.replace(getExerciseNameStripRe(), " ");
+
+  // 1b. Percentage difficulty scaling intent (e.g., "make today 25% harder", "scale down 20%")
+  const scaleIntent = parseDifficultyScaleIntent(msg);
+  if (scaleIntent) {
+    calls.push({
+      name: "scale_training_difficulty",
+      args: {
+        deltaPct: scaleIntent.deltaPct,
+        reason: scaleIntent.deltaPct > 0
+          ? `Scaled up ${scaleIntent.deltaPct}% as requested`
+          : `Scaled down ${Math.abs(scaleIntent.deltaPct)}% as requested`,
+      },
+    });
+    return calls;
+  }
+
+  // 1c. Microcycle / muscle bias adjustment intent (e.g., "more lats and hamstrings, less shoulders")
+  const boostClause = msg.match(/\b(?:more|boost|prioritize|focus\s+on|add\s+more)\s+([^,.]+)/i);
+  const reduceClause = msg.match(/\b(?:less|reduce|fewer|trim|avoid)\s+([^,.]+)/i);
+  const boostMuscles = boostClause ? extractMuscleMentions(boostClause[1]) : [];
+  const reduceMuscles = reduceClause ? extractMuscleMentions(reduceClause[1]) : [];
+  if (boostMuscles.length > 0 || reduceMuscles.length > 0 || /\b(shift\s+legs|away\s+from\s+(?:quality\s+)?runs?|high\s+acwr)\b/i.test(msg)) {
+    calls.push({
+      name: "adjust_planned_microcycle",
+      args: {
+        ...(boostMuscles.length ? { boostMuscles } : {}),
+        ...(reduceMuscles.length ? { reduceMuscles } : {}),
+        ...( /\b(shift\s+legs|away\s+from\s+(?:quality\s+)?runs?)\b/i.test(msg) ? { shiftLowerBodyAwayFromRunDates: true } : {}),
+        ...( /\b(high\s+acwr|deload\s+week|reduce\s+volume)\b/i.test(msg) ? { reduceHighAcwrVolume: true } : {}),
+        reason: "Adjusted weekly muscle balance & microcycle",
+      },
+    });
+    return calls;
+  }
+
+  // 1d. Planned training / muscle overview query (e.g., "what muscles am I training this week?")
+  if (/\b(what\s+muscles|which\s+muscles|planned\s+training|this\s+week['’]?s?\s+plan|upcoming\s+week|mesocycle|microcycle|sztab\s+plan|mev|mav|mrv)\b/i.test(msg)) {
+    calls.push({ name: "get_planned_training", args: {} });
+    return calls;
+  }
 
   // 1. Detect soreness / fatigue mentions
   const sorenessPatch = {};
@@ -392,7 +501,31 @@ export function runLocalCoachFallback({
   // Compose friendly plain-English reply
   let reply = "";
   const failedAddCall = toolCalls.find((t) => t.name === "add_session_exercise" && t.result?.ok === false);
-  if (surface === "player") {
+  const scaleCall = toolCalls.find((t) => t.name === "scale_training_difficulty" && t.result?.ok);
+  const planCall = toolCalls.find((t) => t.name === "get_planned_training" && t.result?.ok);
+  const adjCall = toolCalls.find((t) => t.name === "adjust_planned_microcycle" && t.result?.ok);
+  if (scaleCall) {
+    const r = scaleCall.result;
+    const phys = r.physiologicalChanges || {};
+    const swapNote = phys.swaps?.length ? ` Swapped ${phys.swaps.map((s) => `${s.from} -> ${s.to}`).join(", ")}.` : "";
+    reply = `Scaled session difficulty to ${r.difficultyScalePct >= 0 ? "+" : ""}${r.difficultyScalePct}% (${r.effortId}): RIR delta ${phys.rirDelta >= 0 ? "+" : ""}${phys.rirDelta}, sets ×${phys.volumeMultiplier}, load ×${phys.loadMultiplier}.${swapNote} (Zourdos et al. 2016 RIR autoregulation; Williams et al. 2017 EWMA load guardrails).`;
+  } else if (adjCall) {
+    const r = adjCall.result;
+    const parts = [];
+    if (r.boostMuscles?.length) parts.push(`boosted ${r.boostMuscles.join(", ")}`);
+    if (r.reduceMuscles?.length) parts.push(`reduced ${r.reduceMuscles.join(", ")}`);
+    reply = `Updated Week ${r.weekNumber} microcycle (${parts.join("; ") || "rebalanced volume"}). Weekly fractional sets and MEV/MAV/MRV targets updated (Schoenfeld et al. 2017; Schumann et al. 2022).`;
+  } else if (planCall) {
+    const r = planCall.result;
+    const mc = r.microcycle;
+    const activeMuscles = Object.entries(mc?.weeklyFractionalSets || {})
+      .filter(([, sets]) => sets > 0)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([m, sets]) => `${m} (${sets} sets)`);
+    const sztabTag = r.orchestratedPlanStatus ? ` [Sztab: ${r.orchestratedPlanStatus.priorityTier}]` : "";
+    reply = `Week ${r.weekNumber} (${mc?.phaseName || "Accumulation"}${sztabTag}, scale ${mc?.difficultyScalePct >= 0 ? "+" : ""}${mc?.difficultyScalePct ?? 0}%): targeting ${activeMuscles.join(", ") || "full-body balance"}. Tracked via fractional set landmarks & Banister/EWMA load (Schoenfeld et al. 2017; Williams et al. 2017).`;
+  } else if (surface === "player") {
     const addCall = toolCalls.find((t) => t.name === "add_session_exercise" && t.result?.ok);
     const swapCall = toolCalls.find((t) => t.name === "swap_station_exercise" && t.result?.ok);
     const doseCall = toolCalls.find((t) => t.name === "adjust_station_dose" && t.result?.ok);
@@ -486,6 +619,7 @@ export async function runCoachTurn({
     sessionConfigChanged: false,
     checkinChanged: false,
     profileChanged: false,
+    mesocycleChanged: false,
   };
 
   const crossSummary = summarizePeerLoadForFieldwork(ctx.crossAppContext, now);
@@ -507,6 +641,8 @@ export async function runCoachTurn({
       ...local,
       session: ctx.session,
       sessionConfig: ctx.sessionConfig,
+      difficultyScalePct: ctx.sessionConfig.difficultyScalePct ?? ctx.state?.profile?.difficultyScalePct ?? 0,
+      mesocycle: ctx.state?.mesocycle || null,
       gearMode: ctx.gearMode,
       equipmentIds: ctx.equipmentIds,
       stationOverrides: ctx.stationOverrides,
@@ -519,6 +655,7 @@ export async function runCoachTurn({
       sessionConfigChanged: ctx.sessionConfigChanged,
       checkinChanged: ctx.checkinChanged,
       profileChanged: ctx.profileChanged,
+      mesocycleChanged: ctx.mesocycleChanged,
     };
   }
 
@@ -613,6 +750,8 @@ export async function runCoachTurn({
       skillsUsed: activeSkills.map((s) => ({ id: s.id, name: s.shortName })),
       session: ctx.session,
       sessionConfig: ctx.sessionConfig,
+      difficultyScalePct: ctx.sessionConfig.difficultyScalePct ?? ctx.state?.profile?.difficultyScalePct ?? 0,
+      mesocycle: ctx.state?.mesocycle || null,
       gearMode: ctx.gearMode,
       equipmentIds: ctx.equipmentIds,
       stationOverrides: ctx.stationOverrides,
@@ -625,6 +764,7 @@ export async function runCoachTurn({
       sessionConfigChanged: ctx.sessionConfigChanged,
       checkinChanged: ctx.checkinChanged,
       profileChanged: ctx.profileChanged,
+      mesocycleChanged: ctx.mesocycleChanged,
       trace: {
         mode: "deepseek",
         model: activeModel,
@@ -648,6 +788,8 @@ export async function runCoachTurn({
       ...local,
       session: ctx.session,
       sessionConfig: ctx.sessionConfig,
+      difficultyScalePct: ctx.sessionConfig.difficultyScalePct ?? ctx.state?.profile?.difficultyScalePct ?? 0,
+      mesocycle: ctx.state?.mesocycle || null,
       gearMode: ctx.gearMode,
       equipmentIds: ctx.equipmentIds,
       stationOverrides: ctx.stationOverrides,
@@ -660,6 +802,7 @@ export async function runCoachTurn({
       sessionConfigChanged: ctx.sessionConfigChanged,
       checkinChanged: ctx.checkinChanged,
       profileChanged: ctx.profileChanged,
+      mesocycleChanged: ctx.mesocycleChanged,
     };
   }
 }

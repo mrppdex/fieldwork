@@ -12,6 +12,7 @@ import {
   TRAINING_GOALS,
   buildAdaptiveSession,
   computeAnalytics,
+  computeDashboardStats,
   computeReadiness,
   createDefaultProfile,
   evaluateSetAutoregulation,
@@ -19,6 +20,7 @@ import {
   generateMesocycle,
   getHoldStats,
   importBackup,
+  materializePlannedMicrocycle,
   migrateState,
   recordCompletedSession,
 } from './adaptive.mjs';
@@ -1926,4 +1928,202 @@ test('recordCompletedSession tracks pinch weight PRs when loadKg > 0 and falls b
   assert.equal(r3.state.prs['pinch-lift']?.value, 17.5);
   assert.equal(r3.state.prs['pinch-lift']?.label, '17.5 kg pinch');
   assert.ok(r3.newPRs.some(p => p.exerciseId === 'pinch-lift' && p.value === 17.5));
+});
+
+test('EXERCISE_PROFILES carries full metadata and migrateState/backup preserve difficultyScalePct, orchestratedPlan, and sztabDossier', () => {
+  for (const [id, prof] of Object.entries(EXERCISE_PROFILES)) {
+    assert.ok(Number.isInteger(prof.difficulty) && prof.difficulty >= 1 && prof.difficulty <= 10, `${id} difficulty`);
+    assert.ok(Array.isArray(prof.primaryMuscles) && prof.primaryMuscles.length > 0, `${id} primaryMuscles`);
+    assert.ok(prof.doseEnvelope && typeof prof.doseEnvelope === 'object', `${id} doseEnvelope`);
+  }
+
+  const stateWithSztab = migrateState({
+    adaptiveState: {
+      profile: { primaryPlan: 'climb', difficultyScalePct: 23, equipment: ['bm1000', 'bar'] },
+      orchestratedPlan: { id: 'sztab-plan-1', weeks: [{ week: 1, days: [{ dayIndex: 0, dayLabel: 'Mon', isRest: false, planId: 'cali', minutes: 40, variantId: 'variety' }] }] },
+      sztabDossier: { athleteNote: 'Protect left shoulder', updatedAt: 1700000000000 },
+    },
+  });
+  assert.equal(stateWithSztab.profile.difficultyScalePct, 25); // clamped & stepped to 5
+  assert.equal(stateWithSztab.orchestratedPlan?.id, 'sztab-plan-1');
+  assert.equal(stateWithSztab.sztabDossier?.athleteNote, 'Protect left shoulder');
+
+  const backupJson = exportBackup(stateWithSztab);
+  const imported = importBackup(backupJson);
+  assert.equal(imported.ok, true);
+  assert.equal(imported.state.profile.difficultyScalePct, 25);
+  assert.equal(imported.state.orchestratedPlan?.id, 'sztab-plan-1');
+  assert.equal(imported.state.sztabDossier?.athleteNote, 'Protect left shoulder');
+});
+
+test('buildAdaptiveSession supports difficultyScalePct (-50..+50), progression stepping, doseEnvelope clamping, and planIntelligence', () => {
+  const now = Date.now();
+  const baseProfile = createDefaultProfile({
+    primaryPlan: 'cali',
+    goal: 'strength',
+    experience: 'intermediate',
+    equipment: ['bar', 'dumbbells', 'kettlebells', 'vest'],
+    sessionMinutes: 45,
+  });
+
+  // Backward-compatible effortId -> difficultyScalePct mapping
+  const hardByEffort = buildAdaptiveSession({ profile: baseProfile, planId: 'cali', effortId: 'hard', now });
+  assert.equal(hardByEffort.difficultyScalePct, 20);
+  assert.equal(hardByEffort.planIntelligence.difficultyScalePct, 20);
+
+  // Explicit difficultyScalePct +35 steps up progressions & attaches planIntelligence
+  const scaledUp = buildAdaptiveSession({
+    profile: baseProfile,
+    planId: 'cali',
+    difficultyScalePct: 35,
+    now,
+  });
+  assert.equal(scaledUp.difficultyScalePct, 35);
+  assert.equal(scaledUp.effortId, 'advanced');
+  const pi = scaledUp.planIntelligence;
+  assert.ok(pi && typeof pi === 'object');
+  assert.equal(pi.difficultyScalePct, 35);
+  assert.ok(pi.averageDifficulty > 0 && pi.peakDifficulty >= pi.averageDifficulty);
+  assert.ok(Array.isArray(pi.primaryMuscles) && pi.primaryMuscles.length > 0);
+  assert.ok(Array.isArray(pi.secondaryMuscles));
+  assert.ok(Object.keys(pi.fractionalMuscleSets).length > 0);
+  assert.ok(pi.predictedStimulusDeltaPct > 0);
+  assert.ok(pi.predictedFatigueDeltaPct > 0);
+  assert.ok(pi.systemLoads?.muscular && pi.systemLoads?.cns && pi.systemLoads?.tendon);
+  assert.ok(pi.concurrentInterference && typeof pi.concurrentInterference.incomingRunInterferenceScore === 'number');
+  assert.ok(Array.isArray(pi.methodsCited) && pi.methodsCited.length >= 3);
+  assert.ok(Array.isArray(pi.guardrailWarnings));
+
+  // Verify max_strength / max_hang drills stay within doseEnvelope (no junk volume)
+  for (const ex of scaledUp.blocks[1].exercises) {
+    if (ex.primaryStimulus === 'max_strength' && ex.targetReps != null) {
+      assert.ok(ex.targetReps <= ex.doseEnvelope.optimalRange[1], `${ex.id} reps ${ex.targetReps} exceeded optimalRange`);
+    }
+    if (ex.doseEnvelope?.maxSets > 0 && !ex.round) {
+      assert.ok(ex.targetSets <= ex.doseEnvelope.maxSets, `${ex.id} sets ${ex.targetSets} exceeded maxSets`);
+    }
+  }
+
+  // Negative scale (-40) steps down progressions and lowers average difficulty vs +35
+  const scaledDown = buildAdaptiveSession({
+    profile: baseProfile,
+    planId: 'cali',
+    difficultyScalePct: -40,
+    now,
+  });
+  assert.equal(scaledDown.difficultyScalePct, -40);
+  assert.equal(scaledDown.effortId, 'easy');
+  assert.ok(scaledDown.planIntelligence.predictedFatigueDeltaPct < 0);
+  assert.ok(scaledDown.planIntelligence.averageDifficulty <= scaledUp.planIntelligence.averageDifficulty);
+
+  // Tendon guardrail caps positive escalation when finger sessions >= 2 in 7d
+  const fingerHistory = [
+    { id: 'f1', plan: 'climb', climbFocus: 'fingers', seconds: 2400, date: now - 4 * 86400000, sessionRpe: 8.5, exercises: [] },
+    { id: 'f2', plan: 'climb', climbFocus: 'fingers', seconds: 2400, date: now - 2 * 86400000, sessionRpe: 8.5, exercises: [] },
+  ];
+  const guardedUp = buildAdaptiveSession({
+    profile: { ...baseProfile, primaryPlan: 'climb', climbFocus: 'fingers', equipment: ['bm1000', 'bar'] },
+    planId: 'climb',
+    climbFocus: 'fingers',
+    difficultyScalePct: 40,
+    history: fingerHistory,
+    now,
+  });
+  assert.ok(guardedUp.planIntelligence.guardrailWarnings.length > 0);
+});
+
+test('generateMesocycle & materializePlannedMicrocycle resolve stations, muscle landmarks, citations, and sztab orchestration', () => {
+  const now = Date.now();
+  const profile = createDefaultProfile({
+    primaryPlan: 'climb',
+    secondaryPlans: ['cali'],
+    equipment: ['bm1000', 'bar', 'pinch'],
+    weeklyFrequency: 4,
+    sessionMinutes: 40,
+  });
+  const meso = generateMesocycle(profile, [], now);
+  assert.equal(meso.weeks.length, 5);
+  assert.ok(Array.isArray(meso.periodizationCitations) && meso.periodizationCitations.length >= 2);
+  for (const week of meso.weeks) {
+    assert.ok(week.weeklyFractionalSets && Object.keys(week.weeklyFractionalSets).length > 0);
+    assert.ok(week.volumeLandmarks && week.volumeLandmarks.lats_teres?.mev > 0);
+    for (const day of week.days) {
+      if (!day.isRest) {
+        assert.ok(Array.isArray(day.plannedStations) && day.plannedStations.length > 0);
+        assert.ok(Array.isArray(day.targetMuscles?.primary) && day.targetMuscles.primary.length > 0);
+        assert.ok(Array.isArray(day.bodyRegions) && day.bodyRegions.length > 0);
+        assert.ok(day.averageDifficulty > 0 && day.peakDifficulty >= day.averageDifficulty);
+      }
+    }
+  }
+
+  const micro = materializePlannedMicrocycle({ profile, mesocycle: meso, sessions: [] }, { weekNumber: 2, difficultyScalePct: 15, now });
+  assert.equal(micro.weekNumber, 2);
+  assert.equal(micro.difficultyScalePct, 15);
+  assert.ok(micro.muscleVolumeStatus?.lats_teres?.mev > 0);
+  assert.ok(micro.days.some(d => !d.isRest && d.plannedStations.length > 0 && d.planIntelligence));
+
+  // Respects state.orchestratedPlan when orchestratedBy === 'sztab'
+  const sztabState = {
+    profile,
+    mesocycle: { ...meso, orchestratedBy: 'sztab' },
+    orchestratedPlan: {
+      weeks: [
+        {
+          week: 1,
+          days: [
+            { dayIndex: 0, dayLabel: 'Mon', isRest: false, planId: 'run', variantId: 'variety', minutes: 35, title: 'Sztab Run Override' },
+            { dayIndex: 1, dayLabel: 'Tue', isRest: true, title: 'Sztab Rest' },
+          ],
+        },
+      ],
+    },
+    sessions: [],
+  };
+  const sztabMicro = materializePlannedMicrocycle(sztabState, { weekNumber: 1, now });
+  assert.equal(sztabMicro.orchestratedBy, 'sztab');
+  assert.equal(sztabMicro.days[0].planId, 'run');
+  assert.equal(sztabMicro.days[0].title, 'Sztab Run Override');
+  assert.equal(sztabMicro.days[1].isRest, true);
+});
+
+test('computeReadiness, computeAnalytics, and computeDashboardStats include multiSystemLoad, capacityEstimates, and muscleVolumeStatus', () => {
+  const now = Date.now();
+  const profile = createDefaultProfile({
+    primaryPlan: 'climb',
+    equipment: ['bm1000', 'bar', 'kettlebells'],
+    benchmarks: { bodyweightKg: 72, maxHang10sAddedKg: 18 },
+  });
+  const sessions = [
+    {
+      id: 's1',
+      plan: 'climb',
+      climbFocus: 'fingers',
+      seconds: 2400,
+      date: now - 3 * 86400000,
+      sessionRpe: 8,
+      exercises: [
+        { id: 'bm-max-hang', sets: [{ holdSec: 10, addedKg: 18, rpe: 8, quality: 'clean' }] },
+        { id: 'strict-pull-up', sets: [{ reps: 6, loadKg: 16, rir: 2, quality: 'clean' }] },
+      ],
+    },
+  ];
+
+  const readiness = computeReadiness(DEFAULT_CHECKIN, profile, sessions, now);
+  assert.ok(readiness.multiSystemLoad?.muscular && readiness.multiSystemLoad?.cns && readiness.multiSystemLoad?.tendon);
+  assert.ok(readiness.multiSystemLoad?.foster && typeof readiness.multiSystemLoad.foster.monotony === 'number');
+  assert.ok(readiness.capacityEstimates?.finger?.criticalForcePctBw > 0);
+  assert.ok(readiness.capacityEstimates?.lifts?.['strict-pull-up']?.e1rmKg > 0);
+  assert.ok(readiness.muscleVolumeStatus?.lats_teres?.completedSets > 0);
+  assert.ok(typeof readiness.muscleVolumeStatus?.lats_teres?.recoveryPct === 'number');
+
+  const analytics = computeAnalytics({ profile, sessions }, now);
+  assert.ok(analytics.multiSystemLoad?.muscular);
+  assert.ok(analytics.capacityEstimates?.finger?.criticalForcePctBw > 0);
+  assert.ok(analytics.muscleVolumeStatus?.finger_flexors?.completedSets > 0);
+
+  const dash = computeDashboardStats({ profile, sessions }, { timeframe: '30d', now });
+  assert.ok(dash.multiSystemLoad?.tendon);
+  assert.ok(dash.capacityEstimates?.finger?.maxHang20mmPctBw > 0);
+  assert.ok(dash.muscleVolumeStatus?.lats_teres);
 });

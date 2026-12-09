@@ -23,6 +23,26 @@ import {
   VEST_UPPER_IDS,
   WEIGHTED_EXERCISE_SPECS,
 } from './engine.mjs';
+import { MOCAP_EXERCISES } from './mocap-exercises.mjs';
+import {
+  getExerciseMetadata,
+  enrichExerciseWithMetadata,
+  resolveProgressionStep,
+} from './exercise-metadata.mjs';
+import {
+  LITERATURE_CITATIONS,
+  SCIENTIFIC_METHODS_REGISTRY,
+  MUSCLE_TAXONOMY,
+  CANONICAL_MUSCLE_IDS,
+  computeMultiSystemLoadModel,
+  computeMuscleVolumeAndRecovery,
+  estimateAthleteCapacityState,
+  computeConcurrentInterference,
+  clampDifficultyScalePct,
+  effortToDifficultyScalePct,
+  difficultyScalePctToEffortId,
+  computeDifficultyScaleAdjustment,
+} from './science.mjs';
 
 export { climbingGrades };
 export const SCHEMA_VERSION = 2;
@@ -374,6 +394,23 @@ export const EXERCISE_PROFILES = {
   'box-lateral-step-over': { pattern: 'conditioning', stressZones: ['knees', 'ankles_calves', 'hips'], unit: 'seconds', defaultHoldSec: 25, metabolicWeight: 1.6, isExplosive: true, regressions: ['box-step-up', 'skater-step'], progressions: [], jointFriendlySwaps: { knees: 'shadow-boxing', ankles_calves: 'shadow-boxing', hips: 'shadow-boxing' } },
 };
 
+for (const [id, ex] of Object.entries(MOCAP_EXERCISES)) {
+  if (ex?.profile && !Object.hasOwn(EXERCISE_PROFILES, id)) {
+    EXERCISE_PROFILES[id] = ex.profile;
+  }
+}
+
+for (const id of Object.keys(EXERCISE_PROFILES)) {
+  const meta = getExerciseMetadata(id);
+  if (meta) {
+    EXERCISE_PROFILES[id] = {
+      ...meta,
+      ...EXERCISE_PROFILES[id],
+      metadata: meta,
+    };
+  }
+}
+
 const VALID_PLAN_IDS = new Set(plans.map(p => p.id));
 const VALID_EQUIP_IDS = new Set(equipment.map(e => e.id));
 const VALID_GOAL_IDS = new Set(TRAINING_GOALS.map(g => g.id));
@@ -401,6 +438,8 @@ const own = (obj, key) => (
     : undefined
 );
 
+const getExerciseProfile = (id) => own(EXERCISE_PROFILES, id) ?? own(MOCAP_EXERCISES, id)?.profile;
+
 function roundHalf(n) {
   return Math.round(n * 2) / 2;
 }
@@ -410,6 +449,37 @@ function finiteNum(val, fallback = 0) {
   if (typeof val === 'string' && val.trim() === '') return fallback;
   const n = Number(val);
   return Number.isFinite(n) ? n : fallback;
+}
+
+function mapExperienceToScienceTier(experience, climbingGrade) {
+  const gradeTier = climbingGrades.find(g => g.id === climbingGrade)?.tier;
+  if (gradeTier === 'elite') return 'elite';
+  if (experience === 'beginner') return 'foundation';
+  if (experience === 'advanced') return 'advanced';
+  return 'intermediate';
+}
+
+function extractCrossAppRuns(crossAppContext) {
+  if (!crossAppContext || typeof crossAppContext !== 'object') return [];
+  if (Array.isArray(crossAppContext.peerLoad)) return crossAppContext.peerLoad;
+  if (Array.isArray(crossAppContext.recentLoad)) {
+    return crossAppContext.recentLoad.filter(e => (e?.source_app ?? e?.sourceApp) === 'biegatak');
+  }
+  return [];
+}
+
+function resolveMethodsCited(methodIds = []) {
+  const uniqueIds = [...new Set(methodIds.filter(id => own(SCIENTIFIC_METHODS_REGISTRY, id)))];
+  return uniqueIds.map(id => {
+    const method = SCIENTIFIC_METHODS_REGISTRY[id];
+    const citations = (method.citationIds || [])
+      .map(cid => own(LITERATURE_CITATIONS, cid))
+      .filter(Boolean);
+    return {
+      ...method,
+      citations,
+    };
+  });
 }
 
 function estimateE1RM(weightKg, reps) {
@@ -441,7 +511,7 @@ export function hasEquipmentFor(exerciseId, equipmentIds) {
 const VALID_FORMAT_IDS = new Set(['standard', 'superset', 'circuit', 'emom', 'amrap', 'tabata']);
 
 export function parseSetsAndTargetsFromDose(exercise) {
-  const profile = own(EXERCISE_PROFILES, exercise?.id) ?? {
+  const profile = getExerciseProfile(exercise?.id) ?? {
     pattern: 'mobility',
     unit: 'reps',
     defaultReps: 8,
@@ -531,6 +601,12 @@ export function createDefaultProfile(legacySetup = {}) {
 
   const defaultGradeForExp = experience === 'beginner' ? '6b' : experience === 'advanced' ? '7c+' : '7a';
   const climbingGrade = VALID_GRADE_IDS.has(setup.climbingGrade) ? setup.climbingGrade : defaultGradeForExp;
+  const rawDifficultyScale = setup.difficultyScalePct;
+  const difficultyScalePct = rawDifficultyScale != null && rawDifficultyScale !== '' && Number.isFinite(Number(rawDifficultyScale))
+    ? clampDifficultyScalePct(rawDifficultyScale)
+    : VALID_EFFORT_IDS.has(setup.effort)
+      ? effortToDifficultyScalePct(setup.effort)
+      : 0;
 
   return {
     name: typeof setup.name === 'string' ? setup.name.trim() : '',
@@ -542,12 +618,13 @@ export function createDefaultProfile(legacySetup = {}) {
     goal: VALID_GOAL_IDS.has(setup.goal) ? setup.goal : 'strength',
     experience,
     climbingGrade,
+    difficultyScalePct,
     weeklyFrequency: Number.isFinite(Number(setup.weeklyFrequency))
       ? clamp(Math.round(Number(setup.weeklyFrequency)), 2, 6)
       : 3,
     sessionMinutes,
     equipment: equip,
-    inventory: normalizeInventory(setup.inventory),
+    inventory: normalizeInventory(setup.inventory ?? setup.equipmentInventory),
     handstandStage,
     fingerWorkout,
     benchmarks: {
@@ -699,6 +776,14 @@ export function generateMesocycle(profileInput, history = [], startDate = Date.n
     : [profile.fingerWorkout || 'a', 'b', 'd', 'f', 'c', 'e']
   ).filter((v, i, arr) => arr.indexOf(v) === i);
 
+  const tier = mapExperienceToScienceTier(profile.experience, profile.climbingGrade);
+  const mesoEffortId = difficultyScalePctToEffortId(profile.difficultyScalePct || 0);
+  const periodizationCitations = resolveMethodsCited([
+    'fractional_volume_landmarks',
+    'rir_rpe_autoregulation',
+    'multi_system_ewma_banister',
+  ]);
+
   const weeks = waveSpec.map(spec => {
     const phaseMeta = MESOCYCLE_PHASES[spec.phase];
     let fingerDaysThisWeek = 0;
@@ -713,6 +798,11 @@ export function generateMesocycle(profileInput, history = [], startDate = Date.n
           isRest: true,
           title: 'Active Recovery',
           focus: 'Mobility, walking, or full rest',
+          plannedStations: [],
+          targetMuscles: { primary: [], secondary: [] },
+          bodyRegions: [],
+          averageDifficulty: 0,
+          peakDifficulty: 0,
           completedSessionId: null,
         };
       }
@@ -753,6 +843,52 @@ export function generateMesocycle(profileInput, history = [], startDate = Date.n
         ? `Climbing · Fingerboard ${(fingerWorkoutId || 'a').toUpperCase()}`
         : `${planMeta.category} · ${variantId.charAt(0).toUpperCase() + variantId.slice(1)}`;
 
+      const baseSess = buildSession(
+        chosenPlan,
+        minutes,
+        profile.equipment,
+        profile.handstandStage,
+        variantId,
+        mesoEffortId,
+        fingerWorkoutId || profile.fingerWorkout,
+        profile.climbingGrade,
+        profile.benchmarks.bodyweightKg,
+        profile.inventory,
+        chosenPlan === 'climb' ? climbFocus : 'full',
+      );
+      const mainExercises = Array.isArray(baseSess?.[1]?.exercises) ? baseSess[1].exercises : [];
+      const stationMap = new Map();
+      for (const ex of mainExercises) {
+        if (!ex || typeof ex !== 'object') continue;
+        const parsed = parseSetsAndTargetsFromDose(ex);
+        const scaledSets = Math.max(1, Math.round((parsed.targetSets || 1) * spec.volumeFactor));
+        const existing = stationMap.get(ex.id);
+        if (existing) {
+          existing.targetSets += 1;
+        } else {
+          stationMap.set(ex.id, {
+            id: ex.id,
+            name: ex.name,
+            difficulty: ex.difficulty ?? null,
+            bodyRegion: ex.bodyRegion ?? null,
+            primaryMuscles: ex.primaryMuscles || [],
+            secondaryMuscles: ex.secondaryMuscles || [],
+            targetSets: ex.round != null ? 1 : scaledSets,
+          });
+        }
+      }
+      const plannedStations = [...stationMap.values()];
+      const primarySet = new Set();
+      const secondarySet = new Set();
+      const regionSet = new Set();
+      const diffs = [];
+      for (const st of plannedStations) {
+        if (Number.isFinite(st.difficulty)) diffs.push(st.difficulty);
+        if (st.bodyRegion) regionSet.add(st.bodyRegion);
+        for (const m of st.primaryMuscles) primarySet.add(m);
+        for (const m of st.secondaryMuscles) secondarySet.add(m);
+      }
+
       return {
         dayIndex,
         dayLabel,
@@ -764,9 +900,43 @@ export function generateMesocycle(profileInput, history = [], startDate = Date.n
         minutes,
         title,
         focus: spec.phase === 'deload' ? 'Deload & tissue recovery' : planMeta.focus,
+        plannedStations,
+        targetMuscles: {
+          primary: [...primarySet],
+          secondary: [...secondarySet].filter(m => !primarySet.has(m)),
+        },
+        bodyRegions: [...regionSet],
+        averageDifficulty: diffs.length ? Number((diffs.reduce((a, b) => a + b, 0) / diffs.length).toFixed(1)) : 0,
+        peakDifficulty: diffs.length ? Math.max(...diffs) : 0,
         completedSessionId: null,
       };
     });
+
+    const weekPlannedSessions = days
+      .filter(d => !d.isRest)
+      .map(d => ({ exercises: d.plannedStations || [] }));
+    const weekVolumeStatus = computeMuscleVolumeAndRecovery([], weekPlannedSessions, tier, getExerciseMetadata, startDate);
+    const weeklyFractionalSets = {};
+    const volumeLandmarks = {};
+    for (const mId of CANONICAL_MUSCLE_IDS) {
+      const entry = weekVolumeStatus[mId];
+      if (!entry) continue;
+      weeklyFractionalSets[mId] = entry.plannedSets;
+      volumeLandmarks[mId] = {
+        plannedSets: entry.plannedSets,
+        mev: entry.mev,
+        mav: entry.mav,
+        mrv: entry.mrv,
+        band: entry.projectedBand,
+      };
+    }
+    const activeDayDiffs = days.filter(d => !d.isRest && d.averageDifficulty > 0);
+    const weekAvgDifficulty = activeDayDiffs.length
+      ? Number((activeDayDiffs.reduce((s, d) => s + d.averageDifficulty, 0) / activeDayDiffs.length).toFixed(1))
+      : 0;
+    const weekPeakDifficulty = activeDayDiffs.length
+      ? Math.max(...activeDayDiffs.map(d => d.peakDifficulty || 0))
+      : 0;
 
     return {
       week: spec.week,
@@ -776,6 +946,11 @@ export function generateMesocycle(profileInput, history = [], startDate = Date.n
       intensityRpeTarget: spec.intensityRpeTarget,
       rirTarget: spec.rirTarget,
       focusNote: spec.focusNote,
+      averageDifficulty: weekAvgDifficulty,
+      peakDifficulty: weekPeakDifficulty,
+      weeklyFractionalSets,
+      volumeLandmarks,
+      periodizationCitations,
       days,
     };
   });
@@ -789,7 +964,164 @@ export function generateMesocycle(profileInput, history = [], startDate = Date.n
     goal: profile.goal,
     startDate,
     currentWeek: 1,
+    periodizationCitations,
     weeks,
+  };
+}
+
+export function materializePlannedMicrocycle(
+  stateInput,
+  { weekNumber, difficultyScalePct, checkIn, crossAppContext, now = Date.now() } = {},
+) {
+  const state = migrateState({ adaptiveState: stateInput });
+  const refNow = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+  const mesocycle = state.mesocycle || generateMesocycle(state.profile, state.sessions, refNow);
+  const targetWeek = clamp(Math.round(finiteNum(weekNumber, mesocycle.currentWeek ?? 1)), 1, mesocycle.weeks.length || 5);
+  const baseWeek = mesocycle.weeks[targetWeek - 1] || mesocycle.weeks[0];
+
+  const isSztabOrchestrated = mesocycle.orchestratedBy === 'sztab' && state.orchestratedPlan;
+  let sourceDays = Array.isArray(baseWeek?.days) ? baseWeek.days : [];
+  if (isSztabOrchestrated) {
+    const orchWeeks = Array.isArray(state.orchestratedPlan.weeks) ? state.orchestratedPlan.weeks : null;
+    const orchWeek = orchWeeks
+      ? (orchWeeks.find(w => w?.week === targetWeek) || orchWeeks[targetWeek - 1])
+      : null;
+    const orchDays = Array.isArray(orchWeek?.days)
+      ? orchWeek.days
+      : (Array.isArray(state.orchestratedPlan.days) ? state.orchestratedPlan.days : null);
+    if (orchDays && orchDays.length > 0) {
+      sourceDays = orchDays.map((od, idx) => {
+        const fallback = sourceDays[idx] || {};
+        return {
+          ...fallback,
+          ...od,
+          dayIndex: Number.isInteger(od?.dayIndex) ? od.dayIndex : (Number.isInteger(fallback.dayIndex) ? fallback.dayIndex : idx),
+          dayLabel: typeof od?.dayLabel === 'string' && od.dayLabel.trim() ? od.dayLabel : (fallback.dayLabel || DAY_LABELS[idx % 7]),
+        };
+      });
+    }
+  }
+
+  const effectiveScalePct = difficultyScalePct != null && Number.isFinite(Number(difficultyScalePct))
+    ? clampDifficultyScalePct(difficultyScalePct)
+    : clampDifficultyScalePct(state.profile.difficultyScalePct ?? 0);
+
+  const plannedSessionsForWeek = [];
+  const materializedDays = sourceDays.map(day => {
+    if (!day || day.isRest) {
+      return {
+        ...day,
+        isRest: true,
+        plannedStations: [],
+        targetMuscles: { primary: [], secondary: [] },
+        bodyRegions: [],
+        averageDifficulty: 0,
+        peakDifficulty: 0,
+        fractionalMuscleSets: {},
+      };
+    }
+
+    const built = buildAdaptiveSession({
+      profile: state.profile,
+      mesocycle: { ...mesocycle, currentWeek: targetWeek },
+      checkIn: checkIn || DEFAULT_CHECKIN,
+      history: state.sessions,
+      exerciseState: state.exerciseState,
+      planId: day.planId || state.profile.primaryPlan,
+      climbFocus: day.climbFocus,
+      minutes: day.minutes || state.profile.sessionMinutes,
+      variantId: day.variantId || 'classic',
+      difficultyScalePct: effectiveScalePct,
+      fingerWorkoutId: day.fingerWorkoutId || state.profile.fingerWorkout,
+      now: refNow,
+      crossAppContext,
+    });
+
+    const mainExercises = Array.isArray(built.blocks?.[1]?.exercises) ? built.blocks[1].exercises : [];
+    const stationMap = new Map();
+    const regionSet = new Set();
+    for (const ex of mainExercises) {
+      if (!ex || typeof ex !== 'object') continue;
+      if (ex.bodyRegion) regionSet.add(ex.bodyRegion);
+      const existing = stationMap.get(ex.id);
+      if (existing) {
+        existing.targetSets += 1;
+      } else {
+        stationMap.set(ex.id, {
+          id: ex.id,
+          name: ex.name,
+          difficulty: ex.difficulty ?? null,
+          bodyRegion: ex.bodyRegion ?? null,
+          primaryMuscles: ex.primaryMuscles || [],
+          secondaryMuscles: ex.secondaryMuscles || [],
+          targetSets: ex.round != null ? 1 : (ex.targetSets || 1),
+          targetReps: ex.targetReps ?? null,
+          targetHoldSec: ex.targetHoldSec ?? null,
+          targetLoadKg: ex.targetLoadKg ?? null,
+          targetRir: ex.targetRir ?? null,
+          targetRpe: ex.targetRpe ?? null,
+          restSec: ex.restSec ?? null,
+          dose: ex.dose,
+        });
+      }
+    }
+
+    const plannedStations = [...stationMap.values()];
+    plannedSessionsForWeek.push({ exercises: mainExercises });
+
+    return {
+      ...day,
+      isRest: false,
+      plannedStations,
+      targetMuscles: {
+        primary: built.planIntelligence.primaryMuscles,
+        secondary: built.planIntelligence.secondaryMuscles,
+      },
+      bodyRegions: [...regionSet],
+      averageDifficulty: built.planIntelligence.averageDifficulty,
+      peakDifficulty: built.planIntelligence.peakDifficulty,
+      fractionalMuscleSets: built.planIntelligence.fractionalMuscleSets,
+      planIntelligence: built.planIntelligence,
+    };
+  });
+
+  const tier = mapExperienceToScienceTier(state.profile.experience, state.profile.climbingGrade);
+  const muscleVolumeStatus = computeMuscleVolumeAndRecovery(
+    state.sessions,
+    plannedSessionsForWeek,
+    tier,
+    getExerciseMetadata,
+    refNow,
+  );
+  const weeklyFractionalSets = {};
+  for (const mId of CANONICAL_MUSCLE_IDS) {
+    weeklyFractionalSets[mId] = muscleVolumeStatus[mId]?.plannedSets ?? 0;
+  }
+
+  const activeDaysList = materializedDays.filter(d => !d.isRest);
+  const averageDifficulty = activeDaysList.length
+    ? Number((activeDaysList.reduce((s, d) => s + (d.averageDifficulty || 0), 0) / activeDaysList.length).toFixed(1))
+    : 0;
+  const peakDifficulty = activeDaysList.length
+    ? Math.max(...activeDaysList.map(d => d.peakDifficulty || 0))
+    : 0;
+
+  return {
+    weekNumber: targetWeek,
+    phase: baseWeek?.phase || 'accumulation',
+    phaseName: baseWeek?.phaseName || 'Accumulation',
+    difficultyScalePct: effectiveScalePct,
+    orchestratedBy: mesocycle.orchestratedBy || null,
+    averageDifficulty,
+    peakDifficulty,
+    weeklyFractionalSets,
+    muscleVolumeStatus,
+    periodizationCitations: resolveMethodsCited([
+      'fractional_volume_landmarks',
+      'rir_rpe_autoregulation',
+      'multi_system_ewma_banister',
+    ]),
+    days: materializedDays,
   };
 }
 
@@ -898,7 +1230,7 @@ export function migrateState({ setup, sessions, adaptiveState } = {}) {
   const prs = {};
   if (adaptiveState?.prs && typeof adaptiveState.prs === 'object' && !Array.isArray(adaptiveState.prs)) {
     for (const [k, v] of Object.entries(adaptiveState.prs)) {
-      const validPrKey = !(k in Object.prototype) && (k.startsWith('benchmark:') || own(EXERCISE_PROFILES, k) || getExerciseById(k));
+      const validPrKey = !(k in Object.prototype) && (k.startsWith('benchmark:') || getExerciseProfile(k) || getExerciseById(k));
       if (!validPrKey || !v || typeof v !== 'object' || Array.isArray(v)) continue;
       const value = finiteNum(v.value, null);
       if (value === null) continue;
@@ -924,7 +1256,7 @@ export function migrateState({ setup, sessions, adaptiveState } = {}) {
   const exerciseState = {};
   if (adaptiveState?.exerciseState && typeof adaptiveState.exerciseState === 'object' && !Array.isArray(adaptiveState.exerciseState)) {
     for (const [k, v] of Object.entries(adaptiveState.exerciseState)) {
-      if (!(k in Object.prototype) && (own(EXERCISE_PROFILES, k) || getExerciseById(k)) && v && typeof v === 'object' && !Array.isArray(v)) {
+      if (!(k in Object.prototype) && (getExerciseProfile(k) || getExerciseById(k)) && v && typeof v === 'object' && !Array.isArray(v)) {
         exerciseState[k] = {
           ...v,
           repAdjustment: finiteNum(v.repAdjustment, 0),
@@ -936,6 +1268,15 @@ export function migrateState({ setup, sessions, adaptiveState } = {}) {
     }
   }
 
+  const orchestratedPlan =
+    adaptiveState?.orchestratedPlan && typeof adaptiveState.orchestratedPlan === 'object' && !Array.isArray(adaptiveState.orchestratedPlan)
+      ? adaptiveState.orchestratedPlan
+      : null;
+  const sztabDossier =
+    adaptiveState?.sztabDossier && typeof adaptiveState.sztabDossier === 'object' && !Array.isArray(adaptiveState.sztabDossier)
+      ? adaptiveState.sztabDossier
+      : null;
+
   return {
     version: SCHEMA_VERSION,
     profile: baseProfile,
@@ -944,6 +1285,8 @@ export function migrateState({ setup, sessions, adaptiveState } = {}) {
     sessions: mergedSessions,
     prs,
     exerciseState,
+    orchestratedPlan,
+    sztabDossier,
   };
 }
 
@@ -1094,6 +1437,12 @@ export function computeReadiness(checkInInput = {}, profileInput = {}, recentSes
     modifiers = { volumeScale: 0.65, intensityDelta: -1, restScale: 1.25, rirOffset: 2 };
   }
 
+  const crossAppRuns = extractCrossAppRuns(crossAppContext);
+  const multiSystemLoad = computeMultiSystemLoadModel(sessions, now, crossAppRuns);
+  const capacityEstimates = estimateAthleteCapacityState(sessions, profile, now);
+  const tier = mapExperienceToScienceTier(profile.experience, profile.climbingGrade);
+  const muscleVolumeStatus = computeMuscleVolumeAndRecovery(sessions, [], tier, getExerciseMetadata, now);
+
   return {
     score,
     band,
@@ -1116,6 +1465,9 @@ export function computeReadiness(checkInInput = {}, profileInput = {}, recentSes
       lowerBodyFatigue: crossAppLowerBodyFatigue,
       warnings: crossAppWarnings,
     },
+    multiSystemLoad,
+    capacityEstimates,
+    muscleVolumeStatus,
   };
 }
 
@@ -1139,7 +1491,7 @@ function chooseGuardrailSafeId(equipmentIds, flaggedZones = [], usedIds = null) 
   const picks = [];
   for (const candId of GUARDRAIL_SAFE_POOL) {
     if (HEAVY_FINGER_IDS.has(candId) || HANG_DRILL_IDS.has(candId)) continue;
-    const candProf = own(EXERCISE_PROFILES, candId);
+    const candProf = getExerciseProfile(candId);
     if (!candProf || candProf.stressZones.includes('fingers')) continue;
     if (!hasEquipmentFor(candId, equipmentIds)) continue;
     if (!getExerciseById(candId)) continue;
@@ -1155,7 +1507,7 @@ function chooseGuardrailSafeId(equipmentIds, flaggedZones = [], usedIds = null) 
 }
 
 function chooseSafeSwap(exerciseId, flaggedZones, equipmentIds, usedIds = null, heavyFingerBlocked = false) {
-  const prof = own(EXERCISE_PROFILES, exerciseId);
+  const prof = getExerciseProfile(exerciseId);
   if (!prof || !flaggedZones.length) return null;
 
   // Sort flagged zones by severity desc
@@ -1184,7 +1536,7 @@ function chooseSafeSwap(exerciseId, flaggedZones, equipmentIds, usedIds = null, 
   for (const candId of candidates) {
     if (candId === exerciseId) continue;
     if (heavyFingerBlocked && (HEAVY_FINGER_IDS.has(candId) || HANG_DRILL_IDS.has(candId))) continue;
-    const candProf = own(EXERCISE_PROFILES, candId);
+    const candProf = getExerciseProfile(candId);
     if (!candProf) continue;
     if (!hasEquipmentFor(candId, equipmentIds)) continue;
     // Ensure candidate does not stress the triggering severely flagged zone
@@ -1241,7 +1593,7 @@ function getPreviousBest(exerciseId, history = []) {
 }
 
 export function buildAlternatives(exerciseId, equipmentIds, fingerBlocked = false) {
-  const prof = own(EXERCISE_PROFILES, exerciseId);
+  const prof = getExerciseProfile(exerciseId);
   if (!prof) return { regressions: [], progressions: [], swaps: [] };
 
   const toItem = id => {
@@ -1275,7 +1627,7 @@ export function applySwappedExerciseMeta(
 ) {
   const wasVestLoaded = Boolean(current.vestLoaded);
   const isHang = HANG_DRILL_IDS.has(meta.id);
-  const prof = own(EXERCISE_PROFILES, meta.id);
+  const prof = getExerciseProfile(meta.id);
   const isGripTarget = HEAVY_FINGER_IDS.has(meta.id) || prof?.pattern === 'grip';
   const wasCircuitStep = current.round != null || current.superset != null;
   const keepCircuitClock = wasCircuitStep && !isGripTarget && current.intervals && ['circuit', 'emom', 'amrap', 'tabata'].includes(current.intervals.mode);
@@ -1289,13 +1641,16 @@ export function applySwappedExerciseMeta(
   );
   const bothSides = Boolean(meta.bothSides ?? rx?.bothSides);
 
+  const exMeta = getExerciseMetadata(meta.id);
   const next = {
     ...current,
+    ...(exMeta || {}),
     id: meta.id,
     name: meta.name,
     cue: meta.cue,
     gear: isHang && boardName ? boardName : meta.gear,
     bothSides,
+    ...(exMeta ? { metadata: exMeta } : {}),
     ...(rx?.dose ? { dose: rx.dose } : {}),
   };
 
@@ -1387,7 +1742,7 @@ function computeSessionDemand(mainBlock, effortId = 'standard') {
   let conditioningExercises = 0;
 
   for (const ex of exercises) {
-    const prof = own(EXERCISE_PROFILES, ex.id);
+    const prof = getExerciseProfile(ex.id);
     const mw = prof?.metabolicWeight ?? (prof?.pattern === 'conditioning' ? 1.8 : 1.0);
     if (prof?.pattern === 'conditioning') conditioningExercises += 1;
     const iv = ex.intervals;
@@ -1458,6 +1813,7 @@ export function buildAdaptiveSession({
   minutes,
   variantId,
   effortId,
+  difficultyScalePct,
   fingerWorkoutId,
   climbingGrade,
   sessionEquipment,
@@ -1512,13 +1868,44 @@ export function buildAdaptiveSession({
 
   const isDeload = phase.id === 'deload' || readiness.band === 'recover' || Boolean(readiness.fatigueAlert.triggered && readiness.score < 55);
 
-  // Determine effective effort level
+  const crossAppRuns = extractCrossAppRuns(crossAppContext);
+  const systemLoads = computeMultiSystemLoadModel(history, now, crossAppRuns);
+  const concurrentInterference = computeConcurrentInterference(history, crossAppContext, now);
+
+  // Determine effective effort level & difficultyScalePct (-50..+50, step 5)
   const expTier = EXPERIENCE_TIERS.find(t => t.id === profile.experience) ?? EXPERIENCE_TIERS[1];
-  const baseEffort = VALID_EFFORT_IDS.has(effortId) ? effortId : expTier.defaultEffort;
+  const hasExplicitScale = difficultyScalePct != null && difficultyScalePct !== '' && Number.isFinite(Number(difficultyScalePct));
+  const hasExplicitEffort = VALID_EFFORT_IDS.has(effortId);
+  const applyScaleMultipliers = hasExplicitScale || (!hasExplicitEffort && profile.difficultyScalePct != null && profile.difficultyScalePct !== 0);
+  let requestedScalePct = 0;
+  let baseEffort = expTier.defaultEffort;
+  if (hasExplicitScale) {
+    requestedScalePct = clampDifficultyScalePct(difficultyScalePct);
+    baseEffort = hasExplicitEffort ? effortId : difficultyScalePctToEffortId(requestedScalePct);
+  } else if (hasExplicitEffort) {
+    baseEffort = effortId;
+    requestedScalePct = effortToDifficultyScalePct(effortId);
+  } else if (profile.difficultyScalePct != null && profile.difficultyScalePct !== 0) {
+    requestedScalePct = clampDifficultyScalePct(profile.difficultyScalePct);
+    baseEffort = difficultyScalePctToEffortId(requestedScalePct);
+  }
+
+  const fingerPreBlocked = (chosenPlanId === 'fingers' || chosenPlanId === 'climb') && readiness.fingerGuardrail.blocked;
+  const scaleAdjustment = computeDifficultyScaleAdjustment(requestedScalePct, {
+    goal: profile.goal,
+    systemLoads,
+    tendonGuardrail: fingerPreBlocked,
+  });
+
   let effortIdx = EFFORT_ORDER.indexOf(baseEffort);
   if (phase.id === 'deload') effortIdx = Math.max(0, effortIdx - 1);
-  else if (phase.id === 'peak' && readiness.band === 'primed') effortIdx = Math.min(EFFORT_ORDER.length - 1, effortIdx + 1);
-  effortIdx = clamp(effortIdx + readiness.modifiers.intensityDelta, 0, EFFORT_ORDER.length - 1);
+  else if (phase.id === 'peak' && readiness.band === 'primed' && !scaleAdjustment.guardrailWarning) {
+    effortIdx = Math.min(EFFORT_ORDER.length - 1, effortIdx + 1);
+  }
+  const intensityDelta = scaleAdjustment.guardrailWarning && readiness.modifiers.intensityDelta > 0
+    ? 0
+    : readiness.modifiers.intensityDelta;
+  effortIdx = clamp(effortIdx + intensityDelta, 0, EFFORT_ORDER.length - 1);
   const effectiveEffort = EFFORT_ORDER[effortIdx];
 
   const baseBlocks = buildSession(
@@ -1623,6 +2010,16 @@ export function buildAdaptiveSession({
 
       const parsed = parseSetsAndTargetsFromDose(current);
       const exProfile = parsed.profile;
+      const exMeta = getExerciseMetadata(current.id) || exProfile?.metadata || null;
+      const doseEnvelope = exMeta?.doseEnvelope || null;
+      const exScaleAdj = applyScaleMultipliers && requestedScalePct !== 0
+        ? computeDifficultyScaleAdjustment(requestedScalePct, {
+            goal: profile.goal,
+            systemLoads,
+            tendonGuardrail: fingerGuarded,
+            exerciseMeta: exMeta,
+          })
+        : scaleAdjustment;
       const exHistoryState = own(exerciseState, current.id) ?? null;
 
       let targetSets = parsed.targetSets;
@@ -1632,16 +2029,19 @@ export function buildAdaptiveSession({
       const ivMode = current.intervals?.mode;
       const isFixedClock = ivMode === 'emom' || ivMode === 'tabata';
       const isCondRound = ivMode === 'circuit' || ivMode === 'amrap';
+      const restScaleMult = applyScaleMultipliers && requestedScalePct !== 0 ? exScaleAdj.restMultiplier : 1.0;
       let restSec;
       if (isFixedClock) {
         restSec = parsed.restSec;
       } else if (isCondRound && current.seconds > 0) {
         const minWork = Math.min(5, Math.max(1, current.seconds - 1));
         const maxRest = Math.max(0, current.seconds - minWork);
-        const scaled = Math.round((parsed.restSec * readiness.modifiers.restScale * goalMeta.restScale) / 5) * 5;
+        const scaled = Math.round((parsed.restSec * readiness.modifiers.restScale * goalMeta.restScale * restScaleMult) / 5) * 5;
         restSec = clamp(scaled, Math.min(4, maxRest), maxRest);
       } else {
-        restSec = Math.max(20, Math.round((parsed.restSec * readiness.modifiers.restScale * goalMeta.restScale) / 5) * 5);
+        const scaled = Math.round((parsed.restSec * readiness.modifiers.restScale * goalMeta.restScale * restScaleMult) / 5) * 5;
+        const minRestFloor = applyScaleMultipliers && requestedScalePct !== 0 && doseEnvelope?.minRestSec > 0 ? doseEnvelope.minRestSec : 20;
+        restSec = Math.max(20, minRestFloor, scaled);
       }
 
       if (isMainBlock) {
@@ -1651,13 +2051,19 @@ export function buildAdaptiveSession({
           exProfile.pattern === 'squat' ||
           exProfile.pattern === 'hinge' ||
           exProfile.pattern === 'lunge';
+        const baseCombinedScale = applyScaleMultipliers && requestedScalePct !== 0
+          ? clamp(combinedVolumeScale * exScaleAdj.setMultiplier, 0.5, 1.35)
+          : combinedVolumeScale;
         const effectiveScale =
           readiness.crossApp?.lowerBodyFatigue && isLowerBodyEx
-            ? Math.min(combinedVolumeScale, 0.7)
-            : combinedVolumeScale;
+            ? Math.min(baseCombinedScale, 0.7)
+            : baseCombinedScale;
 
         if (!current.round && targetSets > 1) {
-          const scaledSets = Math.max(1, Math.round(targetSets * effectiveScale));
+          let scaledSets = Math.max(1, Math.round(targetSets * effectiveScale));
+          if (applyScaleMultipliers && requestedScalePct !== 0 && doseEnvelope?.maxSets > 0) {
+            scaledSets = Math.min(scaledSets, doseEnvelope.maxSets);
+          }
           if (scaledSets !== targetSets) {
             deltas.push(`${scaledSets > targetSets ? '+' : ''}${scaledSets - targetSets} set${Math.abs(scaledSets - targetSets) === 1 ? '' : 's'}`);
             rationaleParts.push(
@@ -1671,6 +2077,8 @@ export function buildAdaptiveSession({
           }
         }
 
+        const hangLoadMult = applyScaleMultipliers && requestedScalePct !== 0 ? exScaleAdj.loadMultiplier : 1.0;
+
         // Compute Beastmaker hang load from 10s max benchmark or grade-calibrated %BW + wave progression
         if (exProfile.unit === 'kg_hang') {
           const waveBonusKg = phase.id === 'deload' ? 0 : (weekNumber - 1) * 1.5;
@@ -1678,15 +2086,15 @@ export function buildAdaptiveSession({
           const historyBonusKg = finiteNum(exHistoryState?.loadAdjustmentKg, 0);
           if (profile.benchmarks.maxHang10sAddedKg !== 0) {
             const pct = exProfile.pctOfMax ?? 0.85;
-            const targetTotalKg = roundHalf(totalMaxHangKg * pct * readinessLoadFactor + waveBonusKg + historyBonusKg);
+            const targetTotalKg = roundHalf(totalMaxHangKg * pct * readinessLoadFactor * hangLoadMult + waveBonusKg + historyBonusKg);
             targetLoadKg = roundHalf(targetTotalKg - bw);
           } else if (Number.isFinite(current.recommendedLoadPctBw)) {
             const baseAddedKg = (bw * current.recommendedLoadPctBw) / 100;
-            const targetTotalKg = roundHalf((bw + baseAddedKg) * readinessLoadFactor + waveBonusKg + historyBonusKg);
+            const targetTotalKg = roundHalf((bw + baseAddedKg) * readinessLoadFactor * hangLoadMult + waveBonusKg + historyBonusKg);
             targetLoadKg = roundHalf(targetTotalKg - bw);
           } else {
             const pct = exProfile.pctOfMax ?? 0.85;
-            const targetTotalKg = roundHalf(totalMaxHangKg * pct * readinessLoadFactor + waveBonusKg + historyBonusKg);
+            const targetTotalKg = roundHalf(totalMaxHangKg * pct * readinessLoadFactor * hangLoadMult + waveBonusKg + historyBonusKg);
             targetLoadKg = roundHalf(targetTotalKg - bw);
           }
           current = {
@@ -1709,7 +2117,7 @@ export function buildAdaptiveSession({
             rationaleParts.push(`Week ${weekNumber} wave progression (+${waveBonusKg} kg toward ${chosenGrade} target).`);
           }
         } else if (exProfile.unit === 'reps' && targetReps != null) {
-          // Apply progressive overload from exerciseState
+          // Apply progressive overload from exerciseState without mutating max_strength into junk volume
           const repDelta = finiteNum(exHistoryState?.repAdjustment, 0);
           if (repDelta !== 0 && !isDeload) {
             targetReps = Math.max(2, targetReps + repDelta);
@@ -1727,6 +2135,9 @@ export function buildAdaptiveSession({
               deltas.push('Deload reps');
             }
           }
+          if (applyScaleMultipliers && requestedScalePct !== 0 && exMeta?.primaryStimulus === 'max_strength' && doseEnvelope?.optimalRange) {
+            targetReps = clamp(targetReps, doseEnvelope.optimalRange[0], doseEnvelope.optimalRange[1]);
+          }
           const prevLoadKg = finiteNum(exHistoryState?.lastLoadKg, null);
           if (current.loadEquipment && current.recommendedLoadKg != null) {
             const avail = Array.isArray(current.availableLoadsKg) && current.availableLoadsKg.length
@@ -1737,7 +2148,8 @@ export function buildAdaptiveSession({
                 });
             const baseKg = Number(current.recommendedLoadKg);
             const repLoadAdj = finiteNum(exHistoryState?.loadAdjustmentKg, 0);
-            let desiredKg = baseKg + (isDeload ? 0 : repLoadAdj);
+            const scaledBaseKg = applyScaleMultipliers && requestedScalePct !== 0 ? baseKg * exScaleAdj.loadMultiplier : baseKg;
+            let desiredKg = scaledBaseKg + (isDeload ? 0 : repLoadAdj);
             if (isDeload && avail.length > 1) {
               const curIdx = avail.indexOf(snapLoadToInventory(baseKg, current.loadEquipment, profile.inventory, {
                 singlePlate: Boolean(current.loadSinglePlate),
@@ -1804,8 +2216,13 @@ export function buildAdaptiveSession({
         }
       }
 
-      const targetRir = isMainBlock ? baseRir : 4;
-      const targetRpe = clamp(10 - targetRir, 5, 9.5);
+      const rawRir = isMainBlock
+        ? baseRir + (applyScaleMultipliers && requestedScalePct !== 0 ? exScaleAdj.rirDelta : 0)
+        : 4;
+      const targetRir = isMainBlock && applyScaleMultipliers && requestedScalePct !== 0 && !isDeload && doseEnvelope?.rirRange
+        ? clamp(Math.round(rawRir), doseEnvelope.rirRange[0], doseEnvelope.rirRange[1])
+        : clamp(Math.round(rawRir), 0, 5);
+      const targetRpe = clamp(Number((10 - targetRir).toFixed(1)), 5, 9.5);
 
       // Synchronize structured intervals through scaling/swaps and enforce slot clock budget
       let syncedIntervals;
@@ -1925,7 +2342,7 @@ export function buildAdaptiveSession({
         adaptedDose = adaptedDose.replace(/\b(rest)\s+\d+\s*s\b/i, (_, word) => `${word} ${restSec} s`);
       }
 
-      return {
+      return enrichExerciseWithMetadata({
         ...current,
         dose: adaptedDose,
         intervals: syncedIntervals,
@@ -1944,7 +2361,7 @@ export function buildAdaptiveSession({
         deltas,
         previousBest: getPreviousBest(current.id, history),
         alternatives: buildAlternatives(current.id, activeEquipment, heavyFingerBlocked),
-      };
+      }, exProfile);
     };
 
     const swapMetaOpts = {
@@ -2028,7 +2445,8 @@ export function buildAdaptiveSession({
           rationaleParts.push(heavyFingerBlocked ? 'Replaced heavy hang to respect the 2x/week Beastmaker tendon recovery cap.' : swapReason);
         } else if (!swapped) {
           // 3. Apply joint-friendly swap for sore zones (level >= 2) or constraints
-          const cached = originKey && circuitSwapByOrigin.get(originKey);
+          const rawCached = originKey && circuitSwapByOrigin.get(originKey);
+          const cached = rawCached && rawCached.triggerZone ? rawCached : null;
           const safeSwap = cached
             ? { id: cached.id, entry: getExerciseById(cached.id), reason: cached.reason, triggerZone: cached.triggerZone }
             : chooseSafeSwap(current.id, readiness.flaggedZones, activeEquipment, usedIds, heavyFingerBlocked);
@@ -2061,6 +2479,45 @@ export function buildAdaptiveSession({
         swapReason = readiness.fingerGuardrail.reason;
         deltas.push('Tendon guardrail');
         rationaleParts.push('Replaced heavy hang to respect the 2x/week Beastmaker tendon recovery cap.');
+      }
+
+      if (isMainBlock && !manuallySwapped && !swapped && applyScaleMultipliers && Math.abs(requestedScalePct) >= 25) {
+        const stepDelta = requestedScalePct <= -25 ? -1 : (scaleAdjustment.progressionStepDelta > 0 && !isDeload ? 1 : 0);
+        if (stepDelta !== 0) {
+          const cached = originKey && circuitSwapByOrigin.get(originKey);
+          if (cached && cached.isStep) {
+            const nextMeta = getExerciseById(cached.id);
+            if (nextMeta) {
+              current = applySwappedExerciseMeta(current, nextMeta, boardName, chosenGrade, bw, swapMetaOpts);
+              swapped = true;
+              swapReason = cached.reason;
+              deltas.push(stepDelta > 0 ? 'Progression +1' : 'Regression -1');
+              rationaleParts.push(cached.reason);
+            }
+          } else {
+            const stepRes = resolveProgressionStep(current.id, stepDelta, {
+              equipmentIds: activeEquipment,
+              soreness: checkIn?.soreness || null,
+              fingerBlocked: heavyFingerBlocked,
+              profiles: EXERCISE_PROFILES,
+            });
+            if (stepRes && stepRes.id && stepRes.id !== current.id && !usedIds.has(stepRes.id)) {
+              const nextMeta = getExerciseById(stepRes.id);
+              if (nextMeta) {
+                usedIds.add(stepRes.id);
+                const reason = stepDelta > 0
+                  ? `Stepped up progression for +${requestedScalePct}% difficulty scale.`
+                  : `Stepped down regression for ${requestedScalePct}% difficulty scale.`;
+                if (originKey) circuitSwapByOrigin.set(originKey, { id: stepRes.id, reason, isStep: true });
+                current = applySwappedExerciseMeta(current, nextMeta, boardName, chosenGrade, bw, swapMetaOpts);
+                swapped = true;
+                swapReason = reason;
+                deltas.push(stepDelta > 0 ? 'Progression +1' : 'Regression -1');
+                rationaleParts.push(reason);
+              }
+            }
+          }
+        }
       }
 
       const swapMeta = {
@@ -2201,12 +2658,70 @@ export function buildAdaptiveSession({
 
   const demand = computeSessionDemand(enrichedBlocks[1], effectiveEffort);
 
+  const mainExercises = Array.isArray(enrichedBlocks[1]?.exercises) ? enrichedBlocks[1].exercises : [];
+  const difficulties = mainExercises.map(e => e.difficulty).filter(Number.isFinite);
+  const averageDifficulty = difficulties.length
+    ? Number((difficulties.reduce((a, b) => a + b, 0) / difficulties.length).toFixed(1))
+    : 0;
+  const peakDifficulty = difficulties.length ? Math.max(...difficulties) : 0;
+
+  const primaryMuscleSet = new Set();
+  const secondaryMuscleSet = new Set();
+  const fractionalMuscleSets = {};
+  for (const ex of mainExercises) {
+    const setsCount = Number.isFinite(Number(ex.targetSets)) && Number(ex.targetSets) > 0 ? Number(ex.targetSets) : 1;
+    for (const m of ex.primaryMuscles || []) {
+      primaryMuscleSet.add(m);
+      fractionalMuscleSets[m] = Number(((fractionalMuscleSets[m] || 0) + setsCount).toFixed(2));
+    }
+    for (const m of ex.secondaryMuscles || []) {
+      secondaryMuscleSet.add(m);
+      fractionalMuscleSets[m] = Number(((fractionalMuscleSets[m] || 0) + setsCount * 0.5).toFixed(2));
+    }
+  }
+
+  const citedMethodIds = [...(scaleAdjustment.methodIds || [])];
+  if (chosenPlanId === 'climb' || chosenClimbFocus === 'fingers') {
+    citedMethodIds.push('finger_critical_force_state');
+  }
+  if (concurrentInterference.incomingRunInterferenceScore > 0 || concurrentInterference.outgoingRunCautionScore > 0) {
+    citedMethodIds.push('concurrent_interference_gating');
+  }
+
+  const guardrailWarnings = [];
+  if (scaleAdjustment.guardrailWarning) guardrailWarnings.push(scaleAdjustment.guardrailWarning);
+  if (tendonGuardrailTriggered && readiness.fingerGuardrail?.reason) {
+    guardrailWarnings.push(readiness.fingerGuardrail.reason);
+  }
+  if (readiness.fatigueAlert?.triggered && readiness.fatigueAlert?.reason) {
+    guardrailWarnings.push(readiness.fatigueAlert.reason);
+  }
+  if (concurrentInterference.incomingRunInterferenceScore >= 50) {
+    guardrailWarnings.push(concurrentInterference.rationale);
+  }
+
+  const planIntelligence = {
+    difficultyScalePct: requestedScalePct,
+    averageDifficulty,
+    peakDifficulty,
+    primaryMuscles: [...primaryMuscleSet],
+    secondaryMuscles: [...secondaryMuscleSet].filter(m => !primaryMuscleSet.has(m)),
+    fractionalMuscleSets,
+    predictedStimulusDeltaPct: scaleAdjustment.predictedStimulusDeltaPct,
+    predictedFatigueDeltaPct: scaleAdjustment.predictedFatigueDeltaPct,
+    systemLoads,
+    concurrentInterference,
+    methodsCited: resolveMethodsCited(citedMethodIds),
+    guardrailWarnings,
+  };
+
   return {
     planId: chosenPlanId,
     climbFocus: chosenClimbFocus,
     minutes: chosenMinutes,
     variantId: chosenVariant,
     effortId: effectiveEffort,
+    difficultyScalePct: requestedScalePct,
     fingerWorkoutId: chosenFingerWorkout,
     climbingGrade: chosenGrade,
     phase,
@@ -2217,6 +2732,7 @@ export function buildAdaptiveSession({
     coachHeadline,
     isDeload,
     demand,
+    planIntelligence,
   };
 }
 
@@ -2234,7 +2750,7 @@ export function evaluateSetAutoregulation(exercise = {}, loggedSets = []) {
   }
 
   const last = sets[sets.length - 1];
-  const prof = own(EXERCISE_PROFILES, ex.id);
+  const prof = getExerciseProfile(ex.id);
   const isPrepOrCooldown = ex.idx === 0 || ex.idx === 2 || prof?.pattern === 'mobility';
   const rawTargetRpe = finiteNum(ex.targetRpe, null);
   const targetRpe = rawTargetRpe != null && rawTargetRpe > 0 ? clamp(rawTargetRpe, 1, 10) : 8;
@@ -2374,7 +2890,7 @@ export function recordCompletedSession(stateInput, sessionPayload) {
 
   for (const ex of savedSession.exercises) {
     if (!ex || typeof ex.id !== 'string' || !ex.id || !Array.isArray(ex.sets) || ex.sets.length === 0) continue;
-    const prof = own(EXERCISE_PROFILES, ex.id) ?? { unit: 'reps', pattern: 'mobility', metabolicWeight: 1.0 };
+    const prof = getExerciseProfile(ex.id) ?? { unit: 'reps', pattern: 'mobility', metabolicWeight: 1.0 };
     const catalogItem = getExerciseById(ex.id);
     const exName = ex.name || catalogItem?.name || ex.id;
 
@@ -2411,7 +2927,7 @@ export function recordCompletedSession(stateInput, sessionPayload) {
         : null;
 
     // PR Detection
-    const canPersistId = !(ex.id in Object.prototype) && Boolean(own(EXERCISE_PROFILES, ex.id) || catalogItem);
+    const canPersistId = !(ex.id in Object.prototype) && Boolean(getExerciseProfile(ex.id) || catalogItem);
     const prevPR = own(nextPrs, ex.id) ?? null;
     if (prof.unit === 'kg_hang' && maxLoad != null) {
       if (!prevPR || maxLoad > prevPR.value) {
@@ -2981,7 +3497,7 @@ export function computeAnalytics(stateInput, now = Date.now()) {
     for (const ex of Array.isArray(s.exercises) ? s.exercises : []) {
       if (!ex || typeof ex !== 'object') continue;
       const pat = (typeof ex.pattern === 'string' && ex.pattern !== '__proto__' ? ex.pattern : null)
-        || own(EXERCISE_PROFILES, ex.id)?.pattern
+        || getExerciseProfile(ex.id)?.pattern
         || 'mobility';
       const cnt = Array.isArray(ex.sets) ? ex.sets.length : 1;
       patternCounts[pat] = (own(patternCounts, pat) || 0) + cnt;
@@ -3021,7 +3537,7 @@ export function computeAnalytics(stateInput, now = Date.now()) {
       }
     }
     for (const ex of s.exercises || []) {
-      const prof = own(EXERCISE_PROFILES, ex?.id);
+      const prof = getExerciseProfile(ex?.id);
       if (!prof) continue;
       const setBoost = Math.min(1.5, (ex.sets?.length || 2) / 3);
       for (const z of prof.stressZones) {
@@ -3062,6 +3578,11 @@ export function computeAnalytics(stateInput, now = Date.now()) {
     benchmarkPRs: prWall.filter(p => p.metric === 'finishSec' || p.metric === 'amrap_score'),
   };
 
+  const multiSystemLoad = computeMultiSystemLoadModel(sessions, now);
+  const capacityEstimates = estimateAthleteCapacityState(sessions, profile, now);
+  const tier = mapExperienceToScienceTier(profile.experience, profile.climbingGrade);
+  const muscleVolumeStatus = computeMuscleVolumeAndRecovery(sessions, [], tier, getExerciseMetadata, now);
+
   return {
     summary: {
       totalSessions,
@@ -3087,6 +3608,9 @@ export function computeAnalytics(stateInput, now = Date.now()) {
     nextAdaptationPreview,
     gripProfile: computeGripProfile(state),
     sweatSummary,
+    multiSystemLoad,
+    capacityEstimates,
+    muscleVolumeStatus,
   };
 }
 
@@ -3199,6 +3723,9 @@ export function computeDashboardStats(stateInput, { timeframe = '30d', now = Dat
     plainLanguageSummary: {
       headline,
     },
+    multiSystemLoad: fullAnalytics.multiSystemLoad,
+    capacityEstimates: fullAnalytics.capacityEstimates,
+    muscleVolumeStatus: fullAnalytics.muscleVolumeStatus,
     fullAnalytics,
   };
 }

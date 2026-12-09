@@ -61,6 +61,19 @@ export const COACH_SKILLS = [
       "If they ask to add an exercise (e.g. pull-up bar, core, pinch), call `add_session_exercise` so it appends to the Main block without erasing completed stations.",
       "If they report pain or discomfort, immediately swap the current station via `swap_station_exercise` to a joint-friendly alternative.",
       "If they say it feels too hard or too easy, use `adjust_station_dose` to scale sets, target load, or target RPE immediately.",
+      "If they ask to scale the whole session by a percentage (e.g. 'make today 25% harder' or 'scale down 20%'), call `scale_training_difficulty`.",
+    ].join("\n"),
+  },
+  {
+    id: "periodization_planner",
+    name: "Periodization, Muscle Volume & Difficulty Scaling",
+    shortName: "Periodization",
+    description: "Manages 5-week mesocycles, fractional-set muscle MEV/MAV/MRV budgets, difficulty scaling (-50..+50%), and Sztab directives.",
+    instructions: [
+      "Use `get_planned_training` when the athlete asks what muscles they are training this week, their upcoming microcycle, MEV/MAV/MRV status, or Sztab plan.",
+      "Use `scale_training_difficulty` when the athlete asks to make today or the plan easier/harder by a percentage (-50% to +50%), and explain RIR, load, sets, rest, progression swaps, and Stimulus/Fatigue changes.",
+      "Use `adjust_planned_microcycle` when the athlete wants to bias target muscles (e.g. more lats/hamstrings, less shoulders), shift heavy legs away from BiegaTak quality runs, or trim high-ACWR volume.",
+      "Cite the active scientific methods concisely (e.g. Schoenfeld et al. 2017 fractional sets, Zourdos et al. 2016 RIR autoregulation, Williams et al. 2017 EWMA ACWR, Schumann et al. 2022 concurrent interference).",
     ].join("\n"),
   },
   {
@@ -157,8 +170,18 @@ export function routeSkills({ userMessage = "", context = {}, surface = "home" }
   }
 
   if (
+    surface === "plan" ||
+    surface === "mesocycle" ||
+    /\b(this week|next week|mesocycle|microcycle|planned|schedule|muscle|muscles|lats|hamstrings|quads|glutes|shoulders|chest|biceps|triceps|calves|forearms|mev|mav|mrv|acwr|sztab|scale\s+(?:up|down)|(?:\d+\s*%)\s*(?:harder|easier|lighter|heavier)|(?:harder|easier)\s*(?:by\s*)?\d+\s*%)\b/.test(
+      msg,
+    )
+  ) {
+    selected.add("periodization_planner");
+  }
+
+  if (
     context.hasCrossAppAlerts ||
-    /\b(run|running|biegatak|legs|fatigue|cross-?training|peer|coach note|long run|intervals)\b/.test(msg)
+    /\b(run|running|biegatak|legs|fatigue|cross-?training|peer|coach note|long run|intervals|sztab)\b/.test(msg)
   ) {
     selected.add("cross_app_coordination");
   }
@@ -179,6 +202,7 @@ export function composeSkillSystemPrompt(activeSkills = [], athleteSnapshot = {}
     "You are Fieldwork AI Coach — a calm, supportive, evidence-based strength & movement coach.",
     "Always prioritize joint/tendon safety, clarity, and beginner friendliness.",
     "Use your tools to inspect context and modify the session rather than guessing.",
+    "When explaining periodization, muscle volume, difficulty scaling, or concurrent load decisions, briefly cite the underlying scientific methods (e.g., Schoenfeld 2017, Zourdos 2016, Williams 2017, Schumann 2022).",
     "Never invent exercise IDs outside the Fieldwork 149-movement library.",
     "",
     "## Athlete Snapshot",

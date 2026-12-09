@@ -1,3 +1,5 @@
+import { MOCAP_EXERCISES } from './mocap-exercises.mjs';
+
 const ink = '#203b31';
 const pine = '#365a49';
 const far = '#839589';
@@ -1330,24 +1332,43 @@ const style = `<style>
 
 const demoLabel = id => id === 'childs-pose' ? 'Child’s pose' : id === 'worlds-greatest-stretch' ? 'World’s greatest stretch' : id.replaceAll('-', ' ');
 
+function getDemoEntry(id) {
+  if (typeof id !== 'string') return undefined;
+  const builtin = demos.get(id);
+  if (builtin) return builtin;
+  if (Object.hasOwn(MOCAP_EXERCISES, id)) {
+    const ex = MOCAP_EXERCISES[id];
+    const d = ex?.demo2d;
+    if (d && Array.isArray(d.frames) && d.frames.length > 0) {
+      return {
+        ...d,
+        scenery: d.scenery ?? (d.surface ? mat : ''),
+        label: ex.name || demoLabel(id),
+      };
+    }
+  }
+  return undefined;
+}
+
 export function getDemoMotion(id) {
-  const demo = demos.get(id);
+  const demo = getDemoEntry(id);
   if (!demo) return;
   const lift = pose => {
     const offsets = profileOffsets.get(pose);
     if (!offsets) return pose;
     return pose.map((limb, i) => i < 2 ? limb : limb.map(([x, y], j) => [x + (offsets[i - 2] ? (j ? offsets[i - 2] : 7) : 0), y]));
   };
-  const { frames, alternate, still = 0, seconds = 2.8, times, once, view = 'side', fingers, scenery } = demo;
+  const { frames, alternate, still = 0, seconds = 2.8, times, once, view = 'side', fingers, scenery, surface, label } = demo;
   return { frames: frames.map(lift), alternate: alternate?.map(lift), still, seconds, times, once, view, fingers,
-    surface: typeof scenery === 'string' && (scenery.includes(mat) || scenery.includes(overheadMat)), label: demoLabel(id) };
+    surface: typeof surface === 'boolean' ? surface : (typeof scenery === 'string' && (scenery.includes(mat) || scenery.includes(overheadMat))),
+    label: label ?? demoLabel(id) };
 }
 
 export function demoSVG(id) {
-  const demo = demos.get(id);
+  const demo = getDemoEntry(id);
   if (!demo) return '';
-  const { frames, still = 0, render = athlete, scenery = '', seconds = 2.8, alternate, ...options } = demo;
-  const label = demoLabel(id);
+  const { frames, still = 0, render = athlete, scenery = '', seconds = 2.8, alternate, label: entryLabel, surface: _surface, ...options } = demo;
+  const label = entryLabel ?? demoLabel(id);
   const animate = poses => render(poses, { ...options, seconds });
   const motion = alternate ? [frames, alternate].map((poses, i) => {
     const [from, to] = i ? ['hidden', 'visible'] : ['visible', 'hidden'];

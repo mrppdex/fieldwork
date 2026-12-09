@@ -31,8 +31,27 @@ import {
   computeReadiness,
   buildAdaptiveSession,
   computeAnalytics,
+  generateMesocycle,
+  materializePlannedMicrocycle,
   parseSetsAndTargetsFromDose,
 } from "../adaptive.mjs";
+import {
+  BODY_REGIONS,
+  CANONICAL_MUSCLES,
+  PRIMARY_STIMULI,
+  getExerciseMetadata,
+} from "../exercise-metadata.mjs";
+import {
+  LITERATURE_CITATIONS,
+  SCIENTIFIC_METHODS_REGISTRY,
+  clampDifficultyScalePct,
+  computeDifficultyScaleAdjustment,
+  computeMultiSystemLoadModel,
+  computeMuscleVolumeAndRecovery,
+  difficultyScalePctToEffortId,
+  estimateAthleteCapacityState,
+} from "../science.mjs";
+import { getStoredOrchestratedPlan } from "./sztabOrchestrator.mjs";
 import {
   sanitizeSessionPatch,
   sanitizeCheckInPatch,
@@ -304,6 +323,23 @@ export const COACH_TOOL_DEFINITIONS = [
             type: "string",
             enum: ["push", "pull", "hinge", "squat", "core", "grip", "mobility", "conditioning"],
           },
+          muscle: {
+            type: "string",
+            enum: [...CANONICAL_MUSCLES],
+            description: "Filter by canonical primary or secondary target muscle.",
+          },
+          bodyRegion: {
+            type: "string",
+            enum: [...BODY_REGIONS],
+            description: "Filter by body region (upper, lower, core, full).",
+          },
+          minDifficulty: { type: "integer", minimum: 1, maximum: 10 },
+          maxDifficulty: { type: "integer", minimum: 1, maximum: 10 },
+          stimulus: {
+            type: "string",
+            enum: [...PRIMARY_STIMULI],
+            description: "Filter by primary training stimulus.",
+          },
           bodyweightOnly: { type: "boolean" },
           limit: { type: "integer", minimum: 1, maximum: 15 },
         },
@@ -323,6 +359,12 @@ export const COACH_TOOL_DEFINITIONS = [
           climbFocus: { type: "string", enum: ["full", "fingers"] },
           minutes: { type: "integer", minimum: 15, maximum: 90 },
           effortId: { type: "string", enum: effortLevels.map((l) => l.id) },
+          difficultyScalePct: {
+            type: "number",
+            minimum: -50,
+            maximum: 50,
+            description: "Continuous difficulty scaling (-50 to +50%, snapped to 5% steps).",
+          },
           variantId: { type: "string", enum: sessionVariants.map((v) => v.id) },
           fingerWorkoutId: { type: "string", enum: fingerWorkouts.map((f) => f.id) },
           climbingGrade: { type: "string" },
@@ -484,6 +526,56 @@ export const COACH_TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "get_planned_training",
+      description:
+        "Inspect the materialized upcoming microcycle, 5-week mesocycle overview, muscle MEV/MAV/MRV volume status, difficulty curve, Sztab directive status, and active scientific methods/citations.",
+      parameters: {
+        type: "object",
+        properties: {
+          weekNumber: { type: "integer", minimum: 1, maximum: 5 },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "scale_training_difficulty",
+      description:
+        "Scale today's training difficulty by an absolute percentage (-50..+50) or relative deltaPct, rebuilding the session and explaining RIR/load/sets/rest, progression swaps, and Stimulus/Fatigue changes.",
+      parameters: {
+        type: "object",
+        properties: {
+          difficultyScalePct: { type: "number", minimum: -50, maximum: 50 },
+          deltaPct: { type: "number", minimum: -50, maximum: 50 },
+          reason: { type: "string" },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "adjust_planned_microcycle",
+      description:
+        "Adjust the planned microcycle/mesocycle: shift lower-body eccentric days away from BiegaTak quality runs, boost under-MEV muscles, reduce over-MRV or high-ACWR volume, or update weekly difficulty bias.",
+      parameters: {
+        type: "object",
+        properties: {
+          weekNumber: { type: "integer", minimum: 1, maximum: 5 },
+          boostMuscles: { type: "array", items: { type: "string", enum: [...CANONICAL_MUSCLES] } },
+          reduceMuscles: { type: "array", items: { type: "string", enum: [...CANONICAL_MUSCLES] } },
+          shiftLowerBodyAwayFromRunDates: { type: "boolean" },
+          reduceHighAcwrVolume: { type: "boolean" },
+          weeklyDifficultyBiasPct: { type: "number", minimum: -50, maximum: 50 },
+          reason: { type: "string" },
+        },
+      },
+    },
+  },
 ];
 
 function flattenSessionStations(session) {
@@ -513,6 +605,7 @@ export function rebuildWorkingSession(ctx, { preserveLayout = false } = {}) {
       minutes: ctx.sessionConfig.minutes,
       variantId: ctx.sessionConfig.variantId,
       effortId: ctx.sessionConfig.effortId,
+      difficultyScalePct: ctx.sessionConfig.difficultyScalePct,
       fingerWorkoutId: ctx.sessionConfig.fingerWorkoutId,
       climbingGrade: ctx.sessionConfig.climbingGrade,
       sessionEquipment: effectiveGear,
@@ -566,6 +659,31 @@ export function executeCoachTool(name, args = {}, ctx) {
     const session = ctx.session || rebuildWorkingSession(ctx).session;
     const flat = flattenSessionStations(session);
     const readiness = computeReadiness(ctx.checkIn, ctx.state.profile, ctx.state.sessions, ctx.now, ctx.crossAppContext);
+    const crossAppRuns = Array.isArray(ctx.crossAppContext?.peerLoad)
+      ? ctx.crossAppContext.peerLoad
+      : Array.isArray(ctx.crossAppContext?.recentLoad)
+        ? ctx.crossAppContext.recentLoad.filter((e) => (e?.source_app ?? e?.sourceApp) === "biegatak")
+        : [];
+    const multiSystemLoad = computeMultiSystemLoadModel(ctx.state.sessions, ctx.now, crossAppRuns);
+    const capacityEstimates = estimateAthleteCapacityState(ctx.state.sessions, ctx.state.profile, ctx.now);
+    const tier =
+      ctx.state.profile.experience === "beginner"
+        ? "foundation"
+        : ctx.state.profile.experience === "advanced"
+          ? "advanced"
+          : "intermediate";
+    const mainExercises = Array.isArray(session?.blocks?.[1]?.exercises) ? session.blocks[1].exercises : [];
+    const muscleVolumeStatus = computeMuscleVolumeAndRecovery(
+      ctx.state.sessions,
+      [{ exercises: mainExercises }],
+      tier,
+      getExerciseMetadata,
+      ctx.now,
+    );
+    const difficultyScalePct = clampDifficultyScalePct(
+      ctx.sessionConfig.difficultyScalePct ?? ctx.state.profile.difficultyScalePct ?? 0,
+    );
+    const orchestratedPlan = getStoredOrchestratedPlan(ctx.state);
     return {
       profile: {
         goal: ctx.state.profile.goal,
@@ -574,9 +692,12 @@ export function executeCoachTool(name, args = {}, ctx) {
         weeklyFrequency: ctx.state.profile.weeklyFrequency,
         climbingGrade: ctx.state.profile.climbingGrade,
         bodyweightKg: ctx.state.profile.benchmarks?.bodyweightKg,
+        difficultyScalePct,
       },
+      difficultyScalePct,
       sessionConfig: {
         ...ctx.sessionConfig,
+        difficultyScalePct,
         gearMode: ctx.gearMode,
         equipmentIds: ctx.equipmentIds,
       },
@@ -586,6 +707,11 @@ export function executeCoachTool(name, args = {}, ctx) {
         soreness: ctx.checkIn.soreness || {},
         tendonGuardrail: readiness.tendonGuardrail,
       },
+      planIntelligence: session.planIntelligence || null,
+      multiSystemLoad,
+      muscleVolumeStatus,
+      capacityEstimates,
+      orchestratedPlan,
       activeStationIndex: ctx.activeStationIndex ?? null,
       stations: flat.map((st) => ({
         stationIndex: st.flatIdx,
@@ -629,6 +755,11 @@ export function executeCoachTool(name, args = {}, ctx) {
   if (name === "search_exercises") {
     const q = String(safeArgs.query || "").trim().toLowerCase();
     const pattern = safeArgs.pattern || null;
+    const muscle = safeArgs.muscle || null;
+    const bodyRegion = safeArgs.bodyRegion || null;
+    const minDifficulty = safeArgs.minDifficulty != null ? Number(safeArgs.minDifficulty) : null;
+    const maxDifficulty = safeArgs.maxDifficulty != null ? Number(safeArgs.maxDifficulty) : null;
+    const stimulus = safeArgs.stimulus || null;
     const bwOnly = Boolean(safeArgs.bodyweightOnly);
     const limit = Math.max(1, Math.min(15, Number(safeArgs.limit) || 8));
     const activeGearSet = new Set(bwOnly || ctx.gearMode === "bodyweight" ? [] : ctx.equipmentIds);
@@ -642,22 +773,41 @@ export function executeCoachTool(name, args = {}, ctx) {
       .filter((ex) => {
         if (!isExerciseCompatibleWithGear(ex, activeGearSet)) return false;
         const prof = EXERCISE_PROFILES[ex.id];
+        const meta = getExerciseMetadata(ex.id);
         if (pattern && prof?.pattern !== pattern) return false;
         if (prof?.stressZones?.some((z) => soreZones.has(z))) return false;
+        if (muscle) {
+          const allMuscles = [...(meta?.primaryMuscles || []), ...(meta?.secondaryMuscles || [])];
+          if (!allMuscles.includes(muscle)) return false;
+        }
+        if (bodyRegion && (ex.bodyRegion || meta?.bodyRegion) !== bodyRegion) return false;
+        const diff = ex.difficulty ?? meta?.difficulty ?? 5;
+        if (minDifficulty != null && Number.isFinite(minDifficulty) && diff < minDifficulty) return false;
+        if (maxDifficulty != null && Number.isFinite(maxDifficulty) && diff > maxDifficulty) return false;
+        if (stimulus && (ex.primaryStimulus || meta?.primaryStimulus) !== stimulus) return false;
         if (q) {
-          const hay = `${ex.id} ${ex.name} ${ex.cue || ""} ${prof?.pattern || ""}`.toLowerCase();
+          const hay = `${ex.id} ${ex.name} ${ex.cue || ""} ${prof?.pattern || ""} ${(meta?.primaryMuscles || []).join(" ")}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
       })
       .slice(0, limit)
-      .map((ex) => ({
-        id: ex.id,
-        name: ex.name,
-        gear: ex.gear,
-        pattern: EXERCISE_PROFILES[ex.id]?.pattern || "general",
-        cue: ex.cue,
-      }));
+      .map((ex) => {
+        const meta = getExerciseMetadata(ex.id);
+        return {
+          id: ex.id,
+          name: ex.name,
+          gear: ex.gear,
+          pattern: EXERCISE_PROFILES[ex.id]?.pattern || "general",
+          difficulty: ex.difficulty ?? meta?.difficulty ?? null,
+          bodyRegion: ex.bodyRegion ?? meta?.bodyRegion ?? null,
+          primaryMuscles: ex.primaryMuscles || meta?.primaryMuscles || [],
+          secondaryMuscles: ex.secondaryMuscles || meta?.secondaryMuscles || [],
+          primaryStimulus: ex.primaryStimulus || meta?.primaryStimulus || null,
+          stimulusToFatigueRatio: ex.stimulusToFatigueRatio ?? meta?.stimulusToFatigueRatio ?? null,
+          cue: ex.cue,
+        };
+      });
     return { count: matches.length, exercises: matches };
   }
 
@@ -667,6 +817,17 @@ export function executeCoachTool(name, args = {}, ctx) {
     if (patch.climbFocus) ctx.sessionConfig.climbFocus = patch.climbFocus;
     if (patch.minutes) ctx.sessionConfig.minutes = patch.minutes;
     if (patch.effortId) ctx.sessionConfig.effortId = patch.effortId;
+    if (patch.difficultyScalePct != null) {
+      ctx.sessionConfig.difficultyScalePct = patch.difficultyScalePct;
+      if (!patch.effortId) {
+        ctx.sessionConfig.effortId = difficultyScalePctToEffortId(patch.difficultyScalePct);
+      }
+      ctx.state = {
+        ...ctx.state,
+        profile: { ...ctx.state.profile, difficultyScalePct: patch.difficultyScalePct },
+      };
+      ctx.profileChanged = true;
+    }
     if (patch.variantId) ctx.sessionConfig.variantId = patch.variantId;
     if (patch.fingerWorkoutId) ctx.sessionConfig.fingerWorkoutId = patch.fingerWorkoutId;
     if (patch.climbingGrade) {
@@ -734,6 +895,7 @@ export function executeCoachTool(name, args = {}, ctx) {
       gearMode: ctx.gearMode,
       equipmentIds: ctx.equipmentIds,
       effortId: ctx.sessionConfig.effortId,
+      difficultyScalePct: ctx.sessionConfig.difficultyScalePct ?? ctx.state.profile.difficultyScalePct ?? 0,
       stationCount: flat.length,
       stations: flat.map((st) => ({ stationIndex: st.flatIdx, id: st.id, name: st.name, gear: st.gear, dose: st.dose })),
       guardrailsApplied: validated.guardrailsApplied,
@@ -1262,6 +1424,231 @@ export function executeCoachTool(name, args = {}, ctx) {
     ctx.peerNoteActions = ctx.peerNoteActions || [];
     ctx.peerNoteActions.push({ type: "create", note });
     return { ok: true, queuedForPeer: true, note };
+  }
+
+  if (name === "get_planned_training") {
+    const mesocycle = ctx.state.mesocycle || generateMesocycle(ctx.state.profile, ctx.state.sessions, ctx.now);
+    const weekNumber = safeArgs.weekNumber != null
+      ? Math.max(1, Math.min(mesocycle.weeks?.length || 5, Math.round(Number(safeArgs.weekNumber))))
+      : (mesocycle.currentWeek || 1);
+    const difficultyScalePct = clampDifficultyScalePct(
+      ctx.sessionConfig.difficultyScalePct ?? ctx.state.profile.difficultyScalePct ?? 0,
+    );
+    const microcycle = materializePlannedMicrocycle(
+      { ...ctx.state, mesocycle },
+      {
+        weekNumber,
+        difficultyScalePct,
+        checkIn: ctx.checkIn,
+        crossAppContext: ctx.crossAppContext,
+        now: ctx.now,
+      },
+    );
+    const orchestratedPlan = getStoredOrchestratedPlan(ctx.state);
+    const difficultyCurve = (mesocycle.weeks || []).map((w) => ({
+      week: w.week,
+      phase: w.phase,
+      phaseName: w.phaseName,
+      volumeFactor: w.volumeFactor,
+      difficultyBiasPct: w.difficultyBiasPct ?? difficultyScalePct,
+    }));
+    const activeMethods = ["fractional_volume_landmarks", "rir_rpe_autoregulation", "multi_system_ewma_banister"]
+      .map((id) => {
+        const m = SCIENTIFIC_METHODS_REGISTRY[id];
+        if (!m) return null;
+        return {
+          id: m.id,
+          name: m.name,
+          domain: m.domain,
+          summary: m.summary,
+          citations: (m.citationIds || []).map((k) => LITERATURE_CITATIONS[k]).filter(Boolean),
+        };
+      })
+      .filter(Boolean);
+
+    return {
+      ok: true,
+      weekNumber,
+      microcycle,
+      mesocycleOverview: {
+        currentWeek: mesocycle.currentWeek,
+        goal: mesocycle.goal,
+        orchestratedBy: mesocycle.orchestratedBy || null,
+        weeks: difficultyCurve,
+      },
+      muscleVolumeStatus: microcycle.muscleVolumeStatus,
+      difficultyCurve,
+      orchestratedPlanStatus: orchestratedPlan
+        ? {
+            orchestratedBy: orchestratedPlan.orchestratedBy,
+            priorityTier: orchestratedPlan.priorityTier,
+            weekStart: orchestratedPlan.weekStart,
+            weekEnd: orchestratedPlan.weekEnd,
+            directiveId: orchestratedPlan.directiveId || null,
+          }
+        : null,
+      scientificMethods: activeMethods,
+    };
+  }
+
+  if (name === "scale_training_difficulty") {
+    const prevScale = clampDifficultyScalePct(
+      ctx.sessionConfig.difficultyScalePct ?? ctx.state.profile.difficultyScalePct ?? 0,
+    );
+    const nextRaw = safeArgs.difficultyScalePct != null
+      ? Number(safeArgs.difficultyScalePct)
+      : safeArgs.deltaPct != null
+        ? prevScale + Number(safeArgs.deltaPct)
+        : prevScale;
+    const nextScale = clampDifficultyScalePct(nextRaw);
+    const nextEffortId = difficultyScalePctToEffortId(nextScale);
+
+    ctx.sessionConfig.difficultyScalePct = nextScale;
+    ctx.sessionConfig.effortId = nextEffortId;
+    ctx.sessionConfigChanged = true;
+    ctx.state = {
+      ...ctx.state,
+      profile: { ...ctx.state.profile, difficultyScalePct: nextScale },
+    };
+    ctx.profileChanged = true;
+    ctx.stationOverrides = {};
+
+    const crossAppRuns = Array.isArray(ctx.crossAppContext?.peerLoad) ? ctx.crossAppContext.peerLoad : [];
+    const systemLoads = computeMultiSystemLoadModel(ctx.state.sessions, ctx.now, crossAppRuns);
+    const readiness = computeReadiness(ctx.checkIn, ctx.state.profile, ctx.state.sessions, ctx.now, ctx.crossAppContext);
+    const adj = computeDifficultyScaleAdjustment(nextScale, {
+      goal: ctx.state.profile.goal,
+      systemLoads,
+      tendonGuardrail: Boolean(readiness.fingerGuardrail?.blocked),
+    });
+
+    const validated = rebuildWorkingSession(ctx);
+    const flat = flattenSessionStations(validated.session);
+    const swaps = flat.filter((s) => s.progressionSwappedFrom).map((s) => ({
+      from: s.progressionSwappedFrom,
+      to: s.name,
+      difficulty: s.difficulty ?? null,
+    }));
+
+    ctx.changes.push({
+      kind: "difficulty",
+      title: `Scaled difficulty to ${nextScale >= 0 ? "+" : ""}${nextScale}%`,
+      detail: safeArgs.reason || `${nextEffortId} · RIR ${adj.rirDelta >= 0 ? "+" : ""}${adj.rirDelta}, sets ×${adj.volumeMultiplier}`,
+    });
+
+    return {
+      ok: true,
+      previousScalePct: prevScale,
+      difficultyScalePct: nextScale,
+      effortId: nextEffortId,
+      physiologicalChanges: {
+        rirDelta: adj.rirDelta,
+        loadMultiplier: adj.loadMultiplier,
+        volumeMultiplier: adj.volumeMultiplier,
+        restMultiplier: adj.restMultiplier,
+        progressionSteps: adj.progressionStepDelta,
+        swaps,
+        planIntelligence: validated.session.planIntelligence || null,
+        guardrailClamped: Boolean(adj.clampedByGuardrail),
+      },
+      guardrailsApplied: validated.guardrailsApplied,
+    };
+  }
+
+  if (name === "adjust_planned_microcycle") {
+    const baseMeso = ctx.state.mesocycle || generateMesocycle(ctx.state.profile, ctx.state.sessions, ctx.now);
+    const targetWeek = safeArgs.weekNumber != null
+      ? Math.max(1, Math.min(baseMeso.weeks?.length || 5, Math.round(Number(safeArgs.weekNumber))))
+      : (baseMeso.currentWeek || 1);
+    const boostMuscles = Array.isArray(safeArgs.boostMuscles) ? safeArgs.boostMuscles : [];
+    const reduceMuscles = Array.isArray(safeArgs.reduceMuscles) ? safeArgs.reduceMuscles : [];
+    const nextWeeks = (baseMeso.weeks || []).map((w, idx) => {
+      if (idx + 1 !== targetWeek) return w;
+      let volumeFactor = w.volumeFactor ?? 1.0;
+      if (safeArgs.reduceHighAcwrVolume) {
+        volumeFactor = Math.max(0.55, Number((volumeFactor * 0.8).toFixed(2)));
+      }
+      if (boostMuscles.length > 0 && !safeArgs.reduceHighAcwrVolume) {
+        volumeFactor = Math.min(1.25, Number((volumeFactor * 1.1).toFixed(2)));
+      }
+      const nextDays = (w.days || []).map((day) => {
+        if (!day || day.isRest) return day;
+        let nextPlanId = day.planId;
+        if (safeArgs.shiftLowerBodyAwayFromRunDates && nextPlanId === "run") {
+          nextPlanId = "cali";
+        }
+        if (boostMuscles.some((m) => m === "finger_flexors" || m === "lats_teres") && nextPlanId === "run") {
+          nextPlanId = "climb";
+        }
+        return {
+          ...day,
+          planId: nextPlanId,
+          targetMusclesBias: boostMuscles.length ? boostMuscles : day.targetMusclesBias,
+          excludedMuscles: reduceMuscles.length ? reduceMuscles : day.excludedMuscles,
+        };
+      });
+      return {
+        ...w,
+        volumeFactor,
+        ...(safeArgs.weeklyDifficultyBiasPct != null
+          ? { difficultyBiasPct: clampDifficultyScalePct(safeArgs.weeklyDifficultyBiasPct) }
+          : {}),
+        days: nextDays,
+      };
+    });
+
+    const updatedMeso = {
+      ...baseMeso,
+      weeks: nextWeeks,
+    };
+    ctx.state = {
+      ...ctx.state,
+      mesocycle: updatedMeso,
+      ...(safeArgs.weeklyDifficultyBiasPct != null
+        ? {
+            profile: {
+              ...ctx.state.profile,
+              difficultyScalePct: clampDifficultyScalePct(safeArgs.weeklyDifficultyBiasPct),
+            },
+          }
+        : {}),
+    };
+    ctx.mesocycleChanged = true;
+    if (safeArgs.weeklyDifficultyBiasPct != null) {
+      const bias = clampDifficultyScalePct(safeArgs.weeklyDifficultyBiasPct);
+      ctx.sessionConfig.difficultyScalePct = bias;
+      ctx.sessionConfig.effortId = difficultyScalePctToEffortId(bias);
+      ctx.sessionConfigChanged = true;
+      ctx.profileChanged = true;
+    }
+
+    const microcycle = materializePlannedMicrocycle(ctx.state, {
+      weekNumber: targetWeek,
+      difficultyScalePct: ctx.sessionConfig.difficultyScalePct ?? ctx.state.profile.difficultyScalePct ?? 0,
+      checkIn: ctx.checkIn,
+      crossAppContext: ctx.crossAppContext,
+      now: ctx.now,
+    });
+    rebuildWorkingSession(ctx);
+
+    ctx.changes.push({
+      kind: "microcycle",
+      title: `Adjusted Week ${targetWeek} microcycle`,
+      detail: safeArgs.reason || "Updated planned weekly balance & volume",
+    });
+
+    return {
+      ok: true,
+      weekNumber: targetWeek,
+      boostMuscles,
+      reduceMuscles,
+      microcycle,
+      methodsCited: [
+        LITERATURE_CITATIONS.schoenfeld_2017_volume,
+        LITERATURE_CITATIONS.williams_2017_ewma_acwr,
+        LITERATURE_CITATIONS.schumann_2022_concurrent,
+      ].filter(Boolean),
+    };
   }
 
   return { ok: false, error: `Unknown tool: ${name}` };

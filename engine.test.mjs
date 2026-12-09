@@ -726,3 +726,42 @@ test("all pinch training exercises mark bothSides: true and intervals.perSide: t
     assert.match(pinchEx.dose, /per hand/i);
   }
 });
+
+test("catalog and built session exercises carry full exercise metadata without clobbering existing fields", () => {
+  const catalog = getExerciseCatalog();
+  assert.equal(catalog.length, 149);
+  const requiredFields = [
+    "difficulty",
+    "skillComplexity",
+    "tier",
+    "bodyRegion",
+    "primaryMuscles",
+    "secondaryMuscles",
+    "cnsDemand",
+    "eccentricLoad",
+    "tendonLoad",
+    "recoveryHours",
+    "stimulusToFatigueRatio",
+    "primaryStimulus",
+    "doseEnvelope",
+  ];
+  for (const item of catalog) {
+    for (const key of requiredFields) {
+      assert.notEqual(item[key], undefined, `${item.id} missing metadata.${key}`);
+    }
+    assert.ok(Number.isInteger(item.difficulty) && item.difficulty >= 1 && item.difficulty <= 10, `${item.id} difficulty`);
+    assert.ok(Array.isArray(item.primaryMuscles) && item.primaryMuscles.length > 0, `${item.id} primaryMuscles`);
+    const byId = getExerciseById(item.id);
+    assert.equal(byId.difficulty, item.difficulty);
+    assert.deepEqual(byId.doseEnvelope, item.doseEnvelope);
+  }
+
+  const sections = buildSession("climb", 45, ["bm1000", "bar", "plates"], "floor", "classic", "standard", "a", "7a", 72);
+  for (const sec of sections) {
+    for (const ex of sec.exercises) {
+      assert.ok(Number.isInteger(ex.difficulty) && ex.difficulty >= 1 && ex.difficulty <= 10, `${ex.id} difficulty in session`);
+      assert.ok(ex.doseEnvelope && typeof ex.doseEnvelope === "object", `${ex.id} doseEnvelope in session`);
+      assert.ok(typeof ex.dose === "string" && ex.dose.length > 0, `${ex.id} dose preserved`);
+    }
+  }
+});

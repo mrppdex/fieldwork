@@ -5,6 +5,9 @@
  * - Summarizes incoming BiegaTak running load and active peer notes
  */
 
+import { getExerciseMetadata } from "../exercise-metadata.mjs";
+import { LITERATURE_CITATIONS } from "../science.mjs";
+
 const LOWER_BODY_PLAN_WEIGHT = {
   run: 0.78,
   climb: 0.2,
@@ -35,15 +38,45 @@ export function normalizeFieldworkSessionToLoadEvent(session = {}, result = {}) 
   let lowerHits = 0;
   let upperHits = 0;
   let fingerHits = 0;
+  const muscleSets = {};
+  let eccSum = 0;
+  let cnsSum = 0;
+  let tendonSum = 0;
+  let diffSum = 0;
+  let metaCount = 0;
+
   for (const log of logs) {
     const idAndName = `${log?.exerciseId || ""} ${log?.exerciseName || ""} ${log?.pattern || ""}`;
     if (LOWER_BODY_PATTERN_RE.test(idAndName)) lowerHits += 1;
     if (UPPER_BODY_PATTERN_RE.test(idAndName)) upperHits += 1;
     if (FINGER_PATTERN_RE.test(idAndName)) fingerHits += 1;
+
+    const meta = getExerciseMetadata(log?.exerciseId);
+    const setsCount = Math.max(1, Number(log?.setsCompleted ?? log?.targetSets ?? (Array.isArray(log?.sets) ? log.sets.length : 1)) || 1);
+    if (meta) {
+      metaCount += 1;
+      eccSum += meta.eccentricLoad || 0;
+      cnsSum += meta.cnsDemand || 0;
+      tendonSum += meta.tendonLoad || 0;
+      diffSum += meta.difficulty || 0;
+      for (const m of meta.primaryMuscles || []) {
+        muscleSets[m] = Number(((muscleSets[m] || 0) + setsCount * 1.0).toFixed(2));
+      }
+      for (const m of meta.secondaryMuscles || []) {
+        muscleSets[m] = Number(((muscleSets[m] || 0) + setsCount * 0.5).toFixed(2));
+      }
+    }
   }
 
   const totalLogs = Math.max(1, logs.length);
   const baseEffort = (rpe / 10) * Math.min(1.25, durationMin / 35);
+  const avgEcc = metaCount > 0 ? eccSum / metaCount : 2.5;
+  const avgCns = metaCount > 0 ? cnsSum / metaCount : 2.5;
+  const avgTendon = metaCount > 0 ? tendonSum / metaCount : 2.0;
+  const averageDifficulty = metaCount > 0 ? Number((diffSum / metaCount).toFixed(1)) : null;
+  const difficultyScalePct = Number.isFinite(Number(session.difficultyScalePct ?? session.planIntelligence?.difficultyScalePct))
+    ? Number(session.difficultyScalePct ?? session.planIntelligence?.difficultyScalePct)
+    : 0;
 
   const lowerRatio = logs.length
     ? Math.max(LOWER_BODY_PLAN_WEIGHT[plan] ?? 0.2, lowerHits / totalLogs)
@@ -66,7 +99,19 @@ export function normalizeFieldworkSessionToLoadEvent(session = {}, result = {}) 
   const cardioLoad = clampScore(
     (plan === "run" || session.sessionVariant === "conditioning" ? 0.8 : 0.3) * baseEffort * 80,
   );
+  const eccentricLoad = clampScore((avgEcc / 5) * baseEffort * 90);
+  const cnsLoad = clampScore((avgCns / 5) * baseEffort * 90);
+  const tendonLoad = clampScore(Math.max(fingerLoad, (avgTendon / 5) * baseEffort * 88));
+  const concurrentRunCautionHours =
+    lowerBodyLoad >= 75 || eccentricLoad >= 70 ? 48 : lowerBodyLoad >= 55 ? 24 : 0;
   const loadScore = Math.round(durationMin * rpe * 10) / 10;
+  const methodsCited = [
+    LITERATURE_CITATIONS.schoenfeld_2017_volume,
+    LITERATURE_CITATIONS.williams_2017_ewma_acwr,
+    LITERATURE_CITATIONS.schumann_2022_concurrent,
+  ]
+    .filter(Boolean)
+    .map((c) => ({ id: c.id, authors: c.authors, year: c.year, title: c.title, pmid: c.pmid || null }));
 
   const modality =
     plan === "climb"
@@ -102,6 +147,14 @@ export function normalizeFieldworkSessionToLoadEvent(session = {}, result = {}) 
     upperBodyLoad,
     fingerLoad,
     cardioLoad,
+    eccentricLoad,
+    cnsLoad,
+    tendonLoad,
+    muscleSets,
+    averageDifficulty,
+    difficultyScalePct,
+    concurrentRunCautionHours,
+    methodsCited,
     distanceKm: null,
     elevationGainM: null,
     soreness,
@@ -109,6 +162,14 @@ export function normalizeFieldworkSessionToLoadEvent(session = {}, result = {}) 
     metadata: {
       plan,
       variant: session.sessionVariant || "classic",
+      difficultyScalePct,
+      averageDifficulty,
+      muscleSets,
+      eccentricLoad,
+      cnsLoad,
+      tendonLoad,
+      concurrentRunCautionHours,
+      methodsCited,
       newPRs: (result.newPRs || []).map((p) => p.exerciseName).slice(0, 3),
     },
   };
@@ -120,17 +181,33 @@ export function normalizeFieldworkSessionToLoadEvent(session = {}, result = {}) 
 export function evaluateFieldworkHandoffNotes(session = {}, result = {}, loadEvent = null) {
   const ev = loadEvent || normalizeFieldworkSessionToLoadEvent(session, result);
   const notes = [];
+  const handoffCitations = [
+    LITERATURE_CITATIONS.schumann_2022_concurrent,
+    LITERATURE_CITATIONS.baar_2014_concurrent,
+  ]
+    .filter(Boolean)
+    .map((c) => ({ id: c.id, authors: c.authors, year: c.year, pmid: c.pmid || null }));
 
-  if (ev.lowerBodyLoad >= 60) {
+  if (ev.lowerBodyLoad >= 60 || (ev.eccentricLoad ?? 0) >= 70) {
+    const cautionHours = ev.concurrentRunCautionHours || (ev.lowerBodyLoad >= 75 || (ev.rpe ?? 0) >= 8.5 ? 48 : 24);
     notes.push({
       fromApp: "fieldwork",
       toApp: "biegatak",
       category: "fatigue_warning",
       priority: ev.lowerBodyLoad >= 75 || (ev.rpe ?? 0) >= 8.5 ? "high" : "medium",
-      message: `Fieldwork logged heavy lower-body work (${ev.durationMin}m, lower-body load ${ev.lowerBodyLoad}/100, RPE ${ev.rpe ?? "—"}). Keep running easy (<=151 bpm) or allow 24–48h before quality intervals/long runs.`,
+      concurrentRunCautionHours: cautionHours,
+      methodsCited: handoffCitations,
+      message: `Fieldwork logged heavy lower-body work (${ev.durationMin}m, lower-body load ${ev.lowerBodyLoad}/100, eccentric ${ev.eccentricLoad ?? "—"}/100, RPE ${ev.rpe ?? "—"}). Keep running easy (<=151 bpm) or allow ${cautionHours}h before quality intervals/long runs.`,
       context: {
         externalEventId: ev.externalEventId,
         lowerBodyLoad: ev.lowerBodyLoad,
+        eccentricLoad: ev.eccentricLoad ?? null,
+        cnsLoad: ev.cnsLoad ?? null,
+        tendonLoad: ev.tendonLoad ?? null,
+        muscleSets: ev.muscleSets || {},
+        difficultyScalePct: ev.difficultyScalePct ?? 0,
+        concurrentRunCautionHours: cautionHours,
+        methodsCited: handoffCitations,
         rpe: ev.rpe,
         localDate: ev.localDate,
       },
@@ -143,10 +220,15 @@ export function evaluateFieldworkHandoffNotes(session = {}, result = {}, loadEve
       toApp: "biegatak",
       category: "volume_adjustment",
       priority: "medium",
+      concurrentRunCautionHours: 24,
+      methodsCited: handoffCitations,
       message: `Fieldwork session reached high systemic strain (RPE ${ev.rpe ?? "—"}${result.autoDeloadTriggered ? ", auto-deload triggered" : ""}). Factor extra recovery before scheduling hard running.`,
       context: {
         externalEventId: ev.externalEventId,
         rpe: ev.rpe,
+        cnsLoad: ev.cnsLoad ?? null,
+        concurrentRunCautionHours: 24,
+        methodsCited: handoffCitations,
         autoDeloadTriggered: Boolean(result.autoDeloadTriggered),
       },
       dedupeKey: `fw-strain-${ev.localDate}`,
@@ -163,8 +245,15 @@ export function evaluateFieldworkHandoffNotes(session = {}, result = {}, loadEve
       toApp: "biegatak",
       category: "injury_caution",
       priority: "high",
+      concurrentRunCautionHours: 72,
+      methodsCited: handoffCitations,
       message: `Athlete reported ${lowerSore.join(", ")} soreness in Fieldwork (${ev.localDate}). Avoid downhill/high-impact intensity until soreness clears.`,
-      context: { zones: lowerSore, localDate: ev.localDate },
+      context: {
+        zones: lowerSore,
+        localDate: ev.localDate,
+        concurrentRunCautionHours: 72,
+        methodsCited: handoffCitations,
+      },
       dedupeKey: `fw-sore-${ev.localDate}`,
       ttlHours: 72,
     });

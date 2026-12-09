@@ -22,6 +22,7 @@ import {
   EXERCISE_PROFILES,
   migrateState,
   generateMesocycle,
+  materializePlannedMicrocycle,
   buildAdaptiveSession,
   evaluateSetAutoregulation,
   recordCompletedSession,
@@ -57,6 +58,24 @@ import {
   generatePostSessionDebrief,
 } from "./coach/harness.mjs";
 import { createFieldworkSyncBridge } from "./sync.mjs";
+import {
+  SCIENTIFIC_METHODS_REGISTRY,
+  MUSCLE_TAXONOMY,
+  CANONICAL_MUSCLE_IDS,
+  DIFFICULTY_SNAP_LANDMARKS,
+  clampDifficultyScalePct,
+  effortToDifficultyScalePct,
+  difficultyScalePctToEffortId,
+  computeDifficultyScaleAdjustment,
+  computeMuscleVolumeAndRecovery,
+} from "./science.mjs";
+import { getExerciseMetadata, EXERCISE_TIERS } from "./exercise-metadata.mjs";
+import {
+  ORCHESTRATED_PLAN_EVENT,
+  getStoredOrchestratedPlan,
+  setStoredOrchestratedPlan,
+  buildFieldworkAthleteDossier,
+} from "./coach/sztabOrchestrator.mjs";
 import {
   normalizeFieldworkSessionToLoadEvent,
   evaluateFieldworkHandoffNotes,
@@ -196,6 +215,13 @@ function loadInitialState() {
 let state = loadInitialState();
 
 function persistState() {
+  state = {
+    ...state,
+    profile: {
+      ...state.profile,
+      difficultyScalePct: clampDifficultyScalePct(sessionDifficultyScalePct),
+    },
+  };
   const ok = writeStorage("adaptive.v2", state);
   writeStorage("setup", {
     plan: sessionPlanId,
@@ -210,6 +236,7 @@ function persistState() {
     handstandStage: state.profile.handstandStage,
     sessionVariant,
     effort: sessionEffort,
+    difficultyScalePct: sessionDifficultyScalePct,
     fingerWorkout: sessionFingerWorkout,
     climbingGrade: state.profile.climbingGrade,
     bodyweightKg: state.profile.benchmarks.bodyweightKg,
@@ -234,6 +261,53 @@ let sessionEffort =
   effortLevels.find((e) => e.id === legacySetup.effort)?.id ??
   EXPERIENCE_TIERS.find((t) => t.id === state.profile.experience)?.defaultEffort ??
   "standard";
+let sessionDifficultyScalePct = Number.isFinite(Number(legacySetup.difficultyScalePct))
+  ? clampDifficultyScalePct(legacySetup.difficultyScalePct)
+  : legacySetup.effort
+    ? effortToDifficultyScalePct(sessionEffort)
+    : Number.isFinite(Number(state.profile?.difficultyScalePct)) && state.profile.difficultyScalePct !== 0
+      ? clampDifficultyScalePct(state.profile.difficultyScalePct)
+      : effortToDifficultyScalePct(sessionEffort);
+if (Number.isFinite(Number(legacySetup.difficultyScalePct))) {
+  sessionEffort = difficultyScalePctToEffortId(sessionDifficultyScalePct);
+} else if (
+  !legacySetup.effort &&
+  Number.isFinite(Number(state.profile?.difficultyScalePct)) &&
+  state.profile.difficultyScalePct !== 0
+) {
+  sessionEffort = difficultyScalePctToEffortId(sessionDifficultyScalePct);
+}
+
+function setDifficultyScalePct(nextPct) {
+  const clamped = clampDifficultyScalePct(nextPct);
+  sessionDifficultyScalePct = clamped;
+  sessionEffort = difficultyScalePctToEffortId(clamped);
+  state = {
+    ...state,
+    profile: {
+      ...state.profile,
+      difficultyScalePct: clamped,
+      updatedAt: Date.now(),
+    },
+  };
+  return clamped;
+}
+
+function setEffortAndSyncScale(effortId) {
+  const valid = effortLevels.find((e) => e.id === effortId)?.id || "standard";
+  sessionEffort = valid;
+  const pct = effortToDifficultyScalePct(valid);
+  sessionDifficultyScalePct = pct;
+  state = {
+    ...state,
+    profile: {
+      ...state.profile,
+      difficultyScalePct: pct,
+      updatedAt: Date.now(),
+    },
+  };
+  return valid;
+}
 let sessionFingerWorkout =
   fingerWorkouts.find((f) => f.id === legacySetup.fingerWorkout)?.id ??
   state.profile.fingerWorkout ??
@@ -319,6 +393,8 @@ let inspectedHoldKey = null;
 let readinessDrawerOpen = false;
 let libraryPlan = "all";
 let libraryBlock = "all";
+let libraryMuscle = "all";
+let libraryTier = "all";
 let query = "";
 let shownExercises = [];
 let currentAdaptive = null;
@@ -633,6 +709,7 @@ function getAdaptiveSession() {
     minutes: sessionMinutes,
     variantId: sessionVariant,
     effortId: sessionEffort,
+    difficultyScalePct: sessionDifficultyScalePct,
     fingerWorkoutId: sessionFingerWorkout,
     climbingGrade: state.profile.climbingGrade,
     sessionEquipment: effectiveGear,
@@ -754,6 +831,7 @@ async function handleCoachMessage(text, surface = "home", { explicitConfig = nul
           minutes: sessionMinutes,
           variantId: sessionVariant,
           effortId: sessionEffort,
+          difficultyScalePct: sessionDifficultyScalePct,
           fingerWorkoutId: sessionFingerWorkout,
           climbingGrade: state.profile.climbingGrade,
         },
@@ -778,7 +856,11 @@ async function handleCoachMessage(text, surface = "home", { explicitConfig = nul
       }
       sessionMinutes = res.sessionConfig.minutes || sessionMinutes;
       sessionVariant = res.sessionConfig.variantId || sessionVariant;
-      sessionEffort = res.sessionConfig.effortId || sessionEffort;
+      if (res.sessionConfig.difficultyScalePct != null && Number.isFinite(Number(res.sessionConfig.difficultyScalePct))) {
+        setDifficultyScalePct(res.sessionConfig.difficultyScalePct);
+      } else if (res.sessionConfig.effortId) {
+        setEffortAndSyncScale(res.sessionConfig.effortId);
+      }
       sessionFingerWorkout = res.sessionConfig.fingerWorkoutId || sessionFingerWorkout;
       if (res.sessionConfig.climbingGrade && res.sessionConfig.climbingGrade !== state.profile.climbingGrade) {
         state = { ...state, profile: { ...state.profile, climbingGrade: res.sessionConfig.climbingGrade } };
@@ -791,6 +873,8 @@ async function handleCoachMessage(text, surface = "home", { explicitConfig = nul
       }
       activeStationIdx = -1;
       inspectedHoldKey = null;
+    } else if (res.difficultyScalePct != null && Number.isFinite(Number(res.difficultyScalePct))) {
+      setDifficultyScalePct(res.difficultyScalePct);
     }
     if (res.checkinChanged && res.checkIn) {
       checkIn = res.checkIn;
@@ -798,6 +882,13 @@ async function handleCoachMessage(text, surface = "home", { explicitConfig = nul
     }
     if (res.profileChanged && res.profile) {
       state = { ...state, profile: res.profile };
+      if (Number.isFinite(Number(res.profile.difficultyScalePct))) {
+        setDifficultyScalePct(res.profile.difficultyScalePct);
+      }
+    }
+    if (res.mesocycleChanged && res.mesocycle) {
+      state = { ...state, mesocycle: res.mesocycle };
+      selectedWeek = res.mesocycle.currentWeek || selectedWeek;
     }
     if (res.stationOverrides) {
       coachStationOverrides = res.stationOverrides;
@@ -822,7 +913,7 @@ async function handleCoachMessage(text, surface = "home", { explicitConfig = nul
       }
     }
     customizeDirty = false;
-    if (res.sessionConfigChanged || res.profileChanged) {
+    if (res.sessionConfigChanged || res.profileChanged || res.mesocycleChanged || res.difficultyScalePct != null) {
       persistState();
     }
 
@@ -1288,6 +1379,81 @@ function renderQuickStartCard() {
   </section>`;
 }
 
+function formatMuscleLabel(mId) {
+  return MUSCLE_TAXONOMY[mId]?.label || String(mId || "").replace(/_/g, " ");
+}
+
+function renderExerciseMetaChips(ex) {
+  if (!ex) return "";
+  const meta = ex.difficulty != null && ex.primaryMuscles ? ex : getExerciseMetadata(ex.id) || ex;
+  if (!meta || meta.difficulty == null) return "";
+  const tier = meta.tier || "intermediate";
+  const primary = Array.isArray(meta.primaryMuscles) ? meta.primaryMuscles : [];
+  const secondary = Array.isArray(meta.secondaryMuscles) ? meta.secondaryMuscles : [];
+  const stim = meta.primaryStimulus ? String(meta.primaryStimulus).replace(/_/g, " ") : "";
+  const recH = meta.recoveryHours;
+  return `<div class="exercise-meta-chips">
+    <span class="meta-diff-pill" data-tier="${escapeHtml(tier)}">Diff ${meta.difficulty}/10 · ${escapeHtml(tier)}</span>
+    ${primary.map((m) => `<span class="muscle-chip primary">1.0x ${escapeHtml(formatMuscleLabel(m))}</span>`).join("")}
+    ${secondary.map((m) => `<span class="muscle-chip secondary">0.5x ${escapeHtml(formatMuscleLabel(m))}</span>`).join("")}
+    ${stim ? `<span class="stimulus-tag">${escapeHtml(stim)}</span>` : ""}
+    ${recH ? `<span class="recovery-tag">${recH}h recovery</span>` : ""}
+  </div>`;
+}
+
+function renderSztabOrchestratedBanner() {
+  const plan =
+    state.orchestratedPlan?.orchestratedBy === "sztab"
+      ? state.orchestratedPlan
+      : getStoredOrchestratedPlan(state);
+  if (!plan || plan.orchestratedBy !== "sztab") return "";
+  const tierLabels = {
+    primary_peak: "Primary Peak",
+    secondary_build: "Secondary Build",
+    maintenance: "Maintenance",
+    excluded: "Excluded",
+  };
+  const tierLabel = tierLabels[plan.priorityTier] || plan.priorityTier || "Orchestrated";
+  const sessions =
+    Array.isArray(plan.sessions) && plan.sessions.length
+      ? plan.sessions
+      : (plan.days || []).filter((d) => !d.isRest);
+  return `<section class="sztab-orchestrated-banner" aria-label="Orchestrated by SZTAB">
+    <div class="sztab-banner-head">
+      <div class="sztab-banner-title-wrap">
+        <span class="sztab-badge">Orchestrated by SZTAB</span>
+        <span class="sztab-tier-pill" data-tier="${escapeHtml(plan.priorityTier || "secondary_build")}">${escapeHtml(tierLabel)}</span>
+        ${plan.weekStart && plan.weekEnd ? `<span class="micro">${escapeHtml(plan.weekStart)} – ${escapeHtml(plan.weekEnd)}</span>` : ""}
+      </div>
+      <a href="/sztab/" class="neutral sztab-open-link">Open SZTAB ${icon("arrow", 13)}</a>
+    </div>
+    ${plan.rationale ? `<p class="help sztab-banner-rationale">${escapeHtml(plan.rationale)}</p>` : ""}
+    ${
+      sessions.length
+        ? `<div class="sztab-session-list">
+            ${sessions
+              .slice(0, 4)
+              .map((s, idx) => {
+                const muscles = (s.targetMuscles || plan.targetMuscles || []).slice(0, 3);
+                const avgDiff = s.averageDifficulty ?? s.difficulty;
+                return `<div class="sztab-session-chip">
+                  <div class="sztab-session-info">
+                    <b>${escapeHtml(s.title || titleFor[s.planId] || s.planId || `Session ${idx + 1}`)}</b>
+                    <div class="sztab-session-tags">
+                      ${avgDiff != null ? `<span class="meta-diff-pill">Diff ${avgDiff}/10</span>` : ""}
+                      ${muscles.map((m) => `<span class="muscle-chip primary">${escapeHtml(formatMuscleLabel(m))}</span>`).join("")}
+                    </div>
+                  </div>
+                  <button type="button" class="tiny-btn" data-action="load-sztab-session" data-sztab-session-idx="${idx}">Load in Today</button>
+                </div>`;
+              })
+              .join("")}
+          </div>`
+        : ""
+    }
+  </section>`;
+}
+
 function renderTodayView() {
   const session = getAdaptiveSession();
   updateHeaderTelemetry(session);
@@ -1405,6 +1571,8 @@ function renderTodayView() {
 
     ${draftBannerHtml}
 
+    ${renderSztabOrchestratedBanner()}
+
     ${state.sessions.length === 0 && !quickstartDismissed ? renderQuickStartCard() : ""}
 
     ${renderCoachHomeCard(session)}
@@ -1462,6 +1630,7 @@ function renderTodayView() {
                 <h3 style="margin:4px 0;">${escapeHtml(activeEx.name)}</h3>
                 <p class="help" style="color:var(--ink-soft);">${escapeHtml(activeEx.cue)}</p>
                 <p class="help" style="margin-top:4px;"><b>Target:</b> ${escapeHtml(activeEx.dose)}</p>
+                ${renderExerciseMetaChips(activeEx)}
                 ${fingerSpecsMarkup(activeEx)}
                 ${activeBadges ? `<div class="exercise-badges">${activeBadges}</div>` : ""}
                 ${activeEx.rationale ? `<p class="help" style="margin-top:6px;">${icon("spark", 11)} ${escapeHtml(activeEx.rationale)}</p>` : ""}
@@ -1573,6 +1742,45 @@ function renderTodayView() {
                 <button type="button" class="tiny-btn" data-grade-delta="1" aria-label="Next grade" ${gradeIdx >= climbingGrades.length - 1 ? "disabled" : ""}>+</button>
               </div>
             </div>
+
+            ${(() => {
+              const diffPct = ((sessionDifficultyScalePct + 50) / 100) * 100;
+              const diffAdj = computeDifficultyScaleAdjustment(sessionDifficultyScalePct, {
+                goal: state.profile?.goal || "hypertrophy",
+                systemLoads: session.planIntelligence?.systemLoads || null,
+              });
+              const stimDelta = session.planIntelligence?.predictedStimulusDeltaPct ?? diffAdj.predictedStimulusDeltaPct;
+              const fatDelta = session.planIntelligence?.predictedFatigueDeltaPct ?? diffAdj.predictedFatigueDeltaPct;
+              const tendonStatus = session.planIntelligence?.systemLoads?.tendon?.status || "optimal";
+              const guardrailMsg = session.planIntelligence?.guardrailWarnings?.[0] || diffAdj.guardrailWarning;
+              return `<div class="scrubber-dial difficulty-scrubber-dial" data-scrubber="difficulty" data-accent="amber">
+                <div class="scrubber-head">
+                  <span class="micro">${icon("flame", 12)} Difficulty Scale</span>
+                  <strong class="scrubber-val">${sessionDifficultyScalePct >= 0 ? "+" : ""}${sessionDifficultyScalePct}%<small> · ${escapeHtml(effortById(sessionEffort).name)}</small></strong>
+                </div>
+                <div class="scrubber-track" role="slider" tabindex="0" aria-label="Session difficulty scale from -50% to +50%" aria-valuemin="-50" aria-valuemax="50" aria-valuenow="${sessionDifficultyScalePct}" aria-valuetext="${sessionDifficultyScalePct >= 0 ? "+" : ""}${sessionDifficultyScalePct}% (${escapeHtml(effortById(sessionEffort).name)})" data-track="difficulty">
+                  ${rulerTicksMarkup(21)}
+                  <div class="scrubber-fill" style="width:${diffPct}%"></div>
+                  <div class="scrubber-thumb" style="left:${diffPct}%"></div>
+                </div>
+                <div class="scrubber-step-btns">
+                  <button type="button" class="tiny-btn" data-difficulty-delta="-5" aria-label="Decrease difficulty 5%" ${sessionDifficultyScalePct <= -50 ? "disabled" : ""}>−5%</button>
+                  <button type="button" class="tiny-btn" data-difficulty-delta="5" aria-label="Increase difficulty 5%" ${sessionDifficultyScalePct >= 50 ? "disabled" : ""}>+5%</button>
+                </div>
+                <div class="difficulty-snap-pills" role="group" aria-label="Difficulty snap landmarks">
+                  ${DIFFICULTY_SNAP_LANDMARKS.map((lm) => {
+                    const active = sessionEffort === lm.effortId || sessionDifficultyScalePct === lm.pct;
+                    return `<button type="button" class="hw-pill subtle ${active ? "on" : ""}" aria-pressed="${active}" data-effort="${lm.effortId}" data-snap-pct="${lm.pct}">${escapeHtml(lm.label)} (${lm.pct >= 0 ? "+" : ""}${lm.pct}%)</button>`;
+                  }).join("")}
+                </div>
+                <div class="difficulty-telemetry-readout">
+                  <span class="spec-badge">Stimulus ${stimDelta >= 0 ? "+" : ""}${stimDelta}%</span>
+                  <span class="spec-badge">Fatigue ${fatDelta >= 0 ? "+" : ""}${fatDelta}%</span>
+                  <span class="rationale-badge" data-kind="${tendonStatus === "spike" || guardrailMsg ? "caution" : "progress"}">Tendon ACWR: ${escapeHtml(tendonStatus)}</span>
+                </div>
+                ${guardrailMsg ? `<p class="help difficulty-guardrail-note">${escapeHtml(guardrailMsg)}</p>` : ""}
+              </div>`;
+            })()}
           </div>
         </section>
 
@@ -1818,9 +2026,10 @@ function saveProfileFromForm(form) {
   };
   sessionPlanId = updated.primaryPlan;
   sessionMinutes = updated.sessionMinutes;
-  sessionEffort =
+  setEffortAndSyncScale(
     EXPERIENCE_TIERS.find((t) => t.id === updated.experience)?.defaultEffort ??
-    sessionEffort;
+      sessionEffort,
+  );
   if (hasEquipmentInputs) {
     sessionEquipment = [...updated.equipment];
     sessionGearMode = sessionEquipment.length ? "equipment" : "bodyweight";
@@ -1839,9 +2048,22 @@ function renderProgramView() {
   updateHeaderTelemetry(session);
   const meso = state.mesocycle;
   const activeWeekIdx = Math.max(0, Math.min(meso.weeks.length - 1, selectedWeek - 1));
-  const weekObj = meso.weeks[activeWeekIdx];
-  const weekNum = Number.isInteger(Number(weekObj.week)) ? Number(weekObj.week) : activeWeekIdx + 1;
+  const rawWeekObj = meso.weeks[activeWeekIdx];
+  const weekNum = Number.isInteger(Number(rawWeekObj.week)) ? Number(rawWeekObj.week) : activeWeekIdx + 1;
+  const materialized = materializePlannedMicrocycle(state, {
+    weekNumber: weekNum,
+    difficultyScalePct: sessionDifficultyScalePct,
+    checkIn,
+    crossAppContext: syncBridge?.getCachedCrossApp?.() || null,
+  });
+  const weekObj = materialized?.week || rawWeekObj;
   const todayDayIdx = (new Date().getDay() + 6) % 7;
+  const muscleStatus = materialized?.muscleVolumeStatus || {};
+  const activeMuscles = Object.values(muscleStatus)
+    .filter((m) => m.completedSets > 0 || m.plannedSets > 0)
+    .sort((a, b) => b.projectedSets - a.projectedSets)
+    .slice(0, 10);
+  const methods = Object.values(SCIENTIFIC_METHODS_REGISTRY);
 
   return (
     intro(
@@ -1850,6 +2072,7 @@ function renderProgramView() {
       "Click any week on the mountain profile to inspect its load wave, Beastmaker tendon spacing, and daily schedule.",
       `<button type="button" class="ghost-btn" data-action="regen-wave">${icon("refresh", 14)} New wave</button>`,
     ) +
+    renderSztabOrchestratedBanner() +
     `<section class="panel wave-stage-panel">
       <div class="panel-head">
         <span class="micro">${icon("mountain", 14)} 5-Week Load & Intensity Profile</span>
@@ -1895,6 +2118,17 @@ function renderProgramView() {
               </div>
               <h4>${escapeHtml(d.title)}</h4>
               <p class="help">${escapeHtml(d.focus)}${minsVal !== null ? ` · ${minsVal} min` : ""}</p>
+              ${(() => {
+                const dayMuscles = Array.isArray(d.targetMuscles)
+                  ? d.targetMuscles
+                  : [...(d.targetMuscles?.primary || [])];
+                return !d.isRest && (d.averageDifficulty != null || dayMuscles.length)
+                  ? `<div class="sched-day-meta">
+                      ${d.averageDifficulty != null ? `<span class="meta-diff-pill">Diff ${d.averageDifficulty}/10</span>` : ""}
+                      ${dayMuscles.slice(0, 3).map((m) => `<span class="muscle-chip primary">${escapeHtml(formatMuscleLabel(m))}</span>`).join("")}
+                    </div>`
+                  : "";
+              })()}
               ${
                 !d.isRest
                   ? `<button type="button" class="tiny-btn" data-load-day="${weekNum}:${dayIdxNum}">${isDone ? "Repeat" : "Load in Today"} ${icon("chevronRight", 12)}</button>`
@@ -1902,6 +2136,65 @@ function renderProgramView() {
               }
             </div>`;
           })
+          .join("")}
+      </div>
+    </section>
+
+    <section class="panel muscle-volume-panel" aria-label="Weekly fractional-set muscle volume">
+      <div class="panel-head">
+        <div>
+          <span class="micro">Fractional Sets (1.0x Primary · 0.5x Secondary)</span>
+          <h2 style="margin-top:4px;">Muscle Volume vs MEV / MAV / MRV</h2>
+        </div>
+        <span class="spec-badge">Week 0${weekNum}</span>
+      </div>
+      <div class="muscle-volume-grid">
+        ${
+          activeMuscles.length
+            ? activeMuscles
+                .map((m) => {
+                  const maxScale = Math.max(1, m.mrv * 1.15);
+                  const compPct = Math.min(100, Math.round((m.completedSets / maxScale) * 100));
+                  const planPct = Math.min(100 - compPct, Math.round((m.plannedSets / maxScale) * 100));
+                  const mevPct = Math.min(100, Math.round((m.mev / maxScale) * 100));
+                  const mrvPct = Math.min(100, Math.round((m.mrv / maxScale) * 100));
+                  return `<div class="muscle-vol-row" data-muscle="${escapeHtml(m.id)}">
+                    <div class="muscle-vol-head">
+                      <b>${escapeHtml(m.label)}</b>
+                      <span class="micro">${m.completedSets} done + ${m.plannedSets} plan = <b>${m.projectedSets}</b> sets · MEV ${m.mev} / MAV ${m.mav[0]}–${m.mav[1]} / MRV ${m.mrv}</span>
+                    </div>
+                    <div class="muscle-vol-track" role="img" aria-label="${escapeHtml(m.label)} ${m.projectedSets} of ${m.mrv} MRV sets">
+                      <div class="muscle-vol-fill completed" style="width:${compPct}%"></div>
+                      <div class="muscle-vol-fill planned" style="left:${compPct}%;width:${planPct}%"></div>
+                      <span class="muscle-vol-marker mev" style="left:${mevPct}%" title="MEV ${m.mev}"></span>
+                      <span class="muscle-vol-marker mrv" style="left:${mrvPct}%" title="MRV ${m.mrv}"></span>
+                    </div>
+                  </div>`;
+                })
+                .join("")
+            : `<p class="help">Complete or plan a session to populate weekly fractional-set muscle volume.</p>`
+        }
+      </div>
+    </section>
+
+    <section class="panel scientific-methods-panel" aria-label="Cited scientific methods">
+      <div class="panel-head">
+        <div>
+          <span class="micro">Evidence-Based Periodization &amp; Autoregulation</span>
+          <h2 style="margin-top:4px;">Scientific Methods</h2>
+        </div>
+      </div>
+      <div class="scientific-methods-grid">
+        ${methods
+          .map(
+            (meth) => `<article class="science-method-card">
+              <b>${escapeHtml(meth.name)}</b>
+              <p class="help">${escapeHtml(meth.summary)}</p>
+              <div class="science-method-cites">
+                ${(meth.citationIds || []).map((cid) => `<span class="spec-badge">${escapeHtml(cid)}</span>`).join("")}
+              </div>
+            </article>`,
+          )
           .join("")}
       </div>
     </section>
@@ -2157,6 +2450,84 @@ function renderProgressView() {
       </article>
     </div>
 
+    ${(() => {
+      const msl = analytics.multiSystemLoad;
+      const cap = analytics.capacityEstimates;
+      const sysList = msl
+        ? [
+            { key: "muscular", label: "Muscular System", data: msl.muscular },
+            { key: "cns", label: "Central Nervous (CNS)", data: msl.cns },
+            { key: "tendon", label: "Tendon & Pulley", data: msl.tendon },
+          ]
+        : [];
+      const liftEntries = Object.entries(cap?.lifts || {}).slice(0, 4);
+      const fingerCap = cap?.finger;
+      return `${
+        msl
+          ? `<section class="science-progress-section" aria-label="Multi-system Banister and EWMA ACWR readiness">
+              <div class="section-title">
+                <h2>Multi-System Readiness (Banister &amp; EWMA ACWR)</h2>
+                <span class="micro">Foster Monotony ${msl.foster?.monotony ?? 0} · Strain ${msl.foster?.strain ?? 0}</span>
+              </div>
+              <div class="multisystem-grid">
+                ${sysList
+                  .map(
+                    ({ key, label, data }) => `<article class="chart-card multisystem-card" data-system="${key}">
+                      <div class="chart-head">
+                        <h3>${escapeHtml(label)}</h3>
+                        <span class="rationale-badge" data-kind="${data?.status === "spike" ? "caution" : data?.status === "caution" ? "target" : "progress"}">${escapeHtml(data?.status || "optimal")}</span>
+                      </div>
+                      <div class="multisystem-stats">
+                        <span>CTL <b>${data?.ctl ?? 0}</b></span>
+                        <span>ATL <b>${data?.atl ?? 0}</b></span>
+                        <span>TSB <b>${data?.tsb ?? 0}</b></span>
+                        <span>ACWR <b>${data?.ewmaAcwr ?? 0}</b></span>
+                      </div>
+                    </article>`,
+                  )
+                  .join("")}
+              </div>
+            </section>`
+          : ""
+      }
+      ${
+        cap
+          ? `<section class="science-progress-section" aria-label="State-space capacity estimates">
+              <div class="section-title">
+                <h2>State-Space Capacity (Kalman e1RM &amp; Critical Force)</h2>
+                <span class="micro">Bayesian uncertainty ±SD</span>
+              </div>
+              <div class="capacity-grid">
+                ${
+                  fingerCap
+                    ? `<article class="chart-card capacity-card" data-capacity="finger">
+                        <div class="chart-head">
+                          <h3>Finger Flexor Critical Force</h3>
+                          <span class="micro">${fingerCap.trend28dPct >= 0 ? "+" : ""}${fingerCap.trend28dPct}% / 28d</span>
+                        </div>
+                        <div class="capacity-primary-val">${fingerCap.criticalForcePctBw}% BW <small>(±${fingerCap.sd}%)</small></div>
+                        <p class="help">Max Hang 20mm: <b>${fingerCap.maxHang20mmPctBw}% BW</b> · W′: <b>${fingerCap.wPrimeJ} J</b></p>
+                      </article>`
+                    : ""
+                }
+                ${liftEntries
+                  .map(
+                    ([exId, est]) => `<article class="chart-card capacity-card" data-capacity="${escapeHtml(exId)}">
+                      <div class="chart-head">
+                        <h3>${escapeHtml(getExerciseById(exId)?.name || exId)}</h3>
+                        <span class="micro">${est.trend28dKg >= 0 ? "+" : ""}${est.trend28dKg} kg / 28d</span>
+                      </div>
+                      <div class="capacity-primary-val">${est.e1rmKg} kg e1RM <small>(±${est.sd} kg)</small></div>
+                      <p class="help">${est.sampleCount} logged sample${est.sampleCount === 1 ? "" : "s"}</p>
+                    </article>`,
+                  )
+                  .join("")}
+              </div>
+            </section>`
+          : ""
+      }`;
+    })()}
+
     ${
       analytics.prWall.length
         ? (() => {
@@ -2397,11 +2768,18 @@ function libraryItems() {
 
 function libraryCards() {
   const q = query.trim().toLowerCase();
-  shownExercises = libraryItems().filter((e) =>
-    `${e.name} ${e.gear} ${e.holdName || ""} ${e.gripType || ""} ${e.cue || ""}`
+  shownExercises = libraryItems().filter((e) => {
+    const meta = getExerciseMetadata(e.id);
+    if (libraryMuscle !== "all") {
+      const prim = meta?.primaryMuscles || [];
+      const sec = meta?.secondaryMuscles || [];
+      if (!prim.includes(libraryMuscle) && !sec.includes(libraryMuscle)) return false;
+    }
+    if (libraryTier !== "all" && meta?.tier !== libraryTier) return false;
+    return `${e.name} ${e.gear} ${e.holdName || ""} ${e.gripType || ""} ${e.cue || ""}`
       .toLowerCase()
-      .includes(q),
-  );
+      .includes(q);
+  });
   const count = $("#library-count");
   if (count) {
     count.textContent = `${shownExercises.length} ${shownExercises.length === 1 ? "exercise" : "exercises"}`;
@@ -2412,7 +2790,7 @@ function libraryCards() {
           const holdSummary = [e.holdName, e.gripType, e.edgeMm ? `${e.edgeMm} mm` : ""]
             .filter(Boolean)
             .join(" · ");
-          return `<button type="button" class="exercise-card" data-demo="${i}" data-exercise-id="${escapeHtml(e.id)}"><div class="card-top"><span class="ex-icon tone${plans.findIndex((p) => p.id === e.plan) % 3}">${icon(e.plan, 18)}</span><span class="local-label">${e.block}</span></div><h3>${escapeHtml(e.name)}</h3><small>${escapeHtml(e.gear)}${holdSummary ? ` · ${escapeHtml(holdSummary)}` : ""}</small><span class="textlink">${icon("play", 11)} View 3D movement</span></button>`;
+          return `<button type="button" class="exercise-card" data-demo="${i}" data-exercise-id="${escapeHtml(e.id)}"><div class="card-top"><span class="ex-icon tone${plans.findIndex((p) => p.id === e.plan) % 3}">${icon(e.plan, 18)}</span><span class="local-label">${e.block}</span></div><h3>${escapeHtml(e.name)}</h3><small>${escapeHtml(e.gear)}${holdSummary ? ` · ${escapeHtml(holdSummary)}` : ""}</small>${renderExerciseMetaChips(e)}<span class="textlink">${icon("play", 11)} View 3D movement</span></button>`;
         })
         .join("")
     : '<p class="empty">No matching exercises. Try another search or filter.</p>';
@@ -2437,6 +2815,14 @@ function renderLibraryView() {
       <select id="library-block" aria-label="Filter by session block">
         <option value="all">All blocks</option>
         ${blockLabels.map((label) => `<option ${libraryBlock === label ? "selected" : ""}>${label}</option>`).join("")}
+      </select>
+      <select id="library-muscle" aria-label="Filter by muscle group">
+        <option value="all">All muscles</option>
+        ${CANONICAL_MUSCLE_IDS.map((m) => `<option value="${m}" ${libraryMuscle === m ? "selected" : ""}>${escapeHtml(formatMuscleLabel(m))}</option>`).join("")}
+      </select>
+      <select id="library-tier" aria-label="Filter by difficulty tier">
+        <option value="all">All tiers</option>
+        ${EXERCISE_TIERS.map((t) => `<option value="${t}" ${libraryTier === t ? "selected" : ""}>${escapeHtml(t)}</option>`).join("")}
       </select>
       <span class="local-label" id="library-count" role="status">${shownExercises.length} ${shownExercises.length === 1 ? "exercise" : "exercises"}</span>
     </div>
@@ -4829,6 +5215,11 @@ function renderPlayerScreen() {
         ${fingerSpecsMarkup(e)}
       </div>
       <div class="player-top-actions">
+        <div class="player-difficulty-ctrl" role="group" aria-label="Live session difficulty scale">
+          <button type="button" class="tiny-btn" data-player-difficulty-delta="-5" aria-label="Decrease difficulty 5%" ${sessionDifficultyScalePct <= -50 ? "disabled" : ""}>−5%</button>
+          <span class="micro player-difficulty-val" title="Current difficulty scale">${sessionDifficultyScalePct >= 0 ? "+" : ""}${sessionDifficultyScalePct}%</span>
+          <button type="button" class="tiny-btn" data-player-difficulty-delta="5" aria-label="Increase difficulty 5%" ${sessionDifficultyScalePct >= 50 ? "disabled" : ""}>+5%</button>
+        </div>
         <button type="button" class="tiny-btn ${playerCoachOpen ? "on" : ""}" data-action="toggle-player-coach" aria-expanded="${playerCoachOpen}">${icon("spark", 12)} Ask Coach</button>
         ${(() => {
           const wl = wakeLockButtonInfo();
@@ -5470,6 +5861,48 @@ playerDialog.addEventListener("click", async (ev) => {
   const a = activePlayer;
   const action = btn.dataset.action;
 
+  if (btn.dataset.playerDifficultyDelta) {
+    const delta = Number(btn.dataset.playerDifficultyDelta);
+    setDifficultyScalePct(sessionDifficultyScalePct + delta);
+    const nextSession = getAdaptiveSession();
+    const nextFlat = flattenStations(nextSession);
+    a.exercises.forEach((ex, idx) => {
+      const sets = a.setsByIdx[idx] || [];
+      const hasAnyLogged = sets.some((s) => s.logged);
+      const match =
+        (nextFlat[idx]?.id === ex.id ? nextFlat[idx] : null) ||
+        nextFlat.find((st) => st.id === ex.id && (ex.round == null || st.round === ex.round));
+      if (!match) return;
+      const allLogged = sets.length > 0 && sets.every((s) => s.logged);
+      if (allLogged) return;
+      Object.assign(ex, {
+        targetSets: match.targetSets,
+        targetReps: match.targetReps,
+        targetHoldSec: match.targetHoldSec,
+        targetLoadKg: match.targetLoadKg,
+        recommendedLoadKg: match.recommendedLoadKg,
+        targetRpe: match.targetRpe,
+        dose: match.dose,
+        loadDisplay: match.loadDisplay,
+        loadRecipe: match.loadRecipe,
+        difficulty: match.difficulty,
+        tier: match.tier,
+      });
+      const templateSets = createInitialSetsForExercise(ex);
+      const keptLogged = sets.filter((s) => s.logged);
+      const neededUnlogged = hasAnyLogged
+        ? Math.max(0, templateSets.length - keptLogged.length)
+        : templateSets.length;
+      const freshUnlogged = templateSets.slice(0, neededUnlogged).map((s) => ({ ...s, logged: false }));
+      a.setsByIdx[idx] = [...keptLogged, ...freshUnlogged];
+    });
+    a.session = nextSession;
+    persistState();
+    savePlayerDraft();
+    renderPlayerScreen();
+    return;
+  }
+
   if (action === "player-close") {
     requestPlayerClose();
   } else if (action === "player-leave") {
@@ -5602,6 +6035,7 @@ playerDialog.addEventListener("click", async (ev) => {
           minutes: sessionMinutes,
           variantId: sessionVariant,
           effortId: sessionEffort,
+          difficultyScalePct: sessionDifficultyScalePct,
           fingerWorkoutId: sessionFingerWorkout,
           climbingGrade: state.profile.climbingGrade,
         },
@@ -5628,7 +6062,11 @@ playerDialog.addEventListener("click", async (ev) => {
           }
           sessionMinutes = res.sessionConfig.minutes || sessionMinutes;
           sessionVariant = res.sessionConfig.variantId || sessionVariant;
-          sessionEffort = res.sessionConfig.effortId || sessionEffort;
+          if (res.sessionConfig.difficultyScalePct != null && Number.isFinite(Number(res.sessionConfig.difficultyScalePct))) {
+            setDifficultyScalePct(res.sessionConfig.difficultyScalePct);
+          } else if (res.sessionConfig.effortId) {
+            setEffortAndSyncScale(res.sessionConfig.effortId);
+          }
           sessionFingerWorkout = res.sessionConfig.fingerWorkoutId || sessionFingerWorkout;
           if (res.sessionConfig.climbingGrade && res.sessionConfig.climbingGrade !== state.profile.climbingGrade) {
             state = { ...state, profile: { ...state.profile, climbingGrade: res.sessionConfig.climbingGrade } };
@@ -5640,6 +6078,8 @@ playerDialog.addEventListener("click", async (ev) => {
             activeBoardView = firstBoard === "bm2000" ? "2000" : firstBoard === "bm1000" ? "1000" : null;
           }
           customizeDirty = false;
+        } else if (res.difficultyScalePct != null && Number.isFinite(Number(res.difficultyScalePct))) {
+          setDifficultyScalePct(res.difficultyScalePct);
         }
         if (res.checkinChanged && res.checkIn) {
           checkIn = res.checkIn;
@@ -5647,6 +6087,13 @@ playerDialog.addEventListener("click", async (ev) => {
         }
         if (res.profileChanged && res.profile) {
           state = { ...state, profile: res.profile };
+          if (Number.isFinite(Number(res.profile.difficultyScalePct))) {
+            setDifficultyScalePct(res.profile.difficultyScalePct);
+          }
+        }
+        if (res.mesocycleChanged && res.mesocycle) {
+          state = { ...state, mesocycle: res.mesocycle };
+          selectedWeek = res.mesocycle.currentWeek || selectedWeek;
         }
         if (res.stationOverrides) coachStationOverrides = res.stationOverrides;
         const rebuiltSession = Boolean(res.trace?.toolCalls?.some((t) => t.name === "build_tailored_session"));
@@ -6577,6 +7024,15 @@ function applyScrubberRatio(kind, ratio) {
       persistState();
       render();
     }
+  } else if (kind === "difficulty") {
+    const raw = -50 + clamped * 100;
+    const nextPct = clampDifficultyScalePct(raw);
+    if (nextPct !== sessionDifficultyScalePct) {
+      setDifficultyScalePct(nextPct);
+      customizeDirty = true;
+      persistState();
+      render();
+    }
   }
 }
 
@@ -6671,6 +7127,42 @@ window.addEventListener("pointerup", () => {
 window.addEventListener("pointercancel", () => {
   activeDrag = null;
 });
+
+main.addEventListener(
+  "wheel",
+  (ev) => {
+    const track = ev.target.closest(".scrubber-track[data-track]");
+    if (!track) return;
+    const kind = track.dataset.track;
+    const delta = Math.abs(ev.deltaX) > Math.abs(ev.deltaY) ? ev.deltaX : -ev.deltaY;
+    if (!delta) return;
+    ev.preventDefault();
+    const step = delta > 0 ? 1 : -1;
+    if (kind === "difficulty") {
+      setDifficultyScalePct(sessionDifficultyScalePct + step * 5);
+      customizeDirty = true;
+      persistState();
+      render();
+    } else if (kind === "minutes") {
+      sessionMinutes = Math.max(15, Math.min(90, sessionMinutes + step * 5));
+      customizeDirty = true;
+      persistState();
+      render();
+    } else if (kind === "grade") {
+      const idx = Math.max(0, climbingGrades.findIndex((g) => g.id === gradeById(state.profile.climbingGrade).id));
+      const next = climbingGrades[Math.max(0, Math.min(climbingGrades.length - 1, idx + step))];
+      if (next) {
+        state = { ...state, profile: { ...state.profile, climbingGrade: next.id, updatedAt: Date.now() } };
+        manualSwaps = {};
+        inspectedHoldKey = null;
+        customizeDirty = true;
+        persistState();
+        render();
+      }
+    }
+  },
+  { passive: false },
+);
 
 // ============================================================================
 // Main Render & Global Shortcuts
@@ -6925,23 +7417,41 @@ main.addEventListener("keydown", (ev) => {
     }
   }
   const track = ev.target.closest(".scrubber-track[data-track]");
-  if (track && (ev.key === "ArrowLeft" || ev.key === "ArrowRight")) {
+  if (track && (ev.key === "ArrowLeft" || ev.key === "ArrowRight" || ev.key === "Home" || ev.key === "End")) {
     ev.preventDefault();
-    const dir = ev.key === "ArrowRight" ? 1 : -1;
-    if (track.dataset.track === "minutes") {
-      sessionMinutes = Math.max(15, Math.min(90, sessionMinutes + dir * 5));
+    const dir = ev.key === "ArrowRight" ? 1 : ev.key === "ArrowLeft" ? -1 : 0;
+    const trackKind = track.dataset.track;
+    if (trackKind === "minutes") {
+      sessionMinutes =
+        ev.key === "Home" ? 15 : ev.key === "End" ? 90 : Math.max(15, Math.min(90, sessionMinutes + dir * 5));
       persistState();
       render();
-    } else if (track.dataset.track === "grade") {
+      main.querySelector('.scrubber-track[data-track="minutes"]')?.focus({ preventScroll: true });
+    } else if (trackKind === "grade") {
       const idx = Math.max(0, climbingGrades.findIndex((g) => g.id === gradeById(state.profile.climbingGrade).id));
-      const next = climbingGrades[Math.max(0, Math.min(climbingGrades.length - 1, idx + dir))];
+      const targetIdx =
+        ev.key === "Home"
+          ? 0
+          : ev.key === "End"
+            ? climbingGrades.length - 1
+            : Math.max(0, Math.min(climbingGrades.length - 1, idx + dir));
+      const next = climbingGrades[targetIdx];
       if (next) {
         state = { ...state, profile: { ...state.profile, climbingGrade: next.id, updatedAt: Date.now() } };
         manualSwaps = {};
         inspectedHoldKey = null;
         persistState();
         render();
+        main.querySelector('.scrubber-track[data-track="grade"]')?.focus({ preventScroll: true });
       }
+    } else if (trackKind === "difficulty") {
+      const nextPct =
+        ev.key === "Home" ? -50 : ev.key === "End" ? 50 : sessionDifficultyScalePct + dir * 5;
+      setDifficultyScalePct(nextPct);
+      customizeDirty = true;
+      persistState();
+      render();
+      main.querySelector('.scrubber-track[data-track="difficulty"]')?.focus({ preventScroll: true });
     }
   }
 });
@@ -7194,7 +7704,12 @@ main.addEventListener("click", (ev) => {
     persistState();
     render();
   } else if (d.effort) {
-    sessionEffort = d.effort;
+    setEffortAndSyncScale(d.effort);
+    customizeDirty = true;
+    persistState();
+    render();
+  } else if (d.difficultyDelta) {
+    setDifficultyScalePct(sessionDifficultyScalePct + Number(d.difficultyDelta));
     customizeDirty = true;
     persistState();
     render();
@@ -7310,6 +7825,34 @@ main.addEventListener("click", (ev) => {
       render();
       notice(`Active mesocycle moved to Week ${clampedWk}.`);
     }
+  } else if (d.action === "load-sztab-session") {
+    const plan =
+      state.orchestratedPlan?.orchestratedBy === "sztab"
+        ? state.orchestratedPlan
+        : getStoredOrchestratedPlan(state);
+    const sessions =
+      Array.isArray(plan?.sessions) && plan.sessions.length
+        ? plan.sessions
+        : (plan?.days || []).filter((day) => !day.isRest);
+    const idx = Number(d.sztabSessionIdx || 0);
+    const target = sessions[idx] || sessions[0];
+    if (target) {
+      sessionPlanId = target.planId === "fingers" ? "climb" : (target.planId || sessionPlanId);
+      if (target.minutes) sessionMinutes = Math.max(15, Math.min(90, Number(target.minutes)));
+      if (target.difficultyScalePct != null) {
+        setDifficultyScalePct(target.difficultyScalePct);
+      } else if (plan?.difficultyScalePct != null) {
+        setDifficultyScalePct(plan.difficultyScalePct);
+      }
+      activeStationIdx = -1;
+      manualSwaps = {};
+      coachStationOverrides = {};
+      coachAddedExercises = [];
+      persistState();
+      if (currentRoute() !== "today") location.hash = "#today";
+      else render();
+      notice("Loaded SZTAB orchestrated session into Today.");
+    }
   } else if (d.action === "regen-wave") {
     state = {
       ...state,
@@ -7370,9 +7913,11 @@ main.addEventListener("input", (e) => {
 
 main.addEventListener("change", async (e) => {
   const id = e.target.id;
-  if (id === "library-plan" || id === "library-block") {
+  if (id === "library-plan" || id === "library-block" || id === "library-muscle" || id === "library-tier") {
     if (id === "library-plan") libraryPlan = e.target.value;
-    else libraryBlock = e.target.value;
+    else if (id === "library-block") libraryBlock = e.target.value;
+    else if (id === "library-muscle") libraryMuscle = e.target.value;
+    else libraryTier = e.target.value;
     const grid = $(".library-grid");
     if (grid) grid.innerHTML = libraryCards();
   } else if (id === "import-backup-input") {
@@ -7587,7 +8132,7 @@ equipPromptDialog?.addEventListener("click", (ev) => {
     render();
     renderEquipPrompt();
   } else if (d.promptEffort) {
-    sessionEffort = d.promptEffort;
+    setEffortAndSyncScale(d.promptEffort);
     persistState();
     render();
     renderEquipPrompt();
@@ -7632,12 +8177,21 @@ main.addEventListener("submit", (ev) => {
 let coachSettingsDraft = null;
 let coachKeyVisible = false;
 let coachTestStatus = null;
+window.addEventListener(ORCHESTRATED_PLAN_EVENT, (ev) => {
+  const nextPlan = ev?.detail || getStoredOrchestratedPlan(state);
+  if (nextPlan && nextPlan.orchestratedBy === "sztab") {
+    state = { ...state, orchestratedPlan: nextPlan };
+    const r = currentRoute();
+    if (r === "today" || r === "program") render();
+  }
+});
+
 let cloudAuthNotice = null;
 let cloudCallbackMode = null;
 let cloudInviteToken = "";
 let cloudCaps = { available: false, disableSignup: true, providers: [] };
 
-function readFullFieldworkSyncSnapshot() {
+export function readFullFieldworkSyncSnapshot() {
   const adaptive = readStorage("adaptive.v2", state);
   const setup = readStorage("setup", null);
   const checkin = readStorage("checkin", checkIn);
@@ -7645,12 +8199,35 @@ function readFullFieldworkSyncSnapshot() {
   const { apiKey: _stripKey, ...safeCoachSettings } = rawCoachSettings;
   const history = readStorage("coach.history", coachHistory);
   const activeDraft = readStorage("activeDraft", null);
+  const orchestratedPlan =
+    adaptive?.orchestratedPlan?.orchestratedBy === "sztab"
+      ? adaptive.orchestratedPlan
+      : getStoredOrchestratedPlan(adaptive);
+  const crossAppCtx = syncBridge?.getCachedCrossApp?.() || null;
+  const sztabDossier = buildFieldworkAthleteDossier(adaptive, checkin, crossAppCtx);
   return {
     app: "fieldwork",
     updatedAt: Date.now(),
-    adaptive,
+    adaptive: {
+      ...adaptive,
+      profile: {
+        ...adaptive?.profile,
+        difficultyScalePct: clampDifficultyScalePct(
+          adaptive?.profile?.difficultyScalePct ?? setup?.difficultyScalePct ?? sessionDifficultyScalePct,
+        ),
+      },
+      ...(orchestratedPlan ? { orchestratedPlan } : {}),
+      sztabDossier,
+    },
     legacySessions: adaptive?.sessions || [],
-    setup,
+    setup: setup
+      ? {
+          ...setup,
+          difficultyScalePct: clampDifficultyScalePct(
+            setup.difficultyScalePct ?? adaptive?.profile?.difficultyScalePct ?? sessionDifficultyScalePct,
+          ),
+        }
+      : { difficultyScalePct: sessionDifficultyScalePct },
     checkin,
     coachSettings: safeCoachSettings,
     coachHistory: Array.isArray(history) ? history.slice(-60) : [],
@@ -7661,18 +8238,33 @@ function readFullFieldworkSyncSnapshot() {
       quickstartDismissed: Boolean(readStorage("quickstartDismissed", false)),
     },
     activeDraft,
+    ...(orchestratedPlan ? { orchestratedPlan } : {}),
+    sztabDossier,
   };
 }
 
-function writeFullFieldworkSyncSnapshot(snap) {
+export function writeFullFieldworkSyncSnapshot(snap) {
   if (!snap || typeof snap !== "object") return;
   suppressSyncSchedule = true;
   try {
+    const incomingPlan =
+      snap.orchestratedPlan?.orchestratedBy === "sztab"
+        ? snap.orchestratedPlan
+        : snap.adaptive?.orchestratedPlan?.orchestratedBy === "sztab"
+          ? snap.adaptive.orchestratedPlan
+          : null;
     if (snap.adaptive) {
       const migrated = migrateState({ adaptiveState: snap.adaptive });
+      if (incomingPlan) migrated.orchestratedPlan = incomingPlan;
       state = migrated;
       writeStorage("adaptive.v2", migrated);
       writeStorage("sessions", migrated.sessions || []);
+      if (Number.isFinite(Number(migrated.profile?.difficultyScalePct))) {
+        setDifficultyScalePct(migrated.profile.difficultyScalePct);
+      }
+    }
+    if (incomingPlan) {
+      setStoredOrchestratedPlan(incomingPlan, state);
     }
     if (snap.setup && typeof snap.setup === "object") {
       writeStorage("setup", snap.setup);
@@ -7682,7 +8274,11 @@ function writeFullFieldworkSyncSnapshot(snap) {
       sessionGearMode = snap.setup.sessionGearMode || sessionGearMode;
       if (Array.isArray(snap.setup.sessionEquipment)) sessionEquipment = snap.setup.sessionEquipment;
       sessionVariant = snap.setup.sessionVariant || sessionVariant;
-      sessionEffort = snap.setup.effort || sessionEffort;
+      if (snap.setup.difficultyScalePct != null && Number.isFinite(Number(snap.setup.difficultyScalePct))) {
+        setDifficultyScalePct(snap.setup.difficultyScalePct);
+      } else if (snap.setup.effort) {
+        setEffortAndSyncScale(snap.setup.effort);
+      }
       sessionFingerWorkout = snap.setup.fingerWorkout || sessionFingerWorkout;
     }
     if (snap.checkin && typeof snap.checkin === "object") {
@@ -7722,7 +8318,7 @@ function writeFullFieldworkSyncSnapshot(snap) {
   }
 }
 
-function mergeFieldworkLocalAndRemote(local, remote) {
+export function mergeFieldworkLocalAndRemote(local, remote) {
   if (!remote || typeof remote !== "object") return local;
   if (!local || typeof local !== "object") return remote;
 
@@ -7768,21 +8364,44 @@ function mergeFieldworkLocalAndRemote(local, remote) {
   const useLocalMeta = Number(local.updatedAt || 0) >= Number(remote.updatedAt || 0);
   const base = useLocalMeta ? local : remote;
 
+  const localPlan = local.orchestratedPlan || local.adaptive?.orchestratedPlan || null;
+  const remotePlan = remote.orchestratedPlan || remote.adaptive?.orchestratedPlan || null;
+  const parsePlanTs = (p) => {
+    if (!p || typeof p !== "object") return -Infinity;
+    const ms = Date.parse(p.updatedAt || p.syncedAt || "");
+    return Number.isFinite(ms) ? ms : 0;
+  };
+  let mergedOrchestratedPlan = null;
+  if (localPlan && remotePlan) {
+    mergedOrchestratedPlan = parsePlanTs(localPlan) >= parsePlanTs(remotePlan) ? localPlan : remotePlan;
+  } else {
+    mergedOrchestratedPlan = localPlan || remotePlan || null;
+  }
+
+  const mergedProfile = base.adaptive?.profile || local.adaptive?.profile || remote.adaptive?.profile;
+  const mergedAdaptive = {
+    version: Math.max(Number(local.adaptive?.version || 2), Number(remote.adaptive?.version || 2)),
+    profile: mergedProfile,
+    mesocycle: base.adaptive?.mesocycle || local.adaptive?.mesocycle || remote.adaptive?.mesocycle,
+    checkIns: [...ciMap.values()].sort((a, b) => Number(a.date || 0) - Number(b.date || 0)),
+    sessions: mergedSessions,
+    prs,
+    exerciseState,
+    ...(mergedOrchestratedPlan ? { orchestratedPlan: mergedOrchestratedPlan } : {}),
+  };
+  const mergedCheckin = base.checkin || local.checkin || remote.checkin || DEFAULT_CHECKIN;
+  const sztabDossier = buildFieldworkAthleteDossier(mergedAdaptive, mergedCheckin, null);
+  mergedAdaptive.sztabDossier = sztabDossier;
+
   return {
     ...base,
     app: "fieldwork",
     updatedAt: Math.max(Number(local.updatedAt || 0), Number(remote.updatedAt || 0), Date.now()),
-    adaptive: {
-      version: Math.max(Number(local.adaptive?.version || 2), Number(remote.adaptive?.version || 2)),
-      profile: base.adaptive?.profile || local.adaptive?.profile || remote.adaptive?.profile,
-      mesocycle: base.adaptive?.mesocycle || local.adaptive?.mesocycle || remote.adaptive?.mesocycle,
-      checkIns: [...ciMap.values()].sort((a, b) => Number(a.date || 0) - Number(b.date || 0)),
-      sessions: mergedSessions,
-      prs,
-      exerciseState,
-    },
+    adaptive: mergedAdaptive,
     legacySessions: mergedSessions,
     coachHistory: [...msgMap.values()].slice(-60),
+    ...(mergedOrchestratedPlan ? { orchestratedPlan: mergedOrchestratedPlan } : {}),
+    sztabDossier,
   };
 }
 

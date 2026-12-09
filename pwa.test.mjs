@@ -668,6 +668,9 @@ async function bootAppHarness({ hash = '#today', setup = null, adaptiveState = n
       fakeLocation.hash = nextHash;
       for (const fn of winListeners.get('hashchange') || []) fn({ type: 'hashchange' });
     },
+    dispatchWindow(type, ev = {}) {
+      for (const fn of winListeners.get(type) || []) fn({ type, ...ev });
+    },
     setVisibility(state) {
       doc.visibilityState = state;
       doc.dispatchEvent({ type: 'visibilitychange', target: doc });
@@ -4986,6 +4989,223 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       assert.equal(qFull[2].sideLabel, 'RIGHT');
     } finally {
       fullApp.cleanup();
+    }
+  });
+
+  it('supports difficulty scrubber slider, snap landmarks, #player live scaling, and coach sync', async () => {
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: { plan: 'cali', minutes: 30, effort: 'standard', gear: ['bar'] },
+    });
+    try {
+      app.main.querySelector('[data-action="toggle-customize"]')?.click();
+      const track = app.main.querySelector('.scrubber-track[data-track="difficulty"]');
+      assert.ok(track, 'expected difficulty scrubber track on #today');
+      assert.equal(track.getAttribute('role'), 'slider');
+      assert.equal(track.getAttribute('aria-valuemin'), '-50');
+      assert.equal(track.getAttribute('aria-valuemax'), '50');
+      assert.equal(track.getAttribute('aria-valuenow'), '0');
+
+      // Step +5%
+      app.main.querySelector('[data-difficulty-delta="5"]').click();
+      assert.equal(app.main.querySelector('.scrubber-track[data-track="difficulty"]').getAttribute('aria-valuenow'), '5');
+
+      // Keyboard ArrowRight -> +10%, Home -> -50%, End -> +50%
+      app.main.querySelector('.scrubber-track[data-track="difficulty"]').dispatchEvent({
+        type: 'keydown',
+        key: 'ArrowRight',
+        preventDefault() {},
+      });
+      assert.equal(app.main.querySelector('.scrubber-track[data-track="difficulty"]').getAttribute('aria-valuenow'), '10');
+      app.main.querySelector('.scrubber-track[data-track="difficulty"]').dispatchEvent({
+        type: 'keydown',
+        key: 'Home',
+        preventDefault() {},
+      });
+      assert.equal(app.main.querySelector('.scrubber-track[data-track="difficulty"]').getAttribute('aria-valuenow'), '-50');
+      app.main.querySelector('.scrubber-track[data-track="difficulty"]').dispatchEvent({
+        type: 'keydown',
+        key: 'End',
+        preventDefault() {},
+      });
+      assert.equal(app.main.querySelector('.scrubber-track[data-track="difficulty"]').getAttribute('aria-valuenow'), '50');
+
+      // Snap landmark pill [data-effort="hard"] -> +20%
+      app.main.querySelector('[data-scrubber="difficulty"] [data-effort="hard"]').click();
+      assert.equal(app.main.querySelector('.scrubber-track[data-track="difficulty"]').getAttribute('aria-valuenow'), '20');
+      const setupStored = JSON.parse(app.store.get('fieldwork.setup') || '{}');
+      assert.equal(setupStored.difficultyScalePct, 20);
+      assert.equal(setupStored.effort, 'hard');
+      const adaptiveStored = JSON.parse(app.store.get('fieldwork.adaptive.v2') || '{}');
+      assert.equal(adaptiveStored.profile?.difficultyScalePct, 20);
+
+      // Stimulus / Fatigue & Tendon ACWR readout
+      const telemetryText = app.main.querySelector('.difficulty-telemetry-readout')?.textContent || '';
+      assert.match(telemetryText, /Stimulus/);
+      assert.match(telemetryText, /Fatigue/);
+      assert.match(telemetryText, /Tendon ACWR/);
+
+      // #player Action Mode live difficulty scale preserves logged sets
+      app.main.querySelector('[data-action="start"]').click();
+      assert.equal(app.playerDialog.open, true);
+      const firstLog = app.playerDialog.querySelector('[data-log-set="0"]');
+      if (firstLog) firstLog.click();
+      app.playerDialog.querySelector('[data-player-difficulty-delta="-5"]').click();
+      assert.match(app.playerDialog.querySelector('.player-difficulty-val')?.textContent || '', /\+15%/);
+      const draftAfter = JSON.parse(app.store.get('fieldwork.activeDraft') || '{}');
+      if (firstLog) {
+        assert.equal(draftAfter.setsByIdx?.[draftAfter.i]?.[0]?.logged, true, 'logged set must remain preserved');
+      }
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('renders SZTAB orchestrated banner, listens for updates, and loads SZTAB session into #today', async () => {
+    const sztabPlan = {
+      id: 'sztab-fw-2026-12-07',
+      orchestratedBy: 'sztab',
+      priorityTier: 'primary_peak',
+      weekStart: '2026-12-07',
+      weekEnd: '2026-12-13',
+      difficultyScalePct: 15,
+      targetMuscles: ['finger_flexors', 'lats'],
+      rationale: 'Peak climbing strength microcycle.',
+      updatedAt: '2026-12-09T12:00:00.000Z',
+      sessions: [
+        {
+          title: 'Climb Peak A',
+          planId: 'climb',
+          minutes: 50,
+          difficultyScalePct: 20,
+          averageDifficulty: 7.5,
+          targetMuscles: ['finger_flexors', 'lats'],
+        },
+      ],
+    };
+    const app = await bootAppHarness({
+      hash: '#program',
+      adaptiveState: { orchestratedPlan: sztabPlan },
+    });
+    try {
+      const banner = app.main.querySelector('.sztab-orchestrated-banner');
+      assert.ok(banner, 'expected .sztab-orchestrated-banner on #program');
+      assert.match(banner.textContent, /Orchestrated by SZTAB/);
+      assert.match(banner.textContent, /Primary Peak/);
+      assert.match(banner.textContent, /2026-12-07/);
+      assert.ok(banner.querySelector('a[href="/sztab/"]'), 'expected Open SZTAB link');
+
+      // 1-tap load into #today
+      banner.querySelector('[data-action="load-sztab-session"]').click();
+      assert.ok(app.main.querySelector('.sztab-orchestrated-banner'), 'expected .sztab-orchestrated-banner on #today');
+      const setupAfter = JSON.parse(app.store.get('fieldwork.setup') || '{}');
+      assert.equal(setupAfter.plan, 'climb');
+      assert.equal(setupAfter.minutes, 50);
+      assert.equal(setupAfter.difficultyScalePct, 20);
+
+      // Event update listener
+      const updatedPlan = {
+        ...sztabPlan,
+        priorityTier: 'maintenance',
+        rationale: 'Updated by SZTAB event.',
+        updatedAt: '2026-12-09T14:00:00.000Z',
+      };
+      app.dispatchWindow('fieldwork:orchestrated-plan-updated', { detail: updatedPlan });
+      assert.match(app.main.querySelector('.sztab-orchestrated-banner')?.textContent || '', /Maintenance/);
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('renders metadata chips, #library filters, #program MEV/MAV/MRV & methods, #progress Banister/Kalman, and sync merge', async () => {
+    const now = Date.now();
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: { plan: 'climb', minutes: 45, gear: ['bar', 'bm1000'] },
+      adaptiveState: {
+        sessions: [
+          {
+            id: 's-1',
+            date: now - 86400000 * 2,
+            plan: 'climb',
+            seconds: 2700,
+            rpe: 8,
+            exercises: [
+              {
+                id: 'pullup-weighted',
+                name: 'Weighted Pull-up',
+                sets: [{ reps: 5, loadKg: 20, rpe: 8, rir: 2 }],
+              },
+              {
+                id: 'bm-max-20mm',
+                name: '20mm Max Hang',
+                sets: [{ holdSec: 10, loadKg: 15, rpe: 8.5, rir: 1.5 }],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    try {
+      // #today active station metadata chips
+      const activeMeta = app.main.querySelector('.active-station-card .exercise-meta-chips')?.textContent || '';
+      assert.match(activeMeta, /Diff \d+\/10/);
+      assert.match(activeMeta, /1\.0x /);
+
+      // #library filters (muscle & tier) and card chips
+      app.setHash('#library');
+      const muscleSel = app.main.querySelector('#library-muscle');
+      const tierSel = app.main.querySelector('#library-tier');
+      assert.ok(muscleSel && tierSel, 'expected #library-muscle and #library-tier selects');
+      muscleSel.value = 'lats_teres';
+      muscleSel.dispatchEvent({ type: 'change', target: muscleSel });
+      const latsCount = app.main.querySelectorAll('.library-grid .exercise-card').length;
+      assert.ok(latsCount > 0 && latsCount < 149, `expected filtered lats exercises, got ${latsCount}`);
+      const cardMeta = app.main.querySelector('.library-grid .exercise-card .exercise-meta-chips')?.textContent || '';
+      assert.match(cardMeta, /Diff \d+\/10/);
+
+      // #program MEV/MAV/MRV bars & scientific methods
+      app.setHash('#program');
+      assert.ok(app.main.querySelector('.muscle-volume-panel .muscle-vol-row'), 'expected MEV/MAV/MRV muscle volume bars');
+      assert.ok(app.main.querySelector('.scientific-methods-panel .science-method-card'), 'expected scientific methods card');
+
+      // #progress Banister / EWMA ACWR & Kalman State-Space cards
+      app.setHash('#progress');
+      assert.ok(app.main.querySelector('.multisystem-card[data-system="muscular"]'), 'expected muscular Banister card');
+      assert.ok(app.main.querySelector('.multisystem-card[data-system="cns"]'), 'expected CNS Banister card');
+      assert.ok(app.main.querySelector('.multisystem-card[data-system="tendon"]'), 'expected tendon Banister card');
+      assert.ok(app.main.querySelector('.capacity-card[data-capacity="finger"]'), 'expected finger critical force card');
+
+      // Sync snapshot & deterministic merge
+      const { readFullFieldworkSyncSnapshot, writeFullFieldworkSyncSnapshot, mergeFieldworkLocalAndRemote } =
+        app.appMod;
+      const snap = readFullFieldworkSyncSnapshot();
+      assert.ok(snap.sztabDossier, 'sync snapshot must attach sztabDossier');
+      assert.equal(typeof snap.setup.difficultyScalePct, 'number');
+
+      const older = {
+        ...snap,
+        updatedAt: 1000,
+        orchestratedPlan: { orchestratedBy: 'sztab', priorityTier: 'maintenance', updatedAt: '2026-12-08T10:00:00.000Z' },
+      };
+      const newer = {
+        ...snap,
+        updatedAt: 900,
+        orchestratedPlan: { orchestratedBy: 'sztab', priorityTier: 'primary_peak', updatedAt: '2026-12-09T10:00:00.000Z' },
+      };
+      const merged = mergeFieldworkLocalAndRemote(older, newer);
+      assert.equal(merged.orchestratedPlan.priorityTier, 'primary_peak', 'newer orchestratedPlan timestamp must win');
+      assert.ok(merged.sztabDossier, 'merged snapshot must include sztabDossier');
+
+      writeFullFieldworkSyncSnapshot({
+        ...merged,
+        setup: { ...merged.setup, difficultyScalePct: -15 },
+        adaptive: { ...merged.adaptive, profile: { ...merged.adaptive.profile, difficultyScalePct: -15 } },
+      });
+      const afterWrite = readFullFieldworkSyncSnapshot();
+      assert.equal(afterWrite.setup.difficultyScalePct, -15);
+    } finally {
+      app.cleanup();
     }
   });
 });
