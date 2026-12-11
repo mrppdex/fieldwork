@@ -37,10 +37,13 @@ import {
   applySwappedExerciseMeta,
   buildAlternatives,
   getOrchestratedSessionForDate,
+  applySztabProposalDecision,
 } from "./adaptive.mjs";
 import {
   DEEPSEEK_MODELS,
+  GEMINI_MODELS,
   DEFAULT_BASE_URL,
+  DEFAULT_GEMINI_BASE_URL,
   normalizeCoachSettings,
   getModelDisplayLabel,
   testDeepSeekConnection,
@@ -57,6 +60,7 @@ import {
   generateCoachProgressDigest,
   buildLocalPostSessionDebrief,
   generatePostSessionDebrief,
+  detectMemoryCandidates,
 } from "./coach/harness.mjs";
 import { createFieldworkSyncBridge } from "./sync.mjs";
 import {
@@ -106,6 +110,7 @@ const equipPromptDialog = document.querySelector("#equip-prompt");
 const viewerDialog = document.querySelector("#viewer");
 const cmdkDialog = document.querySelector("#cmdk");
 const coachSettingsDialog = document.querySelector("#coach-settings");
+const calendarDrawerDialog = document.querySelector("#calendar-drawer");
 const $ = (sel, root = document) => root.querySelector(sel);
 
 const titleFor = {
@@ -338,6 +343,193 @@ function todayIsoKey() {
   return new Date().toISOString().slice(0, 10);
 }
 
+function readSharedJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeSharedJson(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore
+  }
+}
+
+function getEffectiveMemories() {
+  const deleted = new Set(Array.isArray(state.deletedMemoryIds) ? state.deletedMemoryIds : []);
+  const localMem = Array.isArray(state.coachMemories) ? state.coachMemories : [];
+  const sharedRaw = readSharedJson("paweldos.sharedMemories.v1", []);
+  const sharedMem = Array.isArray(sharedRaw) ? sharedRaw : [];
+  const byId = new Map();
+  for (const m of [...sharedMem, ...localMem]) {
+    if (!m || !m.id || !m.fact || deleted.has(m.id)) continue;
+    byId.set(m.id, m);
+  }
+  return [...byId.values()];
+}
+
+function syncCoachMemoriesToShared(memories = [], deletedIds = []) {
+  const deletedSet = new Set(Array.isArray(deletedIds) ? deletedIds : []);
+  const existing = readSharedJson("paweldos.sharedMemories.v1", []);
+  const others = (Array.isArray(existing) ? existing : []).filter(
+    (m) => m && m.id && m.source !== "fieldwork" && !deletedSet.has(m.id),
+  );
+  const fw = (Array.isArray(memories) ? memories : []).filter((m) => m && m.id && !deletedSet.has(m.id));
+  writeSharedJson("paweldos.sharedMemories.v1", [...others, ...fw]);
+}
+
+function confirmMemoryCandidate(candidate, editedFact = null) {
+  if (!candidate) return;
+  const fact = String(editedFact ?? candidate.fact ?? "").trim();
+  if (!fact) return;
+  const nowIso = new Date().toISOString();
+  const entry = {
+    id: candidate.id || `fw-mem-${Date.now()}`,
+    source: "fieldwork",
+    category: candidate.category || "general",
+    fact,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  const nextMemories = [
+    ...(Array.isArray(state.coachMemories) ? state.coachMemories : []).filter((m) => m.id !== entry.id),
+    entry,
+  ];
+  const nextDeleted = (Array.isArray(state.deletedMemoryIds) ? state.deletedMemoryIds : []).filter(
+    (id) => id !== entry.id,
+  );
+  state = { ...state, coachMemories: nextMemories, deletedMemoryIds: nextDeleted };
+  pendingMemoryCandidates = pendingMemoryCandidates.filter((c) => c.id !== candidate.id);
+  writeStorage("adaptive.v2", state);
+  syncCoachMemoriesToShared(nextMemories, nextDeleted);
+  syncBridge?.schedulePush?.();
+}
+
+function deleteCoachMemory(memId) {
+  if (!memId) return;
+  const nextMemories = (Array.isArray(state.coachMemories) ? state.coachMemories : []).filter((m) => m.id !== memId);
+  const nextDeleted = [...new Set([...(Array.isArray(state.deletedMemoryIds) ? state.deletedMemoryIds : []), memId])];
+  state = { ...state, coachMemories: nextMemories, deletedMemoryIds: nextDeleted };
+  writeStorage("adaptive.v2", state);
+  syncCoachMemoriesToShared(nextMemories, nextDeleted);
+  syncBridge?.schedulePush?.();
+}
+
+function getPendingSztabProposal() {
+  if (state.pendingSztabProposal && Array.isArray(state.pendingSztabProposal.sessions) && state.pendingSztabProposal.sessions.length > 0) {
+    return state.pendingSztabProposal;
+  }
+  const mirror = readSharedJson("fieldwork_orchestrated_schedule_v1", null);
+  if (mirror && typeof mirror === "object" && mirror.status === "pending" && Array.isArray(mirror.sessions) && mirror.sessions.length > 0) {
+    return {
+      proposalId: mirror.proposalId || `sztab-prop-${mirror.sessions[0]?.date || todayIsoKey()}`,
+      weekStartIso: mirror.weekStartIso || mirror.sessions[0]?.date || todayIsoKey(),
+      generatedAt: mirror.generatedAt || new Date().toISOString(),
+      rationale: mirror.rationale || "",
+      sessions: mirror.sessions,
+    };
+  }
+  return null;
+}
+
+function commitSztabProposalDecision({ proposal = null, selectedDates = null, decision = "accept" } = {}) {
+  const activeProp = proposal || getPendingSztabProposal();
+  if (!activeProp) return null;
+  const decidedAt = new Date().toISOString();
+  const { nextState, acceptedSessions, rejectedSessions, ledgerEntries } = applySztabProposalDecision(state, {
+    proposal: activeProp,
+    selectedDates,
+    decision,
+    decidedAt,
+  });
+  state = nextState;
+  pendingSztabSelectedDates = null;
+  writeStorage("adaptive.v2", state);
+
+  // Update sztab_acceptance_ledger_v1
+  const prevLedger = readSharedJson("sztab_acceptance_ledger_v1", {});
+  const nextLedger = { ...(prevLedger && typeof prevLedger === "object" ? prevLedger : {}), ...ledgerEntries };
+  writeSharedJson("sztab_acceptance_ledger_v1", nextLedger);
+
+  // Update paweldos.sharedCalendar.v1
+  const prevCal = readSharedJson("paweldos.sharedCalendar.v1", {
+    updatedAt: decidedAt,
+    weekStartIso: activeProp.weekStartIso,
+    proposalId: activeProp.proposalId,
+    sessions: [],
+  });
+  const existingSessions = Array.isArray(prevCal?.sessions) ? prevCal.sessions : [];
+  const statusByDate = new Map();
+  for (const s of acceptedSessions) statusByDate.set(s.date, { status: "accepted", session: s });
+  for (const s of rejectedSessions) statusByDate.set(s.date, { status: "rejected", session: s });
+
+  const updatedCalSessions = existingSessions.map((cs) => {
+    if (!cs || cs.sport !== "fieldwork") return cs;
+    const match = statusByDate.get(cs.date);
+    if (!match) return cs;
+    statusByDate.delete(cs.date);
+    return { ...cs, status: match.status, acceptanceStatus: match.status, decidedAt };
+  });
+  for (const [date, info] of statusByDate.entries()) {
+    updatedCalSessions.push({
+      id: info.session.id || `sztab-fw-${date}`,
+      sport: "fieldwork",
+      date,
+      title: info.session.title || "Fieldwork",
+      planId: info.session.planId,
+      climbFocus: info.session.climbFocus,
+      minutes: info.session.minutes,
+      orchestratedBy: "sztab",
+      proposalId: activeProp.proposalId,
+      status: info.status,
+      acceptanceStatus: info.status,
+      decidedAt,
+    });
+  }
+  writeSharedJson("paweldos.sharedCalendar.v1", {
+    ...(prevCal && typeof prevCal === "object" ? prevCal : {}),
+    updatedAt: decidedAt,
+    weekStartIso: activeProp.weekStartIso || prevCal?.weekStartIso,
+    proposalId: activeProp.proposalId,
+    sessions: updatedCalSessions,
+  });
+
+  // Clear pending flag on fieldwork_orchestrated_schedule_v1 mirror if present
+  const mirror = readSharedJson("fieldwork_orchestrated_schedule_v1", null);
+  if (mirror && typeof mirror === "object" && mirror.status === "pending") {
+    writeSharedJson("fieldwork_orchestrated_schedule_v1", {
+      ...mirror,
+      status: acceptedSessions.length > 0 ? "accepted" : "rejected",
+      decidedAt,
+    });
+  }
+
+  applyOrchestratedTodayIfAvailable();
+  syncBridge?.schedulePush?.();
+
+  const acceptedDates = acceptedSessions.map((s) => s.date);
+  const rejectedDates = rejectedSessions.map((s) => s.date);
+  void syncBridge?.leavePeerNote?.({
+    toApp: "sztab",
+    category: "plan_acceptance",
+    priority: "low",
+    message: `Fieldwork ${acceptedDates.length > 0 ? `accepted ${acceptedDates.length} session(s)` : "rejected proposal"}${rejectedDates.length > 0 && acceptedDates.length > 0 ? `, skipped ${rejectedDates.length}` : ""}.`,
+    context: {
+      proposalId: activeProp.proposalId,
+      acceptedDates,
+      rejectedDates,
+      decidedAt,
+    },
+  });
+
+  return { acceptedSessions, rejectedSessions };
+}
+
 function applyOrchestratedTodayIfAvailable() {
   const planned = getOrchestratedSessionForDate(state, todayIsoKey());
   if (!planned) return false;
@@ -441,8 +633,82 @@ let customizeDrawerOpen = false;
 let customizeDirty = false;
 let quickstartDismissed = readStorage("quickstartDismissed", false) === true;
 
+const DEEPSEEK_KEY_STORAGE = "fieldwork.deepseekApiKey";
+const GEMINI_KEY_STORAGE = "fieldwork.geminiApiKey";
+
+function readLocalSecretKey(storageKey) {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return "";
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+      try {
+        return String(JSON.parse(trimmed) || "").trim();
+      } catch {
+        return trimmed;
+      }
+    }
+    return trimmed;
+  } catch {
+    return "";
+  }
+}
+
+function writeLocalSecretKey(storageKey, value) {
+  try {
+    const trimmed = typeof value === "string" ? value.trim() : "";
+    if (trimmed) {
+      localStorage.setItem(storageKey, trimmed);
+    } else {
+      localStorage.removeItem(storageKey);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function stripSecretsFromCoachSettings(settingsInput) {
+  const norm = normalizeCoachSettings(settingsInput);
+  const { apiKey: _a, deepseekApiKey: _d, geminiApiKey: _g, ...safe } = norm;
+  return safe;
+}
+
+function loadCoachSettingsWithKeys() {
+  const rawStored = readStorage("coach.settings", {});
+  let dsKey = readLocalSecretKey(DEEPSEEK_KEY_STORAGE);
+  let gmKey = readLocalSecretKey(GEMINI_KEY_STORAGE);
+  const legacyNorm = normalizeCoachSettings(rawStored);
+  if (!dsKey && legacyNorm.deepseekApiKey) {
+    dsKey = legacyNorm.deepseekApiKey;
+    writeLocalSecretKey(DEEPSEEK_KEY_STORAGE, dsKey);
+  }
+  if (!gmKey && legacyNorm.geminiApiKey) {
+    gmKey = legacyNorm.geminiApiKey;
+    writeLocalSecretKey(GEMINI_KEY_STORAGE, gmKey);
+  }
+  if (rawStored && (rawStored.apiKey || rawStored.deepseekApiKey || rawStored.geminiApiKey)) {
+    writeStorage("coach.settings", stripSecretsFromCoachSettings(legacyNorm));
+  }
+  return normalizeCoachSettings({
+    ...legacyNorm,
+    deepseekApiKey: dsKey,
+    geminiApiKey: gmKey,
+  });
+}
+
+function persistCoachSettingsAndKeys(nextSettings) {
+  const norm = normalizeCoachSettings(nextSettings);
+  writeLocalSecretKey(DEEPSEEK_KEY_STORAGE, norm.deepseekApiKey);
+  writeLocalSecretKey(GEMINI_KEY_STORAGE, norm.geminiApiKey);
+  writeStorage("coach.settings", norm);
+  return norm;
+}
+
 // AI Coach state
-let coachSettings = normalizeCoachSettings(readStorage("coach.settings", {}));
+let coachSettings = loadCoachSettingsWithKeys();
+let pendingMemoryCandidates = [];
+let pendingSztabSelectedDates = null;
+let calendarDrawerHorizon = 7;
 let coachHistory = Array.isArray(readStorage("coach.history", []))
   ? readStorage("coach.history", []).slice(-16)
   : [];
@@ -900,6 +1166,7 @@ async function handleCoachMessage(text, surface = "home", { explicitConfig = nul
         currentSession: curSession,
         readinessScore: curSession?.readiness?.score ?? 80,
         crossAppContext: syncBridge?.getCachedCrossApp?.() || null,
+        memories: getEffectiveMemories(),
       },
     });
 
@@ -977,6 +1244,19 @@ async function handleCoachMessage(text, surface = "home", { explicitConfig = nul
 
     coachHistory = [...coachHistory, { role: "assistant", content: res.reply }].slice(-16);
     writeStorage("coach.history", coachHistory);
+    const newCandidates = detectMemoryCandidates(
+      msg,
+      res.reply,
+      getEffectiveMemories(),
+      state.deletedMemoryIds,
+    );
+    if (newCandidates.length > 0) {
+      const existingIds = new Set(pendingMemoryCandidates.map((c) => c.id));
+      pendingMemoryCandidates = [
+        ...pendingMemoryCandidates,
+        ...newCandidates.filter((c) => !existingIds.has(c.id)),
+      ].slice(-4);
+    }
     coachLastMeta = {
       changes: res.changes || [],
       skillsUsed: res.skillsUsed || [],
@@ -1351,13 +1631,52 @@ function renderCoachHomeCard(session) {
         </div>`
       : "";
 
+  const providerLabel = coachSettings.provider === "gemini" ? "Gemini" : "DeepSeek";
+  const memoryCandidatesHtml =
+    pendingMemoryCandidates.length > 0
+      ? `<div class="memory-candidates-box" role="region" aria-label="Save to Memory suggestions">
+          <div class="micro" style="margin-bottom:6px;">Save to Memory?</div>
+          ${pendingMemoryCandidates
+            .map(
+              (c) => `<div class="memory-candidate-chip" data-memory-id="${escapeHtml(c.id)}">
+                <span class="spec-badge">${escapeHtml(c.category || "fact")}</span>
+                <span class="memory-candidate-text">${escapeHtml(c.fact)}</span>
+                <div class="memory-candidate-actions">
+                  <button type="button" class="tiny-btn primary" data-action="memorize-candidate" data-memory-id="${escapeHtml(c.id)}">Memorize</button>
+                  <button type="button" class="tiny-btn" data-action="edit-memory-candidate" data-memory-id="${escapeHtml(c.id)}">Edit</button>
+                  <button type="button" class="tiny-btn" data-action="dismiss-memory-candidate" data-memory-id="${escapeHtml(c.id)}">Dismiss</button>
+                </div>
+              </div>`,
+            )
+            .join("")}
+        </div>`
+      : "";
+
+  const confirmedMemories = getEffectiveMemories();
+  const memoriesListHtml =
+    confirmedMemories.length > 0
+      ? `<details class="coach-trace" style="margin-top:8px;">
+          <summary>Coach Memories (${confirmedMemories.length})</summary>
+          <div class="coach-trace-body">
+            ${confirmedMemories
+              .map(
+                (m) => `<div class="memory-saved-row">
+                  <span><span class="spec-badge">${escapeHtml(m.category || "fact")}</span> ${escapeHtml(m.fact)}</span>
+                  <button type="button" class="tiny-btn" data-action="delete-coach-memory" data-memory-id="${escapeHtml(m.id)}" aria-label="Delete memory">×</button>
+                </div>`,
+              )
+              .join("")}
+          </div>
+        </details>`
+      : "";
+
   return `<section class="coach-panel" aria-label="AI Strength Coach">
     <div class="coach-panel-head">
       <div class="coach-title-wrap">
         <span class="coach-avatar">${icon("spark", 18)}</span>
         <div>
           <h2 style="margin:0;font-size:17px;">AI Coach</h2>
-          <span class="help">${connected ? `DeepSeek ${escapeHtml(activeModelLabel)} connected` : "Local Coach active · Connect DeepSeek for full AI"}</span>
+          <span class="help">${connected ? `${providerLabel} ${escapeHtml(activeModelLabel)} connected` : "Local Coach active · Connect Gemini or DeepSeek"}</span>
         </div>
       </div>
       <button type="button" class="tiny-btn" data-action="open-coach-settings">
@@ -1367,8 +1686,10 @@ function renderCoachHomeCard(session) {
 
     ${peerNotesHtml}
     ${threadHtml}
+    ${memoryCandidatesHtml}
     ${pillsHtml}
     ${traceHtml}
+    ${memoriesListHtml}
 
     <div class="coach-quick-chips" role="group" aria-label="Quick coach requests">
       ${quickChips
@@ -1624,10 +1945,69 @@ function renderTodayView() {
   );
   const isWarmupOnly = includedBlocks[0] && !includedBlocks[1] && !includedBlocks[2];
 
+  const pendingProposal = getPendingSztabProposal();
+  const pendingInboxHtml = (() => {
+    if (!pendingProposal || !Array.isArray(pendingProposal.sessions) || pendingProposal.sessions.length === 0) {
+      return "";
+    }
+    if (!pendingSztabSelectedDates) {
+      pendingSztabSelectedDates = new Set(pendingProposal.sessions.map((s) => s.date));
+    }
+    const rowsHtml = pendingProposal.sessions
+      .map((s) => {
+        const checked = pendingSztabSelectedDates.has(s.date);
+        const focusLabel =
+          s.planId === "climb" && s.climbFocus === "fingers"
+            ? "Climbing · Fingers"
+            : titleFor[s.planId] || s.planId || "Strength";
+        const exList = Array.isArray(s.exercises) && s.exercises.length > 0
+          ? s.exercises
+          : Array.isArray(s.exerciseIds)
+            ? s.exerciseIds
+            : [];
+        return `<label class="sztab-inbox-row">
+          <input type="checkbox" data-action="toggle-sztab-pending-date" data-date="${escapeHtml(s.date)}" ${checked ? "checked" : ""} />
+          <div class="sztab-inbox-row-body">
+            <div class="sztab-inbox-row-top">
+              <strong>${escapeHtml(s.date)}</strong>
+              <span class="spec-badge">${escapeHtml(focusLabel)}</span>
+              <span class="spec-badge">${Math.round(Number(s.minutes || 30))} min</span>
+            </div>
+            <div class="help">${escapeHtml(s.title || s.focus || "SZTAB session")}</div>
+            ${exList.length > 0 ? `<div class="help" style="font-size:0.76rem;margin-top:2px;">${exList.slice(0, 5).map((x) => escapeHtml(String(x))).join(" · ")}</div>` : ""}
+          </div>
+        </label>`;
+      })
+      .join("");
+
+    return `<section class="sztab-pending-inbox" role="region" aria-label="Pending SZTAB Plan">
+      <div class="sztab-inbox-head">
+        <div>
+          <span class="spec-badge sztab-badge">SZTAB</span>
+          <strong style="margin-left:6px;">Pending SZTAB Plan</strong>
+          ${pendingProposal.weekStartIso ? `<span class="help" style="margin-left:6px;">Week of ${escapeHtml(pendingProposal.weekStartIso)}</span>` : ""}
+        </div>
+        <div class="sztab-inbox-actions">
+          <button type="button" class="tiny-btn primary" data-action="sztab-accept-all">Accept All</button>
+          <button type="button" class="tiny-btn" data-action="sztab-accept-selected">Accept Selected</button>
+          <button type="button" class="tiny-btn" data-action="sztab-reject-all">Reject All</button>
+        </div>
+      </div>
+      ${pendingProposal.rationale ? `<p class="help" style="margin:6px 0 8px;">${escapeHtml(pendingProposal.rationale)}</p>` : ""}
+      <div class="sztab-inbox-list">${rowsHtml}</div>
+    </section>`;
+  })();
+
   const orchestratedToday = getOrchestratedSessionForDate(state, todayIsoKey());
-  const orchestratedExercisesHtml =
+  const orchestratedExercisesList =
     Array.isArray(orchestratedToday?.exercises) && orchestratedToday.exercises.length > 0
-      ? `<div class="help" style="margin-top:4px;font-size:0.78rem;"><b>SZTAB Protocol:</b> ${orchestratedToday.exercises.slice(0, 5).map((ex) => escapeHtml(String(ex))).join(" · ")}</div>`
+      ? orchestratedToday.exercises
+      : Array.isArray(orchestratedToday?.exerciseIds)
+        ? orchestratedToday.exerciseIds
+        : [];
+  const orchestratedExercisesHtml =
+    orchestratedExercisesList.length > 0
+      ? `<div class="help" style="margin-top:4px;font-size:0.78rem;"><b>SZTAB Protocol:</b> ${orchestratedExercisesList.slice(0, 5).map((ex) => escapeHtml(String(ex))).join(" · ")}</div>`
       : "";
   const sztabBannerHtml = orchestratedToday
     ? `<div class="sztab-sync-banner" role="status" aria-label="Synced from SZTAB">
@@ -1647,6 +2027,7 @@ function renderTodayView() {
     <h1 id="view-heading" class="sr" tabindex="-1">Coach Home</h1>
 
     ${draftBannerHtml}
+    ${pendingInboxHtml}
     ${sztabBannerHtml}
 
     ${renderSztabOrchestratedBanner()}
@@ -7518,6 +7899,8 @@ document.querySelector(".header")?.addEventListener("click", (ev) => {
     openCmdk();
   } else if (action === "open-coach-settings") {
     openCoachSettingsModal();
+  } else if (action === "open-calendar-drawer") {
+    openCalendarDrawer();
   } else if (action === "focus-readiness") {
     readinessDrawerOpen = true;
     if (currentRoute() !== "today") location.hash = "today";
@@ -7526,6 +7909,17 @@ document.querySelector(".header")?.addEventListener("click", (ev) => {
       $("#readiness-studio")?.scrollIntoView({ behavior: "smooth", block: "start" });
     }, 40);
   }
+});
+
+main.addEventListener("change", (ev) => {
+  const cb = ev.target?.closest?.('input[data-action="toggle-sztab-pending-date"]');
+  if (!cb || !cb.dataset.date) return;
+  const prop = getPendingSztabProposal();
+  if (!pendingSztabSelectedDates) {
+    pendingSztabSelectedDates = new Set((prop?.sessions || []).map((s) => s.date));
+  }
+  if (cb.checked) pendingSztabSelectedDates.add(cb.dataset.date);
+  else pendingSztabSelectedDates.delete(cb.dataset.date);
 });
 
 // Readiness & Customize drawer toggle persistence
@@ -7737,6 +8131,46 @@ main.addEventListener("click", (ev) => {
       render();
       notice("Peer coach note acknowledged.");
     });
+  } else if (d.action === "sztab-accept-all") {
+    const res = commitSztabProposalDecision({ decision: "accept" });
+    render();
+    if (res) notice(`Accepted ${res.acceptedSessions.length} SZTAB session(s).`);
+  } else if (d.action === "sztab-accept-selected") {
+    const prop = getPendingSztabProposal();
+    const chosen = pendingSztabSelectedDates
+      ? [...pendingSztabSelectedDates]
+      : (prop?.sessions || []).map((s) => s.date);
+    const res = commitSztabProposalDecision({ proposal: prop, selectedDates: chosen, decision: "accept" });
+    render();
+    if (res) notice(`Accepted ${res.acceptedSessions.length} selected session(s).`);
+  } else if (d.action === "sztab-reject-all") {
+    commitSztabProposalDecision({ decision: "reject" });
+    render();
+    notice("Rejected pending SZTAB proposal.");
+  } else if (d.action === "memorize-candidate" && d.memoryId) {
+    const cand = pendingMemoryCandidates.find((c) => c.id === d.memoryId);
+    if (cand) {
+      confirmMemoryCandidate(cand);
+      render();
+      notice("Saved to Coach Memory.");
+    }
+  } else if (d.action === "edit-memory-candidate" && d.memoryId) {
+    const cand = pendingMemoryCandidates.find((c) => c.id === d.memoryId);
+    if (cand) {
+      const edited = typeof window.prompt === "function" ? window.prompt("Edit memory fact:", cand.fact) : cand.fact;
+      if (edited && edited.trim()) {
+        confirmMemoryCandidate(cand, edited.trim());
+        render();
+        notice("Saved edited memory.");
+      }
+    }
+  } else if (d.action === "dismiss-memory-candidate" && d.memoryId) {
+    pendingMemoryCandidates = pendingMemoryCandidates.filter((c) => c.id !== d.memoryId);
+    render();
+  } else if (d.action === "delete-coach-memory" && d.memoryId) {
+    deleteCoachMemory(d.memoryId);
+    render();
+    notice("Removed Coach Memory.");
   } else if (d.action === "dismiss-quickstart") {
     quickstartDismissed = true;
     writeStorage("quickstartDismissed", true);
@@ -8468,8 +8902,7 @@ export function readFullFieldworkSyncSnapshot() {
   const adaptive = readStorage("adaptive.v2", state);
   const setup = readStorage("setup", null);
   const checkin = readStorage("checkin", checkIn);
-  const rawCoachSettings = normalizeCoachSettings(readStorage("coach.settings", coachSettings));
-  const { apiKey: _stripKey, ...safeCoachSettings } = rawCoachSettings;
+  const safeCoachSettings = stripSecretsFromCoachSettings(readStorage("coach.settings", coachSettings));
   const history = readStorage("coach.history", coachHistory);
   const activeDraft = readStorage("activeDraft", null);
   const orchestratedPlan =
@@ -8535,6 +8968,7 @@ export function writeFullFieldworkSyncSnapshot(snap) {
       if (Number.isFinite(Number(migrated.profile?.difficultyScalePct))) {
         setDifficultyScalePct(migrated.profile.difficultyScalePct);
       }
+      syncCoachMemoriesToShared(migrated.coachMemories || [], migrated.deletedMemoryIds || []);
     }
     if (incomingPlan) {
       setStoredOrchestratedPlan(incomingPlan, state);
@@ -8560,9 +8994,13 @@ export function writeFullFieldworkSyncSnapshot(snap) {
       writeStorage("checkin", checkIn);
     }
     if (snap.coachSettings && typeof snap.coachSettings === "object") {
-      const merged = normalizeCoachSettings({ ...snap.coachSettings, apiKey: coachSettings.apiKey || "" });
+      const merged = normalizeCoachSettings({
+        ...snap.coachSettings,
+        deepseekApiKey: readLocalSecretKey(DEEPSEEK_KEY_STORAGE),
+        geminiApiKey: readLocalSecretKey(GEMINI_KEY_STORAGE),
+      });
       coachSettings = merged;
-      writeStorage("coach.settings", merged);
+      writeStorage("coach.settings", stripSecretsFromCoachSettings(merged));
     }
     if (Array.isArray(snap.coachHistory)) {
       coachHistory = snap.coachHistory.slice(-16);
@@ -8660,6 +9098,19 @@ export function mergeFieldworkLocalAndRemote(local, remote) {
     }
   }
 
+  const deletedMemSet = new Set([
+    ...(Array.isArray(remote.adaptive?.deletedMemoryIds) ? remote.adaptive.deletedMemoryIds : []),
+    ...(Array.isArray(local.adaptive?.deletedMemoryIds) ? local.adaptive.deletedMemoryIds : []),
+  ]);
+  const memMap = new Map();
+  for (const m of [...(remote.adaptive?.coachMemories || []), ...(local.adaptive?.coachMemories || [])]) {
+    if (!m || !m.id || deletedMemSet.has(m.id)) continue;
+    const prev = memMap.get(m.id);
+    if (!prev || String(m.updatedAt || "") >= String(prev.updatedAt || "")) {
+      memMap.set(m.id, m);
+    }
+  }
+
   const mergedProfile = base.adaptive?.profile || local.adaptive?.profile || remote.adaptive?.profile;
   const mergedAdaptive = {
     version: Math.max(Number(local.adaptive?.version || 2), Number(remote.adaptive?.version || 2)),
@@ -8670,11 +9121,15 @@ export function mergeFieldworkLocalAndRemote(local, remote) {
     prs,
     exerciseState,
     orchestratedSchedule: mergedSchedule,
+    pendingSztabProposal: base.adaptive?.pendingSztabProposal ?? local.adaptive?.pendingSztabProposal ?? remote.adaptive?.pendingSztabProposal ?? null,
+    coachMemories: [...memMap.values()],
+    deletedMemoryIds: [...deletedMemSet],
     ...(mergedOrchestratedPlan ? { orchestratedPlan: mergedOrchestratedPlan } : {}),
   };
   const mergedCheckin = base.checkin || local.checkin || remote.checkin || DEFAULT_CHECKIN;
   const sztabDossier = buildFieldworkAthleteDossier(mergedAdaptive, mergedCheckin, null);
   mergedAdaptive.sztabDossier = sztabDossier;
+
   return {
     ...base,
     app: "fieldwork",
@@ -8693,12 +9148,11 @@ const syncBridge = createFieldworkSyncBridge({
   hasLocalData: (snap) =>
     Boolean(snap?.adaptive?.sessions?.length || snap?.adaptive?.checkIns?.length || snap?.coachHistory?.length),
   mergeLocalAndRemote: mergeFieldworkLocalAndRemote,
-  readDeepSeekKey: () => coachSettings.apiKey || "",
+  readDeepSeekKey: () => readLocalSecretKey(DEEPSEEK_KEY_STORAGE),
   writeDeepSeekKey: (key) => {
     suppressSyncSchedule = true;
     try {
-      coachSettings = normalizeCoachSettings({ ...coachSettings, apiKey: key });
-      writeStorage("coach.settings", coachSettings);
+      coachSettings = persistCoachSettingsAndKeys({ ...coachSettings, deepseekApiKey: key });
     } finally {
       suppressSyncSchedule = false;
     }
@@ -8706,8 +9160,24 @@ const syncBridge = createFieldworkSyncBridge({
   clearDeepSeekKey: () => {
     suppressSyncSchedule = true;
     try {
-      coachSettings = normalizeCoachSettings({ ...coachSettings, apiKey: "" });
-      writeStorage("coach.settings", coachSettings);
+      coachSettings = persistCoachSettingsAndKeys({ ...coachSettings, deepseekApiKey: "" });
+    } finally {
+      suppressSyncSchedule = false;
+    }
+  },
+  readGeminiKey: () => readLocalSecretKey(GEMINI_KEY_STORAGE),
+  writeGeminiKey: (key) => {
+    suppressSyncSchedule = true;
+    try {
+      coachSettings = persistCoachSettingsAndKeys({ ...coachSettings, geminiApiKey: key });
+    } finally {
+      suppressSyncSchedule = false;
+    }
+  },
+  clearGeminiKey: () => {
+    suppressSyncSchedule = true;
+    try {
+      coachSettings = persistCoachSettingsAndKeys({ ...coachSettings, geminiApiKey: "" });
     } finally {
       suppressSyncSchedule = false;
     }
@@ -8843,8 +9313,32 @@ function renderCoachSettingsModal() {
     <div class="viewer-body">
       ${dialogHead("AI Coach & Cloud Sync", "coach-settings-close")}
       ${cloudSyncHtml}
-      <h2 id="coach-settings-title" tabindex="-1">Connect DeepSeek AI Coach</h2>
-      <p class="help">Your DeepSeek API key syncs encrypted when signed in, or stays in local browser storage when offline. Without a key, Local Coach still works offline.</p>
+      <h2 id="coach-settings-title" tabindex="-1">Connect AI Coach</h2>
+      <p class="help">Your Gemini and DeepSeek API keys sync encrypted when signed in, or stay in local browser storage when offline. Without a key, Local Coach still works offline.</p>
+
+      <div class="form-field">
+        <label>AI Provider</label>
+        <div class="pill-group" role="radiogroup" aria-label="AI provider selection">
+          <button type="button" class="hw-pill ${draft.provider === "gemini" ? "on" : ""}" data-select-provider="gemini" aria-pressed="${draft.provider === "gemini"}">Gemini</button>
+          <button type="button" class="hw-pill ${draft.provider === "deepseek" ? "on" : ""}" data-select-provider="deepseek" aria-pressed="${draft.provider === "deepseek"}">DeepSeek</button>
+        </div>
+      </div>
+
+      <div class="form-field">
+        <label for="coach-gemini-key">Gemini API Key</label>
+        <div class="key-input-row">
+          <input
+            class="field-input"
+            id="coach-gemini-key"
+            type="${coachKeyVisible ? "text" : "password"}"
+            placeholder="AIza..."
+            value="${escapeHtml(draft.geminiApiKey || "")}"
+            autocomplete="off"
+          />
+          <button type="button" class="neutral" data-action="toggle-key-vis">${coachKeyVisible ? "Hide" : "Show"}</button>
+          ${draft.geminiApiKey ? `<button type="button" class="neutral" data-action="clear-gemini-key">Clear</button>` : ""}
+        </div>
+      </div>
 
       <div class="form-field">
         <label for="coach-api-key">DeepSeek API Key</label>
@@ -8854,27 +9348,29 @@ function renderCoachSettingsModal() {
             id="coach-api-key"
             type="${coachKeyVisible ? "text" : "password"}"
             placeholder="sk-..."
-            value="${escapeHtml(draft.apiKey)}"
+            value="${escapeHtml(draft.deepseekApiKey || "")}"
             autocomplete="off"
           />
           <button type="button" class="neutral" data-action="toggle-key-vis">${coachKeyVisible ? "Hide" : "Show"}</button>
-          ${hasKey ? `<button type="button" class="neutral" data-action="clear-coach-key">Clear</button>` : ""}
+          ${draft.deepseekApiKey ? `<button type="button" class="neutral" data-action="clear-coach-key">Clear</button>` : ""}
         </div>
       </div>
 
       <div class="form-field">
-        <label>DeepSeek Model</label>
-        <div class="model-grid" role="radiogroup" aria-label="DeepSeek model selection">
-          ${DEEPSEEK_MODELS.map(
-            (m) => `
+        <label>${draft.provider === "gemini" ? "Gemini Model" : "DeepSeek Model"}</label>
+        <div class="model-grid" role="radiogroup" aria-label="AI model selection">
+          ${(draft.provider === "gemini" ? GEMINI_MODELS : DEEPSEEK_MODELS)
+            .map(
+              (m) => `
             <button type="button" class="model-card ${draft.model === m.id ? "on" : ""}" data-select-model="${m.id}" aria-pressed="${draft.model === m.id}">
               <b>${escapeHtml(m.label)}</b>
               <span>${escapeHtml(m.note)}</span>
             </button>`,
-          ).join("")}
+            )
+            .join("")}
           <button type="button" class="model-card ${draft.model === "custom" ? "on" : ""}" data-select-model="custom" aria-pressed="${draft.model === "custom"}">
             <b>Custom Model ID</b>
-            <span>Any OpenAI-compatible DeepSeek model</span>
+            <span>Any ${draft.provider === "gemini" ? "Gemini" : "OpenAI-compatible DeepSeek"} model</span>
           </button>
         </div>
       </div>
@@ -8883,7 +9379,7 @@ function renderCoachSettingsModal() {
         draft.model === "custom"
           ? `<div class="form-field">
               <label for="coach-custom-model">Custom Model ID</label>
-              <input class="field-input" id="coach-custom-model" type="text" placeholder="e.g. deepseek-v4-pro" value="${escapeHtml(draft.customModel)}" />
+              <input class="field-input" id="coach-custom-model" type="text" placeholder="${draft.provider === "gemini" ? "e.g. gemini-2.5-pro" : "e.g. deepseek-v4-pro"}" value="${escapeHtml(draft.customModel)}" />
             </div>`
           : ""
       }
@@ -8892,7 +9388,7 @@ function renderCoachSettingsModal() {
         <summary>Advanced endpoint settings</summary>
         <div class="form-field" style="margin-top:8px;">
           <label for="coach-base-url">API Base URL</label>
-          <input class="field-input" id="coach-base-url" type="url" value="${escapeHtml(draft.baseUrl || DEFAULT_BASE_URL)}" />
+          <input class="field-input" id="coach-base-url" type="url" value="${escapeHtml(draft.baseUrl || (draft.provider === "gemini" ? DEFAULT_GEMINI_BASE_URL : DEFAULT_BASE_URL))}" />
         </div>
       </details>
 
@@ -8934,12 +9430,22 @@ function openCoachSettingsModal() {
 
 function syncDraftFromModalInputs() {
   if (!coachSettingsDraft || !coachSettingsDialog) return;
-  const keyEl = $("#coach-api-key", coachSettingsDialog);
+  const dsKeyEl = $("#coach-api-key", coachSettingsDialog);
+  const gmKeyEl = $("#coach-gemini-key", coachSettingsDialog);
   const customEl = $("#coach-custom-model", coachSettingsDialog);
   const urlEl = $("#coach-base-url", coachSettingsDialog);
-  if (keyEl) coachSettingsDraft.apiKey = keyEl.value.trim();
+  if (dsKeyEl) coachSettingsDraft.deepseekApiKey = dsKeyEl.value.trim();
+  if (gmKeyEl) coachSettingsDraft.geminiApiKey = gmKeyEl.value.trim();
+  coachSettingsDraft.apiKey =
+    coachSettingsDraft.provider === "gemini"
+      ? coachSettingsDraft.geminiApiKey || ""
+      : coachSettingsDraft.deepseekApiKey || "";
   if (customEl) coachSettingsDraft.customModel = customEl.value.trim();
-  if (urlEl) coachSettingsDraft.baseUrl = urlEl.value.trim() || DEFAULT_BASE_URL;
+  if (urlEl) {
+    coachSettingsDraft.baseUrl =
+      urlEl.value.trim() ||
+      (coachSettingsDraft.provider === "gemini" ? DEFAULT_GEMINI_BASE_URL : DEFAULT_BASE_URL);
+  }
 }
 
 coachSettingsDialog?.addEventListener("click", (ev) => {
@@ -9044,7 +9550,22 @@ coachSettingsDialog?.addEventListener("click", (ev) => {
     coachKeyVisible = !coachKeyVisible;
     renderCoachSettingsModal();
   } else if (action === "clear-coach-key") {
-    coachSettingsDraft.apiKey = "";
+    coachSettingsDraft.deepseekApiKey = "";
+    if (coachSettingsDraft.provider === "deepseek") coachSettingsDraft.apiKey = "";
+    coachTestStatus = null;
+    renderCoachSettingsModal();
+  } else if (action === "clear-gemini-key") {
+    coachSettingsDraft.geminiApiKey = "";
+    if (coachSettingsDraft.provider === "gemini") coachSettingsDraft.apiKey = "";
+    coachTestStatus = null;
+    renderCoachSettingsModal();
+  } else if (btn.dataset.selectProvider) {
+    const nextProvider = btn.dataset.selectProvider === "gemini" ? "gemini" : "deepseek";
+    coachSettingsDraft = normalizeCoachSettings({
+      ...coachSettingsDraft,
+      provider: nextProvider,
+      baseUrl: nextProvider === "gemini" ? DEFAULT_GEMINI_BASE_URL : DEFAULT_BASE_URL,
+    });
     coachTestStatus = null;
     renderCoachSettingsModal();
   } else if (btn.dataset.selectModel) {
@@ -9060,9 +9581,13 @@ coachSettingsDialog?.addEventListener("click", (ev) => {
       renderCoachSettingsModal();
     });
   } else if (action === "save-coach-settings") {
-    coachSettings = normalizeCoachSettings(coachSettingsDraft);
-    writeStorage("coach.settings", coachSettings);
-    void syncBridge.pushDeepSeekKey(coachSettings.apiKey).catch(() => {});
+    coachSettings = persistCoachSettingsAndKeys(coachSettingsDraft);
+    void syncBridge
+      .pushProviderKeys?.({
+        deepseekApiKey: coachSettings.deepseekApiKey,
+        geminiApiKey: coachSettings.geminiApiKey,
+      })
+      .catch(() => {});
     coachSettingsDialog.close();
     render();
     notice(
@@ -9070,6 +9595,136 @@ coachSettingsDialog?.addEventListener("click", (ev) => {
         ? `AI Coach connected (${getModelDisplayLabel(coachSettings)}).`
         : "Using Local Coach.",
     );
+  }
+});
+
+function renderCalendarDrawer() {
+  if (!calendarDrawerDialog) return;
+  const horizon = calendarDrawerHorizon === 14 ? 14 : 7;
+  const sharedCal = readSharedJson("paweldos.sharedCalendar.v1", null);
+  const ledger = readSharedJson("sztab_acceptance_ledger_v1", {});
+  const pendingProp = getPendingSztabProposal();
+  const startIso = todayIsoKey();
+  const startMs = Date.parse(`${startIso}T12:00:00Z`) || Date.now();
+  const dates = Array.from({ length: horizon }, (_, i) =>
+    new Date(startMs + i * 86400000).toISOString().slice(0, 10),
+  );
+
+  const sharedSessions = Array.isArray(sharedCal?.sessions) ? sharedCal.sessions : [];
+  const rowsHtml = dates
+    .map((dateIso) => {
+      const daySessions = sharedSessions.filter((s) => s && s.date === dateIso);
+      const fwAccepted = state.orchestratedSchedule?.[dateIso] || null;
+      const fwPending = pendingProp?.sessions?.find((s) => s.date === dateIso) || null;
+
+      const runEntry = daySessions.find((s) => s.sport === "biegatak");
+      const climbEntry = daySessions.find((s) => s.sport === "cruxlab");
+      const fwEntry =
+        fwAccepted ||
+        fwPending ||
+        daySessions.find((s) => s.sport === "fieldwork") ||
+        null;
+
+      const fwStatus = fwAccepted
+        ? "accepted"
+        : fwPending
+          ? ledger?.[fwPending.id || `sztab-fw-${dateIso}`]?.status || "pending"
+          : fwEntry?.acceptanceStatus || fwEntry?.status || "planned";
+
+      const fwFocus = fwEntry
+        ? `${fwEntry.planId === "climb" && fwEntry.climbFocus === "fingers" ? "climb · fingers" : fwEntry.planId || "cali"}`
+        : "—";
+
+      return `<div class="calendar-day-row">
+        <div class="calendar-day-date">
+          <strong>${escapeHtml(dateIso)}</strong>
+          ${dateIso === startIso ? '<span class="spec-badge">Today</span>' : ""}
+        </div>
+        <div class="calendar-day-sports">
+          <div class="calendar-sport-cell">
+            <span class="micro">Running</span>
+            <span>${runEntry ? `${escapeHtml(runEntry.title || "Run")} <span class="spec-badge">${escapeHtml(runEntry.acceptanceStatus || runEntry.status || "planned")}</span>` : "—"}</span>
+          </div>
+          <div class="calendar-sport-cell">
+            <span class="micro">Fieldwork</span>
+            <div>
+              ${
+                fwEntry
+                  ? `<span>${escapeHtml(fwEntry.title || fwFocus)} (${escapeHtml(fwFocus)})</span>
+                     <span class="spec-badge sztab-badge">SZTAB</span>
+                     <span class="spec-badge">${escapeHtml(fwStatus)}</span>`
+                  : "—"
+              }
+              ${
+                fwPending && fwStatus === "pending"
+                  ? `<span style="margin-left:6px;display:inline-flex;gap:4px;">
+                      <button type="button" class="tiny-btn primary" data-action="cal-accept-fw" data-date="${escapeHtml(dateIso)}">Accept</button>
+                      <button type="button" class="tiny-btn" data-action="cal-skip-fw" data-date="${escapeHtml(dateIso)}">Skip</button>
+                    </span>`
+                  : ""
+              }
+            </div>
+          </div>
+          <div class="calendar-sport-cell">
+            <span class="micro">CruxLab</span>
+            <span>${climbEntry ? `${escapeHtml(climbEntry.title || "Climb")} <span class="spec-badge">${escapeHtml(climbEntry.acceptanceStatus || climbEntry.status || "planned")}</span>` : "—"}</span>
+          </div>
+        </div>
+      </div>`;
+    })
+    .join("");
+
+  calendarDrawerDialog.innerHTML = `
+    <div class="viewer-body">
+      ${dialogHead("Multi-Sport Calendar", "calendar-drawer-close")}
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <h2 id="calendar-drawer-title" tabindex="-1" style="margin:0;">${horizon}-Day Schedule</h2>
+        <div class="pill-group">
+          <button type="button" class="hw-pill ${horizon === 7 ? "on" : ""}" data-cal-horizon="7">7 Days</button>
+          <button type="button" class="hw-pill ${horizon === 14 ? "on" : ""}" data-cal-horizon="14">14 Days</button>
+        </div>
+      </div>
+      <div class="calendar-drawer-list">${rowsHtml}</div>
+      <div class="dialog-actions" style="justify-content:flex-start;flex-wrap:wrap;gap:8px;margin-top:14px;">
+        <a class="tiny-btn" href="/biegatak/dist/index.html">Open BiegaTak</a>
+        <a class="tiny-btn" href="/cruxlab/dist/index.html">Open CruxLab</a>
+        <a class="tiny-btn" href="/sztab/">Open SZTAB</a>
+      </div>
+    </div>`;
+}
+
+function openCalendarDrawer() {
+  if (!calendarDrawerDialog) return;
+  renderCalendarDrawer();
+  if (!calendarDrawerDialog.open) calendarDrawerDialog.showModal();
+  calendarDrawerDialog.querySelector("#calendar-drawer-title")?.focus({ preventScroll: true });
+}
+
+calendarDrawerDialog?.addEventListener("click", (ev) => {
+  const btn = ev.target.closest("button");
+  if (!btn) return;
+  const action = btn.dataset.action;
+  if (action === "calendar-drawer-close") {
+    calendarDrawerDialog.close();
+  } else if (btn.dataset.calHorizon) {
+    calendarDrawerHorizon = Number(btn.dataset.calHorizon) === 14 ? 14 : 7;
+    renderCalendarDrawer();
+  } else if (action === "cal-accept-fw" && btn.dataset.date) {
+    const prop = getPendingSztabProposal();
+    if (prop) {
+      commitSztabProposalDecision({ proposal: prop, selectedDates: [btn.dataset.date], decision: "accept" });
+      renderCalendarDrawer();
+      render();
+      notice(`Accepted Fieldwork session for ${btn.dataset.date}.`);
+    }
+  } else if (action === "cal-skip-fw" && btn.dataset.date) {
+    const prop = getPendingSztabProposal();
+    if (prop) {
+      commitSztabProposalDecision({ proposal: prop, selectedDates: [btn.dataset.date], decision: "reject" });
+      renderCalendarDrawer();
+      render();
+      notice(`Skipped Fieldwork session for ${btn.dataset.date}.`);
+    }
   }
 });
 
@@ -9089,6 +9744,7 @@ window.addEventListener("hashchange", () => {
   if (cmdkDialog?.open) cmdkDialog.close();
   if (equipPromptDialog?.open) equipPromptDialog.close();
   if (coachSettingsDialog?.open) coachSettingsDialog.close();
+  if (calendarDrawerDialog?.open) calendarDrawerDialog.close();
   navigateRender();
   scrollTo(0, 0);
 });

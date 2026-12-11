@@ -1278,6 +1278,9 @@ export function migrateState({ setup, sessions, adaptiveState } = {}) {
       ? adaptiveState.sztabDossier
       : null;
   const orchestratedSchedule = sanitizeOrchestratedSchedule(adaptiveState?.orchestratedSchedule, baseProfile.sessionMinutes);
+  const pendingSztabProposal = sanitizePendingSztabProposal(adaptiveState?.pendingSztabProposal, baseProfile.sessionMinutes);
+  const coachMemories = sanitizeCoachMemories(adaptiveState?.coachMemories);
+  const deletedMemoryIds = sanitizeDeletedMemoryIds(adaptiveState?.deletedMemoryIds);
   return {
     version: SCHEMA_VERSION,
     profile: baseProfile,
@@ -1289,6 +1292,95 @@ export function migrateState({ setup, sessions, adaptiveState } = {}) {
     orchestratedPlan,
     sztabDossier,
     orchestratedSchedule,
+    pendingSztabProposal,
+    coachMemories,
+    deletedMemoryIds,
+  };
+}
+
+function sanitizeCoachMemories(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const m of raw) {
+    if (!m || typeof m !== 'object' || Array.isArray(m)) continue;
+    const fact = typeof m.fact === 'string' ? m.fact.trim() : '';
+    if (!fact) continue;
+    const id = typeof m.id === 'string' && m.id.trim()
+      ? m.id.trim()
+      : `fw-mem-${out.length + 1}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      source: typeof m.source === 'string' && m.source.trim() ? m.source.trim() : 'fieldwork',
+      category: typeof m.category === 'string' && m.category.trim() ? m.category.trim() : 'general',
+      fact,
+      createdAt: typeof m.createdAt === 'string' ? m.createdAt : new Date().toISOString(),
+      updatedAt: typeof m.updatedAt === 'string' ? m.updatedAt : new Date().toISOString(),
+    });
+  }
+  return out.slice(-80);
+}
+
+function sanitizeDeletedMemoryIds(raw) {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((id) => typeof id === 'string' && id.trim()).map((id) => id.trim()))].slice(-200);
+}
+
+function sanitizePendingSztabProposal(raw, fallbackMinutes = 30) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rawSessions = Array.isArray(raw.sessions)
+    ? raw.sessions
+    : raw.orchestratedSchedule && typeof raw.orchestratedSchedule === 'object'
+      ? Object.values(raw.orchestratedSchedule)
+      : [];
+  const cleanSessions = rawSessions
+    .filter((entry) => entry && typeof entry === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(String(entry.date || '')))
+    .map((entry) => sanitizeScheduleEntry(entry.date, entry, fallbackMinutes));
+  if (cleanSessions.length === 0) return null;
+  return {
+    proposalId: typeof raw.proposalId === 'string' && raw.proposalId.trim()
+      ? raw.proposalId.trim()
+      : `sztab-prop-${cleanSessions[0].date}`,
+    weekStartIso: typeof raw.weekStartIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.weekStartIso)
+      ? raw.weekStartIso
+      : cleanSessions[0].date,
+    generatedAt: typeof raw.generatedAt === 'string' ? raw.generatedAt : (typeof raw.syncedAt === 'string' ? raw.syncedAt : new Date().toISOString()),
+    rationale: typeof raw.rationale === 'string' ? raw.rationale : '',
+    sessions: cleanSessions,
+  };
+}
+
+function sanitizeScheduleEntry(dateKey, entry, fallbackMinutes = 30) {
+  const rawPlan = entry.planId === 'fingers' ? 'climb' : entry.planId;
+  const planId = VALID_PLAN_IDS.has(rawPlan) ? rawPlan : 'cali';
+  const minutes = clamp(Math.round(finiteNum(entry.minutes, fallbackMinutes)), 15, 90);
+  const variantId = VALID_VARIANT_IDS.has(entry.variantId) ? entry.variantId : 'classic';
+  const effortId = VALID_EFFORT_IDS.has(entry.effortId) ? entry.effortId : undefined;
+  const exercises = Array.isArray(entry.exercises)
+    ? entry.exercises.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())
+    : undefined;
+  const exerciseIds = Array.isArray(entry.exerciseIds)
+    ? entry.exerciseIds.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())
+    : undefined;
+  return {
+    ...entry,
+    date: dateKey,
+    planId,
+    climbFocus: planId === 'climb' ? (entry.climbFocus === 'fingers' ? 'fingers' : 'full') : undefined,
+    variantId,
+    ...(effortId ? { effortId } : {}),
+    minutes,
+    title: typeof entry.title === 'string' && entry.title.trim() ? entry.title.trim() : `${planId.toUpperCase()} · SZTAB`,
+    focus: typeof entry.focus === 'string' ? entry.focus : '',
+    rationale: typeof entry.rationale === 'string' ? entry.rationale : '',
+    priorityTier: typeof entry.priorityTier === 'string' ? entry.priorityTier : 'secondary_build',
+    orchestratedBy: 'sztab',
+    suppressFingerboard: Boolean(entry.suppressFingerboard),
+    capLowerEccentric: Boolean(entry.capLowerEccentric),
+    ...(exercises ? { exercises } : {}),
+    ...(exerciseIds ? { exerciseIds } : {}),
   };
 }
 
@@ -1298,29 +1390,65 @@ function sanitizeOrchestratedSchedule(raw, fallbackMinutes = 30) {
   for (const [dateKey, entry] of Object.entries(raw)) {
     if ((dateKey in Object.prototype) || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) continue;
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    const rawPlan = entry.planId === 'fingers' ? 'climb' : entry.planId;
-    const planId = VALID_PLAN_IDS.has(rawPlan) ? rawPlan : 'cali';
-    const minutes = clamp(Math.round(finiteNum(entry.minutes, fallbackMinutes)), 15, 90);
-    const variantId = VALID_VARIANT_IDS.has(entry.variantId) ? entry.variantId : 'classic';
-    const effortId = VALID_EFFORT_IDS.has(entry.effortId) ? entry.effortId : undefined;
-    out[dateKey] = {
-      ...entry,
-      date: dateKey,
-      planId,
-      climbFocus: planId === 'climb' ? (entry.climbFocus === 'fingers' ? 'fingers' : 'full') : undefined,
-      variantId,
-      ...(effortId ? { effortId } : {}),
-      minutes,
-      title: typeof entry.title === 'string' && entry.title.trim() ? entry.title.trim() : `${planId.toUpperCase()} · SZTAB`,
-      focus: typeof entry.focus === 'string' ? entry.focus : '',
-      rationale: typeof entry.rationale === 'string' ? entry.rationale : '',
-      priorityTier: typeof entry.priorityTier === 'string' ? entry.priorityTier : 'secondary_build',
-      orchestratedBy: 'sztab',
-      suppressFingerboard: Boolean(entry.suppressFingerboard),
-      capLowerEccentric: Boolean(entry.capLowerEccentric),
-    };
+    out[dateKey] = sanitizeScheduleEntry(dateKey, entry, fallbackMinutes);
   }
   return out;
+}
+
+export function applySztabProposalDecision(stateInput, {
+  proposal,
+  selectedDates = null,
+  decision = 'accept', // 'accept' | 'reject'
+  decidedAt = new Date().toISOString(),
+} = {}) {
+  const state = stateInput && typeof stateInput === 'object' ? stateInput : {};
+  const prop = proposal || state.pendingSztabProposal;
+  if (!prop || !Array.isArray(prop.sessions) || prop.sessions.length === 0) {
+    return { nextState: state, acceptedSessions: [], rejectedSessions: [], ledgerEntries: {} };
+  }
+
+  const selectedSet = Array.isArray(selectedDates)
+    ? new Set(selectedDates)
+    : decision === 'reject'
+      ? new Set()
+      : new Set(prop.sessions.map((s) => s.date));
+
+  const nextSchedule = { ...(state.orchestratedSchedule || {}) };
+  const acceptedSessions = [];
+  const rejectedSessions = [];
+  const ledgerEntries = {};
+
+  for (const s of prop.sessions) {
+    if (!s || !s.date) continue;
+    const isAccepted = decision !== 'reject' && selectedSet.has(s.date);
+    const sessionId = s.id || `sztab-fw-${s.date}`;
+    if (isAccepted) {
+      nextSchedule[s.date] = {
+        ...sanitizeScheduleEntry(s.date, s, state.profile?.sessionMinutes || 30),
+        proposalId: prop.proposalId,
+        status: 'accepted',
+        acceptedAt: decidedAt,
+      };
+      acceptedSessions.push(nextSchedule[s.date]);
+    } else {
+      rejectedSessions.push(s);
+    }
+    ledgerEntries[sessionId] = {
+      sessionId,
+      proposalId: prop.proposalId,
+      sport: 'fieldwork',
+      date: s.date,
+      status: isAccepted ? 'accepted' : 'rejected',
+      decidedAt,
+    };
+  }
+
+  const nextState = {
+    ...state,
+    orchestratedSchedule: nextSchedule,
+    pendingSztabProposal: null,
+  };
+  return { nextState, acceptedSessions, rejectedSessions, ledgerEntries };
 }
 
 export function getOrchestratedSessionForDate(stateInput, dateKey = new Date().toISOString().slice(0, 10)) {

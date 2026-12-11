@@ -39,11 +39,22 @@
 
           <button
             type="button"
+            class="telemetry-pill"
+            id="header-calendar-btn"
+            data-action="open-calendar-drawer"
+            aria-label="Open multi-sport training calendar"
+            title="Training Calendar (7d / 14d)"
+          >
+            <span class="pill-label">Calendar</span>
+          </button>
+
+          <button
+            type="button"
             class="telemetry-pill coach-status-pill"
             id="header-coach-status"
             data-action="open-coach-settings"
-            aria-label="AI Coach settings and DeepSeek model"
-            title="AI Coach settings &amp; DeepSeek API key"
+            aria-label="AI Coach settings and API keys"
+            title="AI Coach settings &amp; API keys"
           >
             <span class="pill-dot" aria-hidden="true"></span>
             <span class="pill-label">Local Coach</span>
@@ -82,6 +93,7 @@
     <dialog id="viewer" class="viewer-dialog" closedby="any" aria-labelledby="dialog-title"></dialog>
     <dialog id="cmdk" class="cmdk-dialog" closedby="any" aria-labelledby="cmdk-title"></dialog>
     <dialog id="coach-settings" class="viewer-dialog coach-settings-dialog" closedby="any" aria-labelledby="coach-settings-title"></dialog>
+    <dialog id="calendar-drawer" class="viewer-dialog calendar-drawer-dialog" closedby="any" aria-labelledby="calendar-drawer-title"></dialog>
     <div id="notice" role="status" aria-live="polite" aria-atomic="true"></div>
 
     <script type="module" src="app.mjs"></script>

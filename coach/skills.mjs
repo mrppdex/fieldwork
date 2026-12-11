@@ -193,10 +193,23 @@ export function routeSkills({ userMessage = "", context = {}, surface = "home" }
   return [...selected].map((id) => SKILL_BY_ID.get(id)).filter(Boolean);
 }
 
-export function composeSkillSystemPrompt(activeSkills = [], athleteSnapshot = {}) {
+export function composeSkillSystemPrompt(activeSkills = [], athleteSnapshot = {}, memories = []) {
   const skillBlock = activeSkills
     .map((sk) => `### Skill: ${sk.name}\n${sk.instructions}`)
     .join("\n\n");
+
+  const memList = Array.isArray(memories) && memories.length > 0
+    ? memories
+    : Array.isArray(athleteSnapshot?.coachMemories)
+      ? athleteSnapshot.coachMemories
+      : [];
+  const memoryBlock = memList.length > 0
+    ? [
+        "",
+        "## Confirmed Athlete Memories",
+        ...memList.slice(0, 20).map((m) => `- [${m.category || "general"}] ${m.fact}`),
+      ]
+    : [];
 
   return [
     "You are Fieldwork AI Coach — a calm, supportive, evidence-based strength & movement coach.",
@@ -207,6 +220,7 @@ export function composeSkillSystemPrompt(activeSkills = [], athleteSnapshot = {}
     "",
     "## Athlete Snapshot",
     JSON.stringify(athleteSnapshot),
+    ...memoryBlock,
     "",
     "## Active Coaching Skills",
     skillBlock,

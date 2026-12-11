@@ -659,6 +659,12 @@ export async function runCoachTurn({
     };
   }
 
+  const confirmedMemories = Array.isArray(runtimeCtx.memories)
+    ? runtimeCtx.memories
+    : Array.isArray(ctx.state?.coachMemories)
+      ? ctx.state.coachMemories
+      : [];
+
   const snapshot = {
     goal: ctx.state?.profile?.goal,
     experience: ctx.state?.profile?.experience,
@@ -679,7 +685,7 @@ export async function runCoachTurn({
   };
 
   const messages = [
-    { role: "system", content: composeSkillSystemPrompt(activeSkills, snapshot) },
+    { role: "system", content: composeSkillSystemPrompt(activeSkills, snapshot, confirmedMemories) },
     ...(Array.isArray(history) ? history.slice(-6) : [])
       .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
       .map((m) => ({ role: m.role, content: m.content })),
@@ -743,9 +749,10 @@ export async function runCoachTurn({
           : "Your session is updated and ready when you are.";
     }
 
+    const activeProviderMode = settings.provider === "gemini" ? "gemini" : "deepseek";
     return {
       reply: finalText,
-      mode: "deepseek",
+      mode: activeProviderMode,
       model: activeModel,
       skillsUsed: activeSkills.map((s) => ({ id: s.id, name: s.shortName })),
       session: ctx.session,
@@ -766,7 +773,7 @@ export async function runCoachTurn({
       profileChanged: ctx.profileChanged,
       mesocycleChanged: ctx.mesocycleChanged,
       trace: {
-        mode: "deepseek",
+        mode: activeProviderMode,
         model: activeModel,
         skills: activeSkills.map((s) => s.id),
         toolCalls: toolCallsTrace,
@@ -909,7 +916,7 @@ export async function generateCoachProgressDigest({
         headline: String(parsed.headline || local.headline),
         wins: Array.isArray(parsed.wins) && parsed.wins.length ? parsed.wins.map(String) : local.wins,
         nextFocus: String(parsed.nextFocus || local.nextFocus),
-        mode: "deepseek",
+        mode: settings.provider === "gemini" ? "gemini" : "deepseek",
         model: res.model || resolveActiveModel(settings),
         skillsUsed: [{ id: "progress_analyst", name: "Progress Analyst" }],
       };
@@ -984,7 +991,7 @@ export async function generatePostSessionDebrief({
       return {
         headline: local.headline,
         advice: text,
-        mode: "deepseek",
+        mode: settings.provider === "gemini" ? "gemini" : "deepseek",
         model: res.model || resolveActiveModel(settings),
       };
     }
@@ -992,4 +999,64 @@ export async function generatePostSessionDebrief({
     // Keep local debrief on error
   }
   return local;
+}
+
+const MEMORY_RULES = [
+  {
+    category: "injury",
+    re: /\b(?:my|have|had|chronic|lingering|old|recurring)\s+([^.!?]{3,70}?\b(?:pulley|tendon|tendinitis|tendonitis|injury|injured|impingement|tear|strain|sprain|bad\s+(?:knee|shoulder|wrist|elbow|ankle|back))[^.!?]{0,40})/i,
+  },
+  {
+    category: "equipment",
+    re: /\b(?:i\s+(?:only\s+have|have\s+a|own\s+a|use\s+a|don'?t\s+have|have\s+no)|no\s+(?:access\s+to|pull-?up\s+bar|beastmaker|hangboard|weights|gym))\s*([^.!?]{0,70})/i,
+  },
+  {
+    category: "schedule",
+    re: /\b(?:i\s+(?:usually|always|only|prefer\s+to)\s+(?:train|climb|run|work\s*out)|only\s+have\s+\d+\s*(?:min|mins|minutes))\s*([^.!?]{0,70})/i,
+  },
+  {
+    category: "goal",
+    re: /\b(?:my\s+goal\s+is|aiming\s+for|training\s+for|working\s+toward(?:s)?)\s+([^.!?]{3,70})/i,
+  },
+];
+
+export function detectMemoryCandidates(
+  userMessage = "",
+  _assistantReply = "",
+  existingMemories = [],
+  deletedMemoryIds = [],
+) {
+  const msg = String(userMessage || "").trim();
+  if (!msg || msg.length < 8) return [];
+
+  const existingFacts = new Set(
+    (Array.isArray(existingMemories) ? existingMemories : [])
+      .map((m) => String(m?.fact || "").trim().toLowerCase())
+      .filter(Boolean),
+  );
+  const deletedSet = new Set(Array.isArray(deletedMemoryIds) ? deletedMemoryIds.map(String) : []);
+  const candidates = [];
+  const seenFacts = new Set();
+
+  for (const rule of MEMORY_RULES) {
+    const match = msg.match(rule.re);
+    if (!match) continue;
+    const rawFact = String(match[0] || "").replace(/\s+/g, " ").trim();
+    if (rawFact.length < 10) continue;
+    const fact = rawFact.charAt(0).toUpperCase() + rawFact.slice(1);
+    const norm = fact.toLowerCase();
+    if (existingFacts.has(norm) || seenFacts.has(norm)) continue;
+    seenFacts.add(norm);
+    const slug = norm.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32);
+    const id = `fw-mem-${rule.category}-${slug}`;
+    if (deletedSet.has(id)) continue;
+    candidates.push({
+      id,
+      source: "fieldwork",
+      category: rule.category,
+      fact,
+    });
+  }
+
+  return candidates.slice(0, 2);
 }

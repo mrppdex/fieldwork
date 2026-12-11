@@ -115,6 +115,27 @@ function normalizeDirective(directive = {}) {
     else effectiveSubFocus = "balanced_strength";
   }
 
+  const rawSlots = Array.isArray(directive.slotAssignments) ? directive.slotAssignments : [];
+  const slotAssignments = rawSlots
+    .filter((s) => s && typeof s === "object" && s.date)
+    .map((s) => {
+      const rawPlan = s.planId === "fingers" ? "climb" : String(s.planId || "cali").toLowerCase();
+      const planId = VALID_PLAN_IDS.has(rawPlan) ? rawPlan : "cali";
+      return {
+        date: toIsoDate(s.date),
+        slot: typeof s.slot === "string" && s.slot.trim() ? s.slot.trim() : "am",
+        minutes: Math.max(15, Math.min(90, Number(s.minutes || directive.sessionMinutes || 30))),
+        trackId: typeof s.trackId === "string" ? s.trackId : undefined,
+        planId,
+        climbFocus: s.planId === "fingers" || s.climbFocus === "fingers" ? "fingers" : "full",
+        intensity: typeof s.intensity === "string" ? s.intensity.toLowerCase() : "moderate",
+        capLowerEccentric: Boolean(s.capLowerEccentric),
+        suppressFingerboard: Boolean(s.suppressFingerboard),
+        rationale: typeof s.rationale === "string" ? s.rationale : "",
+      };
+    })
+    .sort((a, b) => a.date.localeCompare(b.date));
+
   return {
     excludedSports,
     cruxlabExcluded,
@@ -128,6 +149,7 @@ function normalizeDirective(directive = {}) {
     sessionMinutes: directive.sessionMinutes ?? directive.minutes ?? null,
     availableDays: Array.isArray(directive.availableDays) ? directive.availableDays : null,
     keyRunDates: Array.isArray(directive.keyRunDates) ? directive.keyRunDates.map(toIsoDate) : [],
+    slotAssignments,
     athleteProposals: typeof directive.athleteProposals === "string" ? directive.athleteProposals.trim() : "",
     fetchImpl: typeof directive.fetchImpl === "function" ? directive.fetchImpl : undefined,
     coachSettings: directive.coachSettings || {},
@@ -146,12 +168,17 @@ function extractFieldworkState(fieldworkState = {}) {
   const coachHistory = Array.isArray(fieldworkState?.coachHistory)
     ? fieldworkState.coachHistory.slice(-12)
     : [];
+  const coachMemories = Array.isArray(adaptive?.coachMemories)
+    ? adaptive.coachMemories
+    : Array.isArray(fieldworkState?.coachMemories)
+      ? fieldworkState.coachMemories
+      : [];
   const mesocycle = adaptive?.mesocycle || null;
   const gearMode = fieldworkState?.gearMode || (profile.equipment.length > 0 ? "equipment" : "bodyweight");
   const equipmentIds = Array.isArray(fieldworkState?.equipmentIds)
     ? fieldworkState.equipmentIds
     : profile.equipment;
-  return { profile, sessions, checkIn, exerciseState, prs, coachHistory, mesocycle, gearMode, equipmentIds };
+  return { profile, sessions, checkIn, exerciseState, prs, coachHistory, coachMemories, mesocycle, gearMode, equipmentIds };
 }
 
 function collectKeyRunDates(normDirective, peerContext = {}) {
@@ -443,43 +470,92 @@ export async function proposeFieldworkMicrocycle(directive = {}, fieldworkState 
   const toolCallsTrace = [];
   const syncedAt = new Date().toISOString();
 
-  for (let i = 0; i < chosenDates.length; i++) {
-    const dateIso = chosenDates[i];
-    const dayMs = Date.parse(`${dateIso}T09:00:00Z`) || startMs;
-    const nearKeyRun = norm.biegatakPrimaryPeak && isWithinHoursOfDates(dateIso, keyRunDates, 48);
+  const dayPlans =
+    norm.slotAssignments.length > 0
+      ? norm.slotAssignments
+      : chosenDates.map((dateIso, i) => {
+          const nearKeyRun = norm.biegatakPrimaryPeak && isWithinHoursOfDates(dateIso, keyRunDates, 48);
+          let dayPlanId = alignedPrimaryPlan;
+          if (norm.biegatakPrimaryPeak && nearKeyRun) {
+            dayPlanId = norm.effectiveSubFocus.includes("handstand") ? "hands" : "cali";
+          } else if (norm.biegatakExcluded) {
+            dayPlanId = i % 3 === 2 && !norm.cruxlabExcluded ? "climb" : "cali";
+          } else if (norm.cruxlabExcluded) {
+            dayPlanId = alignedSecondaryPlans.includes("run") && i % 2 === 1 ? "run" : "cali";
+          }
+          return {
+            date: dateIso,
+            slot: "am",
+            minutes: Number(norm.sessionMinutes || alignedProfile.sessionMinutes || (nearKeyRun ? 25 : 30)),
+            trackId: undefined,
+            planId: dayPlanId,
+            climbFocus: dayPlanId === "climb" ? "full" : undefined,
+            intensity: nearKeyRun ? "moderate" : "challenging",
+            capLowerEccentric: nearKeyRun,
+            suppressFingerboard: norm.cruxlabExcluded,
+            rationale: "",
+          };
+        });
 
-    // Choose planId for this day based on Sub-Focus Alignment
-    let dayPlanId = alignedPrimaryPlan;
-    if (norm.biegatakPrimaryPeak && nearKeyRun) {
-      dayPlanId = norm.effectiveSubFocus.includes("handstand") ? "hands" : "cali";
-    } else if (norm.biegatakExcluded) {
-      dayPlanId = i % 3 === 2 && !norm.cruxlabExcluded ? "climb" : "cali";
-    } else if (norm.cruxlabExcluded) {
-      dayPlanId = alignedSecondaryPlans.includes("run") && i % 2 === 1 ? "run" : "cali";
+  let lastFingerDateIso = null;
+
+  for (let i = 0; i < dayPlans.length; i++) {
+    const slot = dayPlans[i];
+    const dateIso = slot.date;
+    const dayMs = Date.parse(`${dateIso}T09:00:00Z`) || startMs;
+    const nearKeyRun = Boolean(
+      slot.capLowerEccentric || (norm.biegatakPrimaryPeak && isWithinHoursOfDates(dateIso, keyRunDates, 48)),
+    );
+    const fingerWithin48h = Boolean(lastFingerDateIso && isWithinHoursOfDates(dateIso, [lastFingerDateIso], 48));
+    const suppressFinger = Boolean(norm.cruxlabExcluded || slot.suppressFingerboard || fingerWithin48h);
+    if (fingerWithin48h && slot.climbFocus === "fingers") {
+      allGuardrails.push(`48h pulley spacing enforced on ${dateIso}: shifted fingerboard to full climbing/strength.`);
     }
 
-    const minutes = Math.max(
-      15,
-      Math.min(
-        90,
-        Number(norm.sessionMinutes || alignedProfile.sessionMinutes || (nearKeyRun ? 25 : 30)),
-      ),
-    );
+    const dayPlanId = VALID_PLAN_IDS.has(slot.planId) ? slot.planId : alignedPrimaryPlan;
+    const dayClimbFocus =
+      dayPlanId === "climb"
+        ? slot.climbFocus === "fingers" && !suppressFinger
+          ? "fingers"
+          : "full"
+        : undefined;
+    if (dayClimbFocus === "fingers") {
+      lastFingerDateIso = dateIso;
+    }
+
+    const slotEquip = suppressFinger
+      ? effectiveEquip.filter((id) => !FINGER_AND_GRIP_GEAR.has(id))
+      : effectiveEquip;
+    const slotGearSet = new Set(slotEquip);
+
+    const minutes = Math.max(15, Math.min(90, Number(slot.minutes || alignedProfile.sessionMinutes || 30)));
     const variantId = nearKeyRun ? "classic" : i % 2 === 0 ? "classic" : "variety";
-    const effortId = nearKeyRun ? "moderate" : "challenging";
+    const effortId =
+      slot.intensity === "easy" || slot.intensity === "recovery"
+        ? "easy"
+        : slot.intensity === "moderate"
+          ? "moderate"
+          : slot.intensity === "hard" || slot.intensity === "high" || slot.intensity === "max"
+            ? "hard"
+            : nearKeyRun
+              ? "moderate"
+              : "challenging";
 
     const promptParts = [
-      `Build a ${minutes}-minute ${dayPlanId} session for ${dateIso}.`,
+      `Build a ${minutes}-minute ${dayPlanId}${dayClimbFocus === "fingers" ? " (fingerboard focus)" : ""} session for ${dateIso}.`,
       `Sub-focus: ${norm.effectiveSubFocus}.`,
     ];
-    if (norm.cruxlabExcluded) {
-      promptParts.push("CruxLab climbing is excluded: do not include Beastmaker fingerboard or grip drills.");
+    if (suppressFinger) {
+      promptParts.push("Fingerboard/grip work suppressed for tendon recovery or CruxLab exclusion: do not include Beastmaker fingerboard or grip drills.");
     }
     if (nearKeyRun) {
       promptParts.push("Key BiegaTak run within 48h: cap heavy eccentric lower-body fatigue.");
     }
     if (norm.biegatakExcluded) {
       promptParts.push("Running is excluded: prioritize general strength, calisthenics, and mobility.");
+    }
+    if (slot.rationale) {
+      promptParts.push(`SZTAB slot directive: ${slot.rationale}`);
     }
     if (norm.athleteProposals) {
       promptParts.push(`Athlete proposal: ${norm.athleteProposals}`);
@@ -493,12 +569,12 @@ export async function proposeFieldworkMicrocycle(directive = {}, fieldworkState 
       ...(norm.fetchImpl ? { fetchImpl: norm.fetchImpl } : {}),
       explicitConfig: {
         planId: dayPlanId,
-        climbFocus: "full",
+        climbFocus: dayClimbFocus || "full",
         minutes,
         variantId,
         effortId,
-        gearMode: effectiveEquip.length > 0 ? "equipment" : "bodyweight",
-        equipmentIds: effectiveEquip,
+        gearMode: slotEquip.length > 0 ? "equipment" : "bodyweight",
+        equipmentIds: slotEquip,
       },
       runtimeCtx: {
         state: {
@@ -507,18 +583,20 @@ export async function proposeFieldworkMicrocycle(directive = {}, fieldworkState 
           sessions: extracted.sessions,
           prs: extracted.prs,
           exerciseState: extracted.exerciseState,
+          coachMemories: extracted.coachMemories,
         },
+        memories: extracted.coachMemories,
         checkIn: extracted.checkIn,
         sessionConfig: {
           planId: dayPlanId,
-          climbFocus: "full",
+          climbFocus: dayClimbFocus || "full",
           minutes,
           variantId,
           effortId,
           fingerWorkoutId: alignedProfile.fingerWorkout,
         },
-        gearMode: effectiveEquip.length > 0 ? "equipment" : "bodyweight",
-        equipmentIds: effectiveEquip,
+        gearMode: slotEquip.length > 0 ? "equipment" : "bodyweight",
+        equipmentIds: slotEquip,
         crossAppContext: peerContext || null,
         now: dayMs,
       },
@@ -538,11 +616,11 @@ export async function proposeFieldworkMicrocycle(directive = {}, fieldworkState 
       history: extracted.sessions,
       exerciseState: extracted.exerciseState,
       planId: dayPlanId,
-      climbFocus: "full",
+      climbFocus: dayClimbFocus || "full",
       minutes,
       variantId,
       effortId,
-      sessionEquipment: effectiveEquip,
+      sessionEquipment: slotEquip,
       now: dayMs,
       crossAppContext: peerContext || null,
     });
@@ -552,67 +630,75 @@ export async function proposeFieldworkMicrocycle(directive = {}, fieldworkState 
       session: baseSession,
       profile: alignedProfile,
       checkIn: extracted.checkIn,
-      activeGearSet,
-      tendonBlocked: norm.cruxlabExcluded,
+      activeGearSet: slotGearSet,
+      tendonBlocked: suppressFinger,
     });
 
     const aligned = enforceSubFocusOnSession(validated.session || baseSession, {
-      cruxlabExcluded: norm.cruxlabExcluded,
+      cruxlabExcluded: suppressFinger,
       biegatakExcluded: norm.biegatakExcluded,
       capLowerEccentric: nearKeyRun,
-      activeGearSet,
+      activeGearSet: slotGearSet,
     });
 
     allGuardrails.push(...(validated.guardrails || []), ...aligned.guardrails);
 
     const finalSession = aligned.session;
+    const flatExercises = (finalSession.blocks || []).flatMap((b) => b.exercises || []);
     const planMeta = plans.find((p) => p.id === dayPlanId) || plans[0];
-    const focusText = nearKeyRun
-      ? "Upper-body & core support (low eccentric near key run)"
-      : norm.biegatakExcluded
-        ? "General strength, calisthenics & mobility"
-        : norm.cruxlabExcluded
-          ? `${planMeta.category} strength (no fingerboard)`
-          : planMeta.focus;
+    const focusText = slot.rationale
+      ? slot.rationale
+      : nearKeyRun
+        ? "Upper-body & core support (low eccentric near key run)"
+        : norm.biegatakExcluded
+          ? "General strength, calisthenics & mobility"
+          : suppressFinger
+            ? `${planMeta.category} strength (no fingerboard)`
+            : dayClimbFocus === "fingers"
+              ? "Fingerboard & tendon strength"
+              : planMeta.focus;
 
     const loadEv = normalizeFieldworkSessionToLoadEvent({
       id: `sztab-fw-${dateIso}`,
       date: dayMs,
       seconds: minutes * 60,
       plan: dayPlanId,
+      fingerWorkout: dayClimbFocus === "fingers" ? alignedProfile.fingerWorkout || "a" : undefined,
       sessionVariant: variantId,
       sessionRpe: nearKeyRun ? 6.5 : 7.5,
-      exerciseLogs: (finalSession.blocks || []).flatMap((b) =>
-        (b.exercises || []).map((ex) => ({
-          exerciseId: ex.id,
-          exerciseName: ex.name,
-          pattern: ex.pattern || EXERCISE_PROFILES[ex.id]?.pattern || "",
-        })),
-      ),
+      exerciseLogs: flatExercises.map((ex) => ({
+        exerciseId: ex.id,
+        exerciseName: ex.name,
+        pattern: ex.pattern || EXERCISE_PROFILES[ex.id]?.pattern || "",
+      })),
     });
 
     const plannedEntry = {
       id: `sztab-fw-${dateIso}`,
       date: dateIso,
       dayIndex: isoToDayIndexMon0(dateIso),
+      slot: slot.slot || "am",
+      ...(slot.trackId ? { trackId: slot.trackId } : {}),
       planId: dayPlanId,
-      climbFocus: dayPlanId === "climb" ? "full" : undefined,
+      ...(dayClimbFocus ? { climbFocus: dayClimbFocus } : {}),
       variantId,
       effortId,
       minutes,
-      title: `${planMeta.category} · ${variantId.charAt(0).toUpperCase() + variantId.slice(1)}`,
+      title: `${planMeta.category}${dayClimbFocus === "fingers" ? " · Fingerboard" : ""} · ${variantId.charAt(0).toUpperCase() + variantId.slice(1)}`,
       focus: focusText,
-      rationale: turn.reply || focusText,
+      rationale: slot.rationale || turn.reply || focusText,
       priorityTier: norm.fieldworkRole,
       orchestratedBy: "sztab",
       syncedAt,
-      suppressFingerboard: norm.cruxlabExcluded,
+      suppressFingerboard: suppressFinger,
       capLowerEccentric: nearKeyRun,
       subFocus: norm.effectiveSubFocus,
+      exercises: flatExercises.map((ex) => ex.name || ex.id),
+      exerciseIds: flatExercises.map((ex) => ex.id),
       loadEstimate: {
         lowerBodyLoad: loadEv.lowerBodyLoad,
         upperBodyLoad: loadEv.upperBodyLoad,
-        fingerLoad: norm.cruxlabExcluded ? 0 : loadEv.fingerLoad,
+        fingerLoad: suppressFinger ? 0 : loadEv.fingerLoad,
         cardioLoad: loadEv.cardioLoad,
       },
       blocks: finalSession.blocks,

@@ -4834,3 +4834,97 @@ dialog[open]::backdrop {
   white-space: nowrap;
   color: var(--ink, #111);
 }
+
+/* Pending SZTAB Plan Inbox, Coach Memories & Multi-Sport Calendar Drawer */
+.sztab-pending-inbox {
+  border: 1px solid var(--border);
+  background: var(--surface-2, var(--surface));
+  border-radius: 16px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+.sztab-inbox-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sztab-inbox-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.sztab-inbox-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+.sztab-inbox-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.sztab-inbox-row-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.memory-candidates-box {
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin-top: 8px;
+}
+.memory-candidate-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 0;
+}
+.memory-candidate-actions {
+  display: flex;
+  gap: 6px;
+}
+.memory-saved-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+}
+.calendar-drawer-list {
+  display: grid;
+  gap: 8px;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+.calendar-day-row {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+.calendar-day-date {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.calendar-day-sports {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px;
+}
+.calendar-sport-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.85rem;
+}

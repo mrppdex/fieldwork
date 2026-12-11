@@ -53,6 +53,9 @@ export function createFieldworkSyncBridge({
   readDeepSeekKey,
   writeDeepSeekKey,
   clearDeepSeekKey,
+  readGeminiKey,
+  writeGeminiKey,
+  clearGeminiKey,
   onStatusChange,
   onRemoteHydrated,
   onCrossAppUpdated,
@@ -111,16 +114,24 @@ export function createFieldworkSyncBridge({
         hasLocalData,
         mergeState: mergeLocalAndRemote,
         readSecrets: () => {
-          const key = readDeepSeekKey?.() || "";
-          return key ? { deepseek_api_key: key } : {};
+          const dsKey = readDeepSeekKey?.() || "";
+          const gmKey = readGeminiKey?.() || "";
+          return {
+            ...(dsKey ? { deepseek_api_key: dsKey } : {}),
+            ...(gmKey ? { gemini_api_key: gmKey } : {}),
+          };
         },
         writeSecrets: (secrets) => {
           if (typeof secrets?.deepseek_api_key === "string" && secrets.deepseek_api_key) {
             writeDeepSeekKey?.(secrets.deepseek_api_key);
           }
+          if (typeof secrets?.gemini_api_key === "string" && secrets.gemini_api_key) {
+            writeGeminiKey?.(secrets.gemini_api_key);
+          }
         },
         clearSecrets: () => {
           clearDeepSeekKey?.();
+          clearGeminiKey?.();
         },
         onStatusChange: (st) => {
           onStatusChange?.({ available: true, ...st });
@@ -217,6 +228,20 @@ export function createFieldworkSyncBridge({
     await client.pushSecrets({ deepseek_api_key: apiKey ? apiKey.trim() : null });
   }
 
+  async function pushProviderKeys({ deepseekApiKey, geminiApiKey } = {}) {
+    if (!client || !client.getCurrentUser()) return;
+    const payload = {};
+    if (deepseekApiKey !== undefined) {
+      payload.deepseek_api_key = deepseekApiKey ? String(deepseekApiKey).trim() : null;
+    }
+    if (geminiApiKey !== undefined) {
+      payload.gemini_api_key = geminiApiKey ? String(geminiApiKey).trim() : null;
+    }
+    if (Object.keys(payload).length > 0) {
+      await client.pushSecrets(payload);
+    }
+  }
+
   async function pushLoadAndNotes(events = [], notes = []) {
     if (!client || !client.getCurrentUser()) return;
     if (events.length > 0) {
@@ -242,7 +267,8 @@ export function createFieldworkSyncBridge({
 
   async function leavePeerNote(note) {
     if (!client) return { ok: false };
-    const toApp = note?.toApp === "cruxlab" ? "cruxlab" : "biegatak";
+    const allowedTargets = new Set(["biegatak", "cruxlab", "sztab"]);
+    const toApp = allowedTargets.has(note?.toApp) ? note.toApp : "biegatak";
     const res = await client.createPeerNote({ fromApp: "fieldwork", ...note, toApp });
     await refreshCrossAppContext().catch(() => {});
     return res;
@@ -263,6 +289,7 @@ export function createFieldworkSyncBridge({
     schedulePush,
     syncNow,
     pushDeepSeekKey,
+    pushProviderKeys,
     pushLoadAndNotes,
     ackPeerNote,
     leavePeerNote,
