@@ -1343,6 +1343,32 @@ function sanitizeDeletedMemoryIds(raw) {
   return [...new Set(raw.filter((id) => typeof id === 'string' && id.trim()).map((id) => id.trim()))].slice(-200);
 }
 
+export function filterEffectiveMemories(localMem = [], sharedMem = [], deletedIds = []) {
+  const deleted = new Set(Array.isArray(deletedIds) ? deletedIds : []);
+  const allowedShared = (Array.isArray(sharedMem) ? sharedMem : []).filter(
+    (m) =>
+      m &&
+      m.id &&
+      m.fact &&
+      !deleted.has(m.id) &&
+      !String(m.id).startsWith('mem-shared-mem-') &&
+      (m.source === 'athlete' || m.source === 'director'),
+  );
+  const localFiltered = (Array.isArray(localMem) ? localMem : []).filter(
+    (m) => m && m.id && m.fact && !deleted.has(m.id) && !String(m.id).startsWith('mem-shared-mem-'),
+  );
+
+  const byId = new Map();
+  const seenFacts = new Set();
+  for (const m of [...localFiltered, ...allowedShared]) {
+    const normFact = String(m.fact).trim().toLowerCase().replace(/\s+/g, ' ');
+    if (!normFact || byId.has(m.id) || seenFacts.has(normFact)) continue;
+    byId.set(m.id, m);
+    seenFacts.add(normFact);
+  }
+  return [...byId.values()];
+}
+
 function sanitizePendingSztabProposal(raw, fallbackMinutes = 30) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const rawSessions = Array.isArray(raw.sessions)

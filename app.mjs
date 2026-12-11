@@ -28,6 +28,7 @@ import {
   evaluateSetAutoregulation,
   recordCompletedSession,
   recordExerciseLog,
+  filterEffectiveMemories,
   computeAnalytics,
   computeDashboardStats,
   getHoldStats,
@@ -363,16 +364,11 @@ function writeSharedJson(key, value) {
 }
 
 function getEffectiveMemories() {
-  const deleted = new Set(Array.isArray(state.deletedMemoryIds) ? state.deletedMemoryIds : []);
+  const deleted = Array.isArray(state.deletedMemoryIds) ? state.deletedMemoryIds : [];
   const localMem = Array.isArray(state.coachMemories) ? state.coachMemories : [];
   const sharedRaw = readSharedJson("paweldos.sharedMemories.v1", []);
   const sharedMem = Array.isArray(sharedRaw) ? sharedRaw : [];
-  const byId = new Map();
-  for (const m of [...sharedMem, ...localMem]) {
-    if (!m || !m.id || !m.fact || deleted.has(m.id)) continue;
-    byId.set(m.id, m);
-  }
-  return [...byId.values()];
+  return filterEffectiveMemories(localMem, sharedMem, deleted);
 }
 
 function syncCoachMemoriesToShared(memories = [], deletedIds = []) {

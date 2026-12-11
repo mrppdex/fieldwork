@@ -18,6 +18,7 @@ import {
   applySztabProposalDecision,
   buildAdaptiveSession,
   recordExerciseLog,
+  filterEffectiveMemories,
 } from "./adaptive.mjs";
 
 test("Gemini provider normalization, tool-call formatting, and generateContent roundtrip", async () => {
@@ -561,4 +562,21 @@ test("Cloud auth forms use standard password-manager attributes and storePasswor
     if (origNav === undefined) delete globalThis.navigator;
     else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
   }
+});
+
+test("filterEffectiveMemories isolates Fieldwork + athlete/director memories, drops legacy mem-shared-mem-*, and dedupes by id & normalized fact", () => {
+  const localMem = [
+    { id: "fw-mem-1", source: "fieldwork", category: "injury", fact: "Left A2 pulley sensitivity" },
+    { id: "mem-shared-mem-old", source: "fieldwork", category: "injury", fact: "Legacy phantom" },
+  ];
+  const sharedMem = [
+    { id: "dir-1", source: "director", category: "schedule", fact: "No heavy legs on Thursdays" },
+    { id: "ath-1", source: "athlete", category: "injury", fact: "  left   a2  pulley sensitivity " }, // dup fact
+    { id: "cx-1", source: "cruxlab", category: "injury", fact: "CruxLab demo injury" }, // ignored
+    { id: "bt-1", source: "biegatak", category: "goal", fact: "BiegaTak marathon goal" }, // ignored
+    { id: "mem-shared-mem-99", source: "director", category: "goal", fact: "Legacy shared mem" }, // ignored
+  ];
+  const res = filterEffectiveMemories(localMem, sharedMem, []);
+  assert.equal(res.length, 2);
+  assert.deepEqual(res.map((m) => m.id), ["fw-mem-1", "dir-1"]);
 });
