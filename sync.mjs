@@ -208,6 +208,33 @@ export function createFieldworkSyncBridge({
     await sdk.updateUser({ password: newPassword });
   }
 
+  async function storePasswordCredential({ id, password, name } = {}) {
+    try {
+      if (typeof sdk?.storeBrowserPasswordCredential === "function") {
+        return await sdk.storeBrowserPasswordCredential({ id, password, name });
+      }
+      if (
+        typeof window === "undefined" ||
+        typeof navigator === "undefined" ||
+        typeof navigator.credentials?.store !== "function" ||
+        typeof window.PasswordCredential !== "function"
+      ) {
+        return false;
+      }
+      const cleanId = typeof id === "string" ? id.trim() : "";
+      if (!cleanId || typeof password !== "string" || !password) return false;
+      const cred = new window.PasswordCredential({
+        id: cleanId,
+        password,
+        ...(name ? { name: String(name) } : {}),
+      });
+      await navigator.credentials.store(cred);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function signOut({ clearLocalSecrets = true } = {}) {
     if (!client) return;
     await client.signOut({ clearLocalSecrets });
@@ -285,6 +312,7 @@ export function createFieldworkSyncBridge({
     requestPasswordRecovery,
     acceptInvite,
     completeRecoveryPassword,
+    storePasswordCredential,
     signOut,
     schedulePush,
     syncNow,

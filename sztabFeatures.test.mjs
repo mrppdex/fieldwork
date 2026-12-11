@@ -502,3 +502,63 @@ test("buildAdaptiveSession reuses completed exercises of the same pattern", () =
   const mainIds = session.blocks[1].exercises.map((e) => e.id);
   assert.ok(mainIds.includes("chin-up"), `Expected completed exercise chin-up to be reused in ${mainIds.join(", ")}`);
 });
+
+test("Cloud auth forms use standard password-manager attributes and storePasswordCredential handles credentials safely", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { createFieldworkSyncBridge } = await import("./sync.mjs");
+  const appSrc = readFileSync(new URL("./app.mjs", import.meta.url), "utf8");
+
+  assert.match(appSrc, /<form id="cloud-signin-form"[^>]*method="post" action="\/strength\/login"/);
+  assert.match(appSrc, /<form id="cloud-invite-form"[^>]*method="post" action="\/strength\/invite"/);
+  assert.match(appSrc, /<form id="cloud-recovery-form"[^>]*method="post" action="\/strength\/recovery"/);
+  assert.match(appSrc, /id="cloud-email" name="username" type="email" autocomplete="username"/);
+  assert.match(appSrc, /id="cloud-password" name="password" type="password" autocomplete="current-password"/);
+  assert.match(appSrc, /id="coach-gemini-key"[\s\S]*?data-1p-ignore="true"[\s\S]*?data-lpignore="true"/);
+  assert.match(appSrc, /id="coach-api-key"[\s\S]*?data-1p-ignore="true"[\s\S]*?data-lpignore="true"/);
+
+  const bridge = createFieldworkSyncBridge({
+    readLocalState: () => ({}),
+    writeLocalState: () => {},
+    hasLocalData: () => false,
+    mergeLocalAndRemote: (l) => l,
+  });
+
+  // No-op when PasswordCredential is unavailable
+  assert.equal(await bridge.storePasswordCredential({ id: "a@b.com", password: "secret" }), false);
+
+  // Mock PasswordCredential + navigator.credentials.store
+  const origWin = globalThis.window;
+  const origNav = globalThis.navigator;
+  let stored = null;
+  class MockPasswordCredential {
+    constructor(opts) {
+      Object.assign(this, opts);
+    }
+  }
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: { PasswordCredential: MockPasswordCredential },
+  });
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      credentials: {
+        store: async (cred) => {
+          stored = cred;
+        },
+      },
+    },
+  });
+  try {
+    const ok = await bridge.storePasswordCredential({ id: " athlete@example.com ", password: "pw123", name: "Athlete" });
+    assert.equal(ok, true);
+    assert.equal(stored.id, "athlete@example.com");
+    assert.equal(stored.password, "pw123");
+    assert.equal(await bridge.storePasswordCredential({ id: "", password: "pw123" }), false);
+  } finally {
+    if (origWin === undefined) delete globalThis.window;
+    else Object.defineProperty(globalThis, "window", { configurable: true, value: origWin });
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});

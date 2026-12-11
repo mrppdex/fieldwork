@@ -9466,34 +9466,35 @@ function renderCoachSettingsModal() {
         </div>`
       : `<div class="cloud-sync-box"><span class="help">Cloud Sync requires opening Fieldwork on <a href="https://www.pawelpiela.com/strength/" style="color:var(--accent)">www.pawelpiela.com/strength/</a>${host ? ` (currently on ${escapeHtml(host)})` : ""}.</span></div>`
     : cloudCallbackMode === "invite" && cloudInviteToken
-      ? `<div class="cloud-sync-box">
+      ? `<form id="cloud-invite-form" class="cloud-sync-box" method="post" action="/strength/invite">
           <div class="cloud-sync-head">
             <b>Activate Your Invited Account</b>
             <span class="help">Shared across Fieldwork &amp; BiegaTak</span>
           </div>
           <div class="form-field" style="margin-top:8px;">
             <label for="cloud-new-pw">Choose Password</label>
-            <input class="field-input" id="cloud-new-pw" type="password" autocomplete="new-password" minlength="8" placeholder="At least 8 characters" />
+            <input class="field-input" id="cloud-new-pw" name="password" type="password" autocomplete="new-password" minlength="8" placeholder="At least 8 characters" required />
           </div>
-          ${cloudAuthNotice ? `<p class="help" style="color:var(--ink-soft);margin-top:4px;">${escapeHtml(cloudAuthNotice)}</p>` : ""}
+          <p id="cloud-auth-notice" class="help" style="color:var(--ink-soft);margin-top:4px;${cloudAuthNotice ? "" : "display:none;"}">${escapeHtml(cloudAuthNotice || "")}</p>
           <div class="dialog-actions" style="justify-content:flex-start;margin-top:8px;">
-            <button type="button" class="primary" data-action="cloud-accept-invite">Activate Account</button>
+            <button type="submit" class="primary" data-action="cloud-accept-invite">Activate Account</button>
           </div>
-        </div>`
+        </form>`
       : cloudCallbackMode === "recovery" && syncSt.user
-        ? `<div class="cloud-sync-box">
+        ? `<form id="cloud-recovery-form" class="cloud-sync-box" method="post" action="/strength/recovery">
             <div class="cloud-sync-head">
               <b>Set New Password (${escapeHtml(syncSt.user.email || "")})</b>
             </div>
+            <input type="email" name="username" autocomplete="username" value="${escapeHtml(syncSt.user.email || "")}" readonly hidden />
             <div class="form-field" style="margin-top:8px;">
               <label for="cloud-new-pw">New Password</label>
-              <input class="field-input" id="cloud-new-pw" type="password" autocomplete="new-password" minlength="8" placeholder="At least 8 characters" />
+              <input class="field-input" id="cloud-new-pw" name="password" type="password" autocomplete="new-password" minlength="8" placeholder="At least 8 characters" required />
             </div>
-            ${cloudAuthNotice ? `<p class="help" style="color:var(--ink-soft);margin-top:4px;">${escapeHtml(cloudAuthNotice)}</p>` : ""}
+            <p id="cloud-auth-notice" class="help" style="color:var(--ink-soft);margin-top:4px;${cloudAuthNotice ? "" : "display:none;"}">${escapeHtml(cloudAuthNotice || "")}</p>
             <div class="dialog-actions" style="justify-content:flex-start;margin-top:8px;">
-              <button type="button" class="primary" data-action="cloud-complete-recovery">Update Password</button>
+              <button type="submit" class="primary" data-action="cloud-complete-recovery">Update Password</button>
             </div>
-          </div>`
+          </form>`
       : syncSt.user
       ? `<div class="cloud-sync-box">
           <div class="cloud-sync-head">
@@ -9506,7 +9507,7 @@ function renderCoachSettingsModal() {
             <button type="button" class="neutral" data-action="cloud-sign-out">Sign Out</button>
           </div>
         </div>`
-      : `<div class="cloud-sync-box">
+      : `<form id="cloud-signin-form" class="cloud-sync-box" method="post" action="/strength/login">
           <div class="cloud-sync-head">
             <b>Cloud Sync &amp; Cross-App Coach</b>
             <span class="help">Invite-only account shared with BiegaTak</span>
@@ -9514,18 +9515,18 @@ function renderCoachSettingsModal() {
           ${providerButtons ? `<div class="dialog-actions" style="justify-content:flex-start;margin:6px 0;">${providerButtons}</div>` : ""}
           <div class="form-field" style="margin-top:8px;">
             <label for="cloud-email">Email</label>
-            <input class="field-input" id="cloud-email" type="email" autocomplete="username" spellcheck="false" placeholder="athlete@example.com" />
+            <input class="field-input" id="cloud-email" name="username" type="email" autocomplete="username" spellcheck="false" placeholder="athlete@example.com" required />
           </div>
           <div class="form-field">
             <label for="cloud-password">Password</label>
-            <input class="field-input" id="cloud-password" type="password" autocomplete="current-password" placeholder="••••••••" />
+            <input class="field-input" id="cloud-password" name="password" type="password" autocomplete="current-password" placeholder="••••••••" required />
           </div>
-          ${cloudAuthNotice ? `<p class="help" style="color:var(--ink-soft);margin-top:4px;">${escapeHtml(cloudAuthNotice)}</p>` : ""}
+          <p id="cloud-auth-notice" class="help" style="color:var(--ink-soft);margin-top:4px;${cloudAuthNotice ? "" : "display:none;"}">${escapeHtml(cloudAuthNotice || "")}</p>
           <div class="dialog-actions" style="justify-content:flex-start;margin-top:8px;">
-            <button type="button" class="primary" data-action="cloud-sign-in">Sign In</button>
+            <button type="submit" class="primary" data-action="cloud-sign-in">Sign In</button>
             <button type="button" class="neutral" data-action="cloud-forgot-pw">Reset Password</button>
           </div>
-        </div>`;
+        </form>`;
 
   coachSettingsDialog.innerHTML = `
     <div class="viewer-body">
@@ -9552,6 +9553,8 @@ function renderCoachSettingsModal() {
             placeholder="AIza..."
             value="${escapeHtml(draft.geminiApiKey || "")}"
             autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
           />
           <button type="button" class="neutral" data-action="toggle-key-vis">${coachKeyVisible ? "Hide" : "Show"}</button>
           ${draft.geminiApiKey ? `<button type="button" class="neutral" data-action="clear-gemini-key">Clear</button>` : ""}
@@ -9568,6 +9571,8 @@ function renderCoachSettingsModal() {
             placeholder="sk-..."
             value="${escapeHtml(draft.deepseekApiKey || "")}"
             autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
           />
           <button type="button" class="neutral" data-action="toggle-key-vis">${coachKeyVisible ? "Hide" : "Show"}</button>
           ${draft.deepseekApiKey ? `<button type="button" class="neutral" data-action="clear-coach-key">Clear</button>` : ""}
@@ -9684,57 +9689,6 @@ coachSettingsDialog?.addEventListener("click", (ev) => {
       });
   } else if (btn.dataset.cloudOauth) {
     syncBridge.oauthLogin(btn.dataset.cloudOauth);
-  } else if (action === "cloud-sign-in") {
-    const email = $("#cloud-email", coachSettingsDialog)?.value?.trim() || "";
-    const password = $("#cloud-password", coachSettingsDialog)?.value || "";
-    cloudAuthNotice = "Signing in...";
-    renderCoachSettingsModal();
-    syncBridge
-      .login(email, password)
-      .then(() => {
-        cloudAuthNotice = null;
-        renderCoachSettingsModal();
-        render();
-        notice("Signed in & synced.");
-      })
-      .catch((err) => {
-        cloudAuthNotice = err?.message || "Sign in failed.";
-        renderCoachSettingsModal();
-      });
-  } else if (action === "cloud-accept-invite") {
-    const pw = $("#cloud-new-pw", coachSettingsDialog)?.value || "";
-    cloudAuthNotice = "Activating account...";
-    renderCoachSettingsModal();
-    syncBridge
-      .acceptInvite(cloudInviteToken, pw)
-      .then(() => {
-        cloudCallbackMode = null;
-        cloudInviteToken = "";
-        cloudAuthNotice = null;
-        renderCoachSettingsModal();
-        render();
-        notice("Account activated & synced.");
-      })
-      .catch((err) => {
-        cloudAuthNotice = err?.message || "Could not accept invite.";
-        renderCoachSettingsModal();
-      });
-  } else if (action === "cloud-complete-recovery") {
-    const pw = $("#cloud-new-pw", coachSettingsDialog)?.value || "";
-    cloudAuthNotice = "Updating password...";
-    renderCoachSettingsModal();
-    syncBridge
-      .completeRecoveryPassword(pw)
-      .then(() => {
-        cloudCallbackMode = null;
-        cloudAuthNotice = null;
-        renderCoachSettingsModal();
-        notice("Password updated.");
-      })
-      .catch((err) => {
-        cloudAuthNotice = err?.message || "Could not update password.";
-        renderCoachSettingsModal();
-      });
   } else if (action === "cloud-forgot-pw") {
     const email = $("#cloud-email", coachSettingsDialog)?.value?.trim() || "";
     if (!email) {
@@ -9813,6 +9767,86 @@ coachSettingsDialog?.addEventListener("click", (ev) => {
         ? `AI Coach connected (${getModelDisplayLabel(coachSettings)}).`
         : "Using Local Coach.",
     );
+  }
+});
+
+coachSettingsDialog?.addEventListener("submit", async (ev) => {
+  const form = ev.target?.closest?.("form");
+  if (!form) return;
+  const formId = form.id;
+  if (formId !== "cloud-signin-form" && formId !== "cloud-invite-form" && formId !== "cloud-recovery-form") {
+    return;
+  }
+  ev.preventDefault();
+  syncDraftFromModalInputs();
+
+  const noticeEl = $("#cloud-auth-notice", form);
+  const submitBtn = form.querySelector('button[type="submit"]');
+  const setInlineNotice = (msg) => {
+    cloudAuthNotice = msg || null;
+    if (noticeEl) {
+      noticeEl.textContent = msg || "";
+      noticeEl.style.display = msg ? "" : "none";
+    }
+  };
+  if (submitBtn) submitBtn.disabled = true;
+
+  try {
+    if (formId === "cloud-signin-form") {
+      const email = $("#cloud-email", form)?.value?.trim() || "";
+      const password = $("#cloud-password", form)?.value || "";
+      setInlineNotice("Signing in...");
+      const user = await syncBridge.login(email, password);
+      const resolvedEmail = user?.email || email;
+      if (resolvedEmail && password) {
+        await syncBridge.storePasswordCredential({
+          id: resolvedEmail,
+          password,
+          name: user?.name || resolvedEmail,
+        });
+      }
+      cloudAuthNotice = null;
+      renderCoachSettingsModal();
+      render();
+      notice("Signed in & synced.");
+    } else if (formId === "cloud-invite-form") {
+      const pw = $("#cloud-new-pw", form)?.value || "";
+      setInlineNotice("Activating account...");
+      const user = await syncBridge.acceptInvite(cloudInviteToken, pw);
+      const resolvedEmail = user?.email || "";
+      if (resolvedEmail && pw) {
+        await syncBridge.storePasswordCredential({
+          id: resolvedEmail,
+          password: pw,
+          name: user?.name || resolvedEmail,
+        });
+      }
+      cloudCallbackMode = null;
+      cloudInviteToken = "";
+      cloudAuthNotice = null;
+      renderCoachSettingsModal();
+      render();
+      notice("Account activated & synced.");
+    } else if (formId === "cloud-recovery-form") {
+      const pw = $("#cloud-new-pw", form)?.value || "";
+      const resolvedEmail = form.querySelector('input[name="username"]')?.value?.trim() || syncBridge.getStatus()?.user?.email || "";
+      setInlineNotice("Updating password...");
+      await syncBridge.completeRecoveryPassword(pw);
+      if (resolvedEmail && pw) {
+        await syncBridge.storePasswordCredential({
+          id: resolvedEmail,
+          password: pw,
+          name: syncBridge.getStatus()?.user?.name || resolvedEmail,
+        });
+      }
+      cloudCallbackMode = null;
+      cloudAuthNotice = null;
+      renderCoachSettingsModal();
+      notice("Password updated.");
+    }
+  } catch (err) {
+    setInlineNotice(err?.message || (formId === "cloud-signin-form" ? "Sign in failed." : "Auth update failed."));
+    if (submitBtn) submitBtn.disabled = false;
   }
 });
 
