@@ -211,6 +211,20 @@ export function composeSkillSystemPrompt(activeSkills = [], athleteSnapshot = {}
       ]
     : [];
 
+  const completedList = Array.isArray(athleteSnapshot?.completedExercises)
+    ? athleteSnapshot.completedExercises
+    : [];
+  const completedBlock = completedList.length > 0
+    ? [
+        "",
+        "## Completed Exercises & Calibration",
+        ...completedList.slice(0, 12).map(
+          (c) =>
+            `- ${c.name} (${c.id}, ${c.pattern}): ${c.completedCount}x, avg ${c.lastAvgReps != null ? `${c.lastAvgReps} reps` : c.lastAvgHoldSec != null ? `${c.lastAvgHoldSec}s` : "logged"}${c.lastLoadKg != null ? ` @ ${c.lastLoadKg}kg` : ""}${c.lastAvgRpe != null ? ` · RPE ${c.lastAvgRpe}` : ""}`,
+        ),
+      ]
+    : [];
+
   return [
     "You are Fieldwork AI Coach — a calm, supportive, evidence-based strength & movement coach.",
     "Always prioritize joint/tendon safety, clarity, and beginner friendliness.",
@@ -221,6 +235,7 @@ export function composeSkillSystemPrompt(activeSkills = [], athleteSnapshot = {}
     "## Athlete Snapshot",
     JSON.stringify(athleteSnapshot),
     ...memoryBlock,
+    ...completedBlock,
     "",
     "## Active Coaching Skills",
     skillBlock,

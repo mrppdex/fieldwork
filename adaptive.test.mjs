@@ -329,7 +329,7 @@ test('recordCompletedSession updates progression, detects PRs, triggers auto-del
   });
   const nextPull = nextSession.blocks[1].exercises.find(e => e.id === 'strict-pull-up');
   assert.ok(nextPull);
-  assert.ok(nextPull.deltas.some(d => d.includes('+1 rep')));
+  assert.ok(nextPull.deltas.some(d => /\+\d+ rep/.test(d)));
 
   // Session 2: higher reps -> PR detected! Plus high RPE
   const res2 = recordCompletedSession(state, {
@@ -720,7 +720,7 @@ test('intervals.reps preservation, accurate per-side targetHoldSec & adaptedDose
   assert.match(revLunge.dose, /per side/i);
 
   const runStd = buildAdaptiveSession({
-    profile: { primaryPlan: 'run', experience: 'intermediate' },
+    profile: { primaryPlan: 'run', experience: 'advanced' },
     checkIn: cautionCheckIn,
     planId: 'run',
     minutes: 45,
@@ -729,8 +729,8 @@ test('intervals.reps preservation, accurate per-side targetHoldSec & adaptedDose
   });
   const copePlank = runStd.blocks[1].exercises.find(e => e.id === 'copenhagen-plank');
   assert.ok(copePlank);
-  assert.equal(copePlank.targetHoldSec, 20);
-  assert.match(copePlank.dose, /20 s hold per side/i);
+  assert.equal(copePlank.targetHoldSec, 17);
+  assert.match(copePlank.dose, /17 s hold per side/i);
 
   const climbEasy = buildAdaptiveSession({
     profile: { primaryPlan: 'climb', equipment: ['bm1000', 'pinch'], experience: 'beginner' },

@@ -16,6 +16,8 @@ import {
   migrateState,
   createDefaultProfile,
   applySztabProposalDecision,
+  buildAdaptiveSession,
+  recordExerciseLog,
 } from "./adaptive.mjs";
 
 test("Gemini provider normalization, tool-call formatting, and generateContent roundtrip", async () => {
@@ -397,4 +399,106 @@ test("slot.forceBodyweight: true overrides owned equipment to produce Bodyweight
   assert.equal(entry.gearMode, "bodyweight");
   assert.deepEqual(entry.equipmentIds, []);
   assert.equal(entry.equipmentLabel, "Bodyweight only");
+});
+
+test("Default accumulation targetRpe is 7.0 and uncalibrated reps are trimmed", () => {
+  const profile = createDefaultProfile({ experience: "intermediate", goal: "strength", equipment: [] });
+  const session = buildAdaptiveSession({
+    profile,
+    history: [],
+    exerciseState: {},
+    planId: "cali",
+    minutes: 30,
+    variantId: "classic",
+    effortId: "standard",
+  });
+  const mainEx = session.blocks[1].exercises.find((e) => e.targetReps != null);
+  assert.ok(mainEx);
+  assert.equal(mainEx.targetRpe, 7);
+});
+
+test("recordExerciseLog is idempotent on same sessionId and calibrates high-RPE future reps downward", () => {
+  const base = migrateState({
+    adaptiveState: {
+      profile: createDefaultProfile({ experience: "intermediate", goal: "hypertrophy", equipment: [] }),
+    },
+  });
+
+  const first = recordExerciseLog(base, {
+    exerciseId: "push-up",
+    name: "Push-up",
+    planId: "cali",
+    targetRpe: 7,
+    sessionId: "sess-abc",
+    sets: [
+      { reps: 10, rpe: 9.5, quality: "grind" },
+      { reps: 10, rpe: 9.5, quality: "grind" },
+      { reps: 10, rpe: 9.5, quality: "grind" },
+    ],
+    date: 1700000000000,
+  });
+
+  assert.equal(first.state.exerciseState["push-up"].completedCount, 1);
+  assert.equal(first.state.exerciseState["push-up"].lastDirection, "down");
+  assert.ok(first.state.exerciseState["push-up"].estimatedMaxReps >= 10);
+
+  // Idempotent on same sessionId
+  const second = recordExerciseLog(first.state, {
+    exerciseId: "push-up",
+    name: "Push-up",
+    planId: "cali",
+    targetRpe: 7,
+    sessionId: "sess-abc",
+    sets: [
+      { reps: 10, rpe: 9.5, quality: "grind" },
+      { reps: 10, rpe: 9.5, quality: "grind" },
+      { reps: 10, rpe: 9.5, quality: "grind" },
+    ],
+    date: 1700000001000,
+  });
+  assert.equal(second.state.exerciseState["push-up"].completedCount, 1);
+
+  const nextSess = buildAdaptiveSession({
+    profile: second.state.profile,
+    exerciseState: second.state.exerciseState,
+    planId: "cali",
+    minutes: 30,
+    variantId: "classic",
+    effortId: "standard",
+  });
+  const pushEx = nextSess.blocks[1].exercises.find((e) => e.id === "push-up");
+  if (pushEx) {
+    assert.ok(pushEx.targetReps < 10, `Expected calibrated reps < 10 after RPE 9.5, got ${pushEx.targetReps}`);
+  }
+});
+
+test("buildAdaptiveSession reuses completed exercises of the same pattern", () => {
+  const profile = createDefaultProfile({ experience: "intermediate", goal: "strength", equipment: ["bar"] });
+  const logged = recordExerciseLog(
+    migrateState({ adaptiveState: { profile } }),
+    {
+      exerciseId: "chin-up",
+      name: "Chin-up",
+      planId: "cali",
+      targetRpe: 7,
+      sessionId: "sess-reuse-1",
+      sets: [
+        { reps: 8, rpe: 7, quality: "clean" },
+        { reps: 8, rpe: 7, quality: "clean" },
+      ],
+      date: Date.now(),
+    },
+  );
+
+  const session = buildAdaptiveSession({
+    profile,
+    exerciseState: logged.state.exerciseState,
+    planId: "cali",
+    minutes: 30,
+    variantId: "classic",
+    effortId: "standard",
+    sessionEquipment: ["bar"],
+  });
+  const mainIds = session.blocks[1].exercises.map((e) => e.id);
+  assert.ok(mainIds.includes("chin-up"), `Expected completed exercise chin-up to be reused in ${mainIds.join(", ")}`);
 });

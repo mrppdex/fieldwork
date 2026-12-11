@@ -27,6 +27,7 @@ import {
   buildAdaptiveSession,
   evaluateSetAutoregulation,
   recordCompletedSession,
+  recordExerciseLog,
   computeAnalytics,
   computeDashboardStats,
   getHoldStats,
@@ -2224,6 +2225,43 @@ function renderTodayView() {
                 ${fingerSpecsMarkup(activeEx)}
                 ${activeBadges ? `<div class="exercise-badges">${activeBadges}</div>` : ""}
                 ${activeEx.rationale ? `<p class="help" style="margin-top:6px;">${icon("spark", 11)} ${escapeHtml(activeEx.rationale)}</p>` : ""}
+                ${(() => {
+                  const exHist = state.exerciseState?.[activeEx.id];
+                  const lastMetric = exHist?.lastAvgReps != null
+                    ? `${exHist.lastAvgReps} reps`
+                    : exHist?.lastAvgHoldSec != null
+                      ? `${exHist.lastAvgHoldSec}s`
+                      : null;
+                  const lastLoad = exHist?.lastLoadKg != null ? ` @ ${exHist.lastLoadKg} kg` : "";
+                  const lastRpe = exHist?.lastAvgRpe != null ? ` · RPE ${exHist.lastAvgRpe}` : "";
+                  const lastSummaryHtml = exHist && (lastMetric || exHist.lastAvgRpe != null)
+                    ? `<p class="help" style="margin-top:4px;font-size:0.78rem;"><b>Last logged:</b> ${escapeHtml(lastMetric || "Logged")}${escapeHtml(lastLoad)}${escapeHtml(lastRpe)}</p>`
+                    : "";
+                  const isHoldEx = activeEx.unit === "seconds" || (activeEx.targetHoldSec != null && activeEx.targetReps == null);
+                  const defSets = Number(activeEx.targetSets || activeEx.intervals?.sets || 3);
+                  const defVal = isHoldEx ? Number(activeEx.targetHoldSec || activeEx.intervals?.workSec || 20) : Number(activeEx.targetReps || 8);
+                  const defLoad = activeEx.recommendedLoadKg ?? activeEx.loadKg ?? exHist?.lastLoadKg ?? "";
+                  const defRpe = activeEx.targetRpe ?? 7;
+                  return `${lastSummaryHtml}
+                  <details class="inline-log-drawer" style="margin-top:8px;">
+                    <summary class="tiny-btn" style="display:inline-flex;cursor:pointer;">Log Exercise</summary>
+                    <div class="inline-log-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;margin-top:8px;">
+                      <label class="help" style="display:flex;flex-direction:column;gap:2px;">Sets
+                        <input type="number" class="field-input" id="inline-log-sets" min="1" max="12" value="${defSets}" style="width:64px;" />
+                      </label>
+                      <label class="help" style="display:flex;flex-direction:column;gap:2px;">${isHoldEx ? "Hold (s)" : "Reps"}
+                        <input type="number" class="field-input" id="inline-log-val" min="1" max="200" value="${defVal}" style="width:76px;" data-is-hold="${isHoldEx ? "1" : "0"}" />
+                      </label>
+                      <label class="help" style="display:flex;flex-direction:column;gap:2px;">Load (kg)
+                        <input type="number" class="field-input" id="inline-log-load" step="0.5" placeholder="opt" value="${defLoad !== "" && defLoad != null ? escapeHtml(String(defLoad)) : ""}" style="width:76px;" />
+                      </label>
+                      <label class="help" style="display:flex;flex-direction:column;gap:2px;">RPE
+                        <input type="number" class="field-input" id="inline-log-rpe" min="5" max="10" step="0.5" value="${defRpe}" style="width:68px;" />
+                      </label>
+                      <button type="button" class="tiny-btn primary" data-action="save-inline-exercise-log" data-ex-id="${escapeHtml(activeEx.id)}">Save Exercise Log</button>
+                    </div>
+                  </details>`;
+                })()}
               </div>
               <div class="active-station-actions">
                 <button type="button" class="neutral" data-action="open-active-demo">${icon("play", 13)} 3D Demo</button>
@@ -2617,6 +2655,7 @@ function saveProfileFromForm(form) {
     updatedAt: Date.now(),
   });
 
+  const prevExperience = state.profile.experience;
   state = {
     ...state,
     profile: updated,
@@ -2624,10 +2663,12 @@ function saveProfileFromForm(form) {
   };
   sessionPlanId = updated.primaryPlan;
   sessionMinutes = updated.sessionMinutes;
-  setEffortAndSyncScale(
-    EXPERIENCE_TIERS.find((t) => t.id === updated.experience)?.defaultEffort ??
-      sessionEffort,
-  );
+  if (updated.experience !== prevExperience) {
+    setEffortAndSyncScale(
+      EXPERIENCE_TIERS.find((t) => t.id === updated.experience)?.defaultEffort ??
+        sessionEffort,
+    );
+  }
   if (hasEquipmentInputs) {
     sessionEquipment = [...updated.equipment];
     sessionGearMode = sessionEquipment.length ? "equipment" : "bodyweight";
@@ -4185,7 +4226,7 @@ function createInitialSetsForExercise(ex) {
     Boolean(ex.loadEquipment) ||
     ex.gear?.startsWith("Beastmaker") ||
     isPinchExercise(ex);
-  const defaultRpe = ex.idx === 0 ? 3 : ex.idx === 2 ? 2 : (ex.targetRpe ? Math.round(ex.targetRpe * 2) / 2 : 7.5);
+  const defaultRpe = ex.idx === 0 ? 3 : ex.idx === 2 ? 2 : (ex.targetRpe ? Math.round(ex.targetRpe * 2) / 2 : 7);
   return Array.from({ length: count }, () => ({
     reps: isHold ? null : (ex.targetReps ?? 8),
     holdSec: isHold ? (ex.targetHoldSec ?? 20) : null,
@@ -5223,7 +5264,7 @@ function renderStageBottomHTML(a, e) {
           <div class="rep-target-value">${targetReps} <small>REPS${e.bothSides ? "/SIDE" : ""}</small></div>
           <span class="timer-phase">SET ${activeSetIdx + 1} OF ${sets.length}</span>
         </div>
-        <span class="help">${activeSet?.loadKg != null && activeSet.loadKg !== 0 ? `${activeSet.loadKg > 0 ? `+${activeSet.loadKg}` : activeSet.loadKg} kg · ` : ""}${e.bothSides ? "Swap sides (L + R) · " : ""}Target RPE ${activeSet?.rpe ?? e.targetRpe ?? 7.5}</span>
+        <span class="help">${activeSet?.loadKg != null && activeSet.loadKg !== 0 ? `${activeSet.loadKg > 0 ? `+${activeSet.loadKg}` : activeSet.loadKg} kg · ` : ""}${e.bothSides ? "Swap sides (L + R) · " : ""}Target RPE ${activeSet?.rpe ?? e.targetRpe ?? 7}</span>
       </div>
       <div class="timer-controls">
         ${renderTimerControlsHTML(a, e)}
@@ -5766,7 +5807,7 @@ function renderActionControlColHTML(a, e) {
   const doseField = isHold ? "holdSec" : "reps";
   const targetDoseVal = isHold ? (e.targetHoldSec ?? 20) : (e.targetReps ?? 8);
   const curDoseVal = isHold ? (editSet?.holdSec ?? targetDoseVal) : (editSet?.reps ?? targetDoseVal);
-  const defaultTargetRpe = e.targetRpe ?? (e.idx === 0 ? 3 : e.idx === 2 ? 2 : 7.5);
+  const defaultTargetRpe = e.targetRpe ?? (e.idx === 0 ? 3 : e.idx === 2 ? 2 : 7);
   const curRpe = editSet?.rpe ?? defaultTargetRpe;
   const curPain = editSet?.quality === "pain";
   const curLoadKg = editSet?.loadKg ?? 0;
@@ -6561,6 +6602,32 @@ playerDialog.addEventListener("keydown", (ev) => {
   playerDialog.querySelector(`.dial-viewport[data-dial-viewport="${si}:${field}"]`)?.focus({ preventScroll: true });
 });
 
+function checkpointPlayerExerciseLog(a, ex, loggedSets) {
+  if (!a || !ex || !Array.isArray(loggedSets) || loggedSets.length === 0) return;
+  const sid = a.sessionId || String(a.startedAt || Date.now());
+  a.sessionId = sid;
+  const res = recordExerciseLog(state, {
+    exerciseId: ex.id,
+    name: ex.name,
+    planId: a.session?.planId || sessionPlanId,
+    blockIdx: ex.idx ?? 1,
+    loadEquipment: ex.loadEquipment || null,
+    availableLoadsKg: Array.isArray(ex.availableLoadsKg) ? ex.availableLoadsKg : null,
+    targetRpe: ex.targetRpe ?? 7,
+    sets: loggedSets.map(({ reps, holdSec, loadKg, rpe, quality }) => ({
+      reps,
+      holdSec,
+      loadKg,
+      rpe,
+      quality,
+    })),
+    sessionId: sid,
+    date: Date.now(),
+  });
+  state = res.state;
+  writeStorage("adaptive.v2", state);
+}
+
 playerDialog.addEventListener("click", async (ev) => {
   const btn = ev.target.closest("button");
   if (!btn || !activePlayer) return;
@@ -7087,7 +7154,7 @@ playerDialog.addEventListener("click", async (ev) => {
               targetSets: added.exercise.targetSets ?? parsedAdd.targetSets,
               targetReps: added.exercise.targetReps !== undefined ? added.exercise.targetReps : parsedAdd.targetReps,
               targetHoldSec: added.exercise.targetHoldSec !== undefined ? added.exercise.targetHoldSec : parsedAdd.targetHoldSec,
-              targetRpe: added.exercise.targetRpe ?? (blkIdx === 1 ? 7.5 : 6),
+              targetRpe: added.exercise.targetRpe ?? (blkIdx === 1 ? 7 : 6),
               pattern: added.exercise.pattern || parsedAdd.profile?.pattern || EXERCISE_PROFILES[added.exercise.id]?.pattern || "mobility",
               restSec: added.exercise.restSec ?? parsedAdd.restSec ?? 60,
             };
@@ -7508,6 +7575,7 @@ playerDialog.addEventListener("click", async (ev) => {
       const ex = a.exercises[a.i];
       const loggedSets = a.setsByIdx[a.i].filter((s) => s.logged);
       a.autoreg[a.i] = loggedSets.length ? evaluateSetAutoregulation(ex, loggedSets) : null;
+      if (loggedSets.length) checkpointPlayerExerciseLog(a, ex, loggedSets);
       savePlayerDraft();
       if (st.logged && a.mode !== "done" && a.autoreg[a.i]?.status !== "stop_pain") {
         const restDur = a.autoreg[a.i]?.nextSetTarget?.restSec || ex.restSec || 60;
@@ -7540,6 +7608,7 @@ playerDialog.addEventListener("click", async (ev) => {
       const ex = a.exercises[a.i];
       const loggedSets = sets.filter((s) => s.logged);
       a.autoreg[a.i] = loggedSets.length ? evaluateSetAutoregulation(ex, loggedSets) : null;
+      if (loggedSets.length) checkpointPlayerExerciseLog(a, ex, loggedSets);
       savePlayerDraft();
       const allLogged = sets.every((s) => s.logged);
       if (a.autoreg[a.i]?.status !== "stop_pain") {
@@ -7616,6 +7685,7 @@ playerDialog.addEventListener("click", async (ev) => {
     });
 
     const payload = {
+      id: a.sessionId || String(a.startedAt || Date.now()),
       plan: a.session.planId,
       climbFocus: a.session.climbFocus || "full",
       variantId: a.session.variantId,
@@ -8294,6 +8364,36 @@ main.addEventListener("click", (ev) => {
   } else if (d.action === "dismiss-memory-candidate" && d.memoryId) {
     pendingMemoryCandidates = pendingMemoryCandidates.filter((c) => c.id !== d.memoryId);
     render();
+  } else if (d.action === "save-inline-exercise-log" && d.exId) {
+    const setsCount = Math.max(1, Math.min(12, Math.round(Number($("#inline-log-sets", main)?.value || 3))));
+    const valEl = $("#inline-log-val", main);
+    const isHold = valEl?.dataset.isHold === "1";
+    const valNum = Math.max(1, Math.round(Number(valEl?.value || (isHold ? 20 : 8))));
+    const loadRaw = $("#inline-log-load", main)?.value?.trim();
+    const loadNum = loadRaw !== "" && loadRaw != null && Number.isFinite(Number(loadRaw)) ? Number(loadRaw) : null;
+    const rpeNum = Math.max(5, Math.min(10, Number($("#inline-log-rpe", main)?.value || 7)));
+    const activeEx = currentStations.find((s) => s.id === d.exId) || getExerciseById(d.exId);
+    const sets = Array.from({ length: setsCount }, () => ({
+      ...(isHold ? { holdSec: valNum } : { reps: valNum }),
+      ...(loadNum != null ? { loadKg: loadNum } : {}),
+      rpe: rpeNum,
+      quality: rpeNum >= 9 ? "grind" : "clean",
+    }));
+    const res = recordExerciseLog(state, {
+      exerciseId: d.exId,
+      name: activeEx?.name || d.exId,
+      planId: sessionPlanId,
+      blockIdx: activeEx?.blockIdx ?? 1,
+      loadEquipment: activeEx?.loadEquipment || null,
+      availableLoadsKg: Array.isArray(activeEx?.availableLoadsKg) ? activeEx.availableLoadsKg : null,
+      targetRpe: activeEx?.targetRpe ?? 7,
+      sets,
+      date: Date.now(),
+    });
+    state = res.state;
+    persistState();
+    render();
+    notice(res.change?.summary ? `Logged ${activeEx?.name || d.exId}: ${res.change.summary}` : "Exercise logged.");
   } else if (d.action === "delete-coach-memory" && d.memoryId) {
     deleteCoachMemory(d.memoryId);
     render();
@@ -9177,7 +9277,9 @@ export function mergeFieldworkLocalAndRemote(local, remote) {
 
   const exerciseState = { ...(remote.adaptive?.exerciseState || {}) };
   for (const [k, v] of Object.entries(local.adaptive?.exerciseState || {})) {
-    if (!exerciseState[k] || Number(v?.lastDate || 0) >= Number(exerciseState[k]?.lastDate || 0)) {
+    const vTs = Math.max(Number(v?.lastDate || 0), Number(v?.updatedAt || 0));
+    const curTs = Math.max(Number(exerciseState[k]?.lastDate || 0), Number(exerciseState[k]?.updatedAt || 0));
+    if (!exerciseState[k] || vTs >= curTs) {
       exerciseState[k] = v;
     }
   }

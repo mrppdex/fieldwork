@@ -2710,6 +2710,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
         plan: 'cali',
         minutes: 25,
         gear: [],
+        effort: 'hard',
         includedBlocks: [false, true, false],
       },
     });
@@ -2991,6 +2992,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
         plan: 'cali',
         minutes: 30,
         gear: ['box'],
+        effort: 'hard',
       },
     });
     try {
@@ -3105,6 +3107,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
         plan: 'cali',
         minutes: 30,
         gear: ['box'],
+        effort: 'hard',
       },
     });
     try {
@@ -3142,6 +3145,8 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       if (boxCb) boxCb.checked = false;
       const planSelect = modalForm.querySelector('select[name="primaryPlan"]');
       if (planSelect) planSelect.value = 'run';
+      const expSelect = modalForm.querySelector('select[name="experience"]');
+      if (expSelect) expSelect.value = 'advanced';
       modalForm.dispatchEvent({ type: 'submit', preventDefault() {} });
 
       const afterModalTitles = todayTitles();
@@ -3155,6 +3160,8 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       assert.ok(progForm, '#program-profile-form must render on #program');
       const progPlanSelect = progForm.querySelector('select[name="primaryPlan"]');
       if (progPlanSelect) progPlanSelect.value = 'run';
+      const progExpSelect = progForm.querySelector('select[name="experience"]');
+      if (progExpSelect) progExpSelect.value = 'advanced';
       progForm.dispatchEvent({ type: 'submit', preventDefault() {} });
       app.setHash('#today');
       const afterProgTitles = todayTitles();
@@ -3556,6 +3563,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
         plan: 'cali',
         minutes: 35,
         gear: ['box'],
+        effort: 'hard',
       },
     });
     try {
@@ -3600,6 +3608,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
         plan: 'cali',
         minutes: 35,
         gear: ['box'],
+        effort: 'hard',
       },
     });
     try {

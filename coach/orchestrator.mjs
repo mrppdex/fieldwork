@@ -24,6 +24,7 @@ import {
   generateMesocycle,
   buildAdaptiveSession,
   parseSetsAndTargetsFromDose,
+  summarizeCompletedExercises,
 } from "../adaptive.mjs";
 import { getExerciseById, plans, equipment } from "../engine.mjs";
 import { normalizeFieldworkSessionToLoadEvent } from "./crossApp.mjs";
@@ -648,7 +649,8 @@ export async function proposeFieldworkMicrocycle(directive = {}, fieldworkState 
     }
 
     const minutes = Math.max(15, Math.min(90, Number(slot.minutes || alignedProfile.sessionMinutes || 30)));
-    const variantId = nearKeyRun ? "classic" : i % 2 === 0 ? "classic" : "variety";
+    const hasCompletedEx = Object.keys(extracted.exerciseState || {}).length > 0;
+    const variantId = nearKeyRun || hasCompletedEx ? "classic" : i % 2 === 0 ? "classic" : "variety";
     const effortId =
       slot.intensity === "easy" || slot.intensity === "recovery"
         ? "easy"
@@ -720,6 +722,7 @@ export async function proposeFieldworkMicrocycle(directive = {}, fieldworkState 
           prs: extracted.prs,
           exerciseState: extracted.exerciseState,
           coachMemories: extracted.coachMemories,
+          completedExercises: summarizeCompletedExercises(extracted.exerciseState),
         },
         memories: extracted.coachMemories,
         checkIn: extracted.checkIn,

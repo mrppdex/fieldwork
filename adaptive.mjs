@@ -53,7 +53,7 @@ export const TRAINING_GOALS = [
     name: 'Max Strength',
     description: 'Prioritize force output, lower reps, longer rests, and heavier progressions.',
     repRange: [3, 8],
-    rirTarget: 2,
+    rirTarget: 3,
     restScale: 1.15,
   },
   {
@@ -61,7 +61,7 @@ export const TRAINING_GOALS = [
     name: 'Muscle & Capacity',
     description: 'Higher volume sets with controlled tempo to build tissue resilience and muscle.',
     repRange: [8, 15],
-    rirTarget: 2,
+    rirTarget: 3,
     restScale: 1.0,
   },
   {
@@ -69,7 +69,7 @@ export const TRAINING_GOALS = [
     name: 'Strength Endurance',
     description: 'Sustain high-quality output under fatigue with shorter rests and repeaters.',
     repRange: [10, 18],
-    rirTarget: 2,
+    rirTarget: 3,
     restScale: 0.9,
   },
   {
@@ -77,7 +77,7 @@ export const TRAINING_GOALS = [
     name: 'Skill & Control',
     description: 'High-quality neural practice with generous recovery and crisp movement standards.',
     repRange: [4, 8],
-    rirTarget: 3,
+    rirTarget: 4,
     restScale: 1.1,
   },
 ];
@@ -87,21 +87,21 @@ export const EXPERIENCE_TIERS = [
     id: 'beginner',
     name: 'Foundation',
     description: 'Building consistent movement patterns and joint tolerance.',
-    defaultEffort: 'standard',
+    defaultEffort: 'easy',
     weeklyCap: 4,
   },
   {
     id: 'intermediate',
     name: 'Intermediate',
     description: 'Comfortable with core progressions and structured waves.',
-    defaultEffort: 'hard',
+    defaultEffort: 'standard',
     weeklyCap: 5,
   },
   {
     id: 'advanced',
     name: 'Advanced',
     description: 'High training age, ready for heavy hangs, strict lifts, and autoregulation.',
-    defaultEffort: 'advanced',
+    defaultEffort: 'hard',
     weeklyCap: 6,
   },
 ];
@@ -136,7 +136,7 @@ export const MESOCYCLE_PHASES = {
     id: 'accumulation',
     name: 'Accumulation',
     volumeFactor: 1.0,
-    intensityRpeTarget: 7.5,
+    intensityRpeTarget: 7.0,
     rirTarget: 3,
     focusNote: 'Build work capacity and crisp technique with moderate reserve.',
   },
@@ -144,16 +144,16 @@ export const MESOCYCLE_PHASES = {
     id: 'intensification',
     name: 'Intensification',
     volumeFactor: 0.95,
-    intensityRpeTarget: 8.2,
-    rirTarget: 2,
+    intensityRpeTarget: 7.5,
+    rirTarget: 2.5,
     focusNote: 'Push load, edge difficulty, or harder progressions while keeping form sharp.',
   },
   peak: {
     id: 'peak',
     name: 'Peak & Benchmark',
     volumeFactor: 0.85,
-    intensityRpeTarget: 8.8,
-    rirTarget: 1,
+    intensityRpeTarget: 8.0,
+    rirTarget: 2,
     focusNote: 'Express top-end strength and test benchmarks before deloading.',
   },
   deload: {
@@ -1260,10 +1260,25 @@ export function migrateState({ setup, sessions, adaptiveState } = {}) {
       if (!(k in Object.prototype) && (getExerciseProfile(k) || getExerciseById(k)) && v && typeof v === 'object' && !Array.isArray(v)) {
         exerciseState[k] = {
           ...v,
+          exerciseId: typeof v.exerciseId === 'string' && v.exerciseId ? v.exerciseId : k,
           repAdjustment: finiteNum(v.repAdjustment, 0),
           holdAdjustmentSec: finiteNum(v.holdAdjustmentSec, 0),
           loadAdjustmentKg: finiteNum(v.loadAdjustmentKg, 0),
           lastLoadKg: finiteNum(v.lastLoadKg, null),
+          completedCount: finiteNum(v.completedCount, 0),
+          lastDate: finiteNum(v.lastDate, finiteNum(v.updatedAt, null)),
+          updatedAt: finiteNum(v.updatedAt, finiteNum(v.lastDate, null)),
+          lastAvgReps: finiteNum(v.lastAvgReps, null),
+          lastMaxReps: finiteNum(v.lastMaxReps, null),
+          lastAvgHoldSec: finiteNum(v.lastAvgHoldSec, null),
+          lastMaxHoldSec: finiteNum(v.lastMaxHoldSec, null),
+          lastAvgRpe: finiteNum(v.lastAvgRpe, null),
+          lastTargetRpe: finiteNum(v.lastTargetRpe, null),
+          estimatedMaxReps: finiteNum(v.estimatedMaxReps, null),
+          estimatedMaxHoldSec: finiteNum(v.estimatedMaxHoldSec, null),
+          hadPain: Boolean(v.hadPain),
+          plansUsed: Array.isArray(v.plansUsed) ? v.plansUsed.filter((p) => typeof p === 'string') : [],
+          lastSetLogs: Array.isArray(v.lastSetLogs) ? v.lastSetLogs.slice(0, 8) : [],
         };
       }
     }
@@ -2288,7 +2303,11 @@ export function buildAdaptiveSession({
 
   const combinedVolumeScale = clamp(volumeFactor * readiness.modifiers.volumeScale, 0.55, 1.15);
   const goalMeta = TRAINING_GOALS.find(g => g.id === profile.goal) ?? TRAINING_GOALS[0];
-  const baseRir = clamp(Math.round(((phase.rirTarget + goalMeta.rirTarget) / 2) + readiness.modifiers.rirOffset), 1, 5);
+  const baseRir = clamp(
+    roundHalf(((phase.rirTarget + goalMeta.rirTarget) / 2) + readiness.modifiers.rirOffset),
+    phase.id === 'accumulation' ? 3 : 1.5,
+    5,
+  );
   const totalMaxHangKg = bw + (profile.benchmarks.maxHang10sAddedKg || 0);
 
   const enrichedBlocks = baseBlocks.map((blk, blockIdx) => {
@@ -2344,6 +2363,14 @@ export function buildAdaptiveSession({
         const minRestFloor = applyScaleMultipliers && requestedScalePct !== 0 && doseEnvelope?.minRestSec > 0 ? doseEnvelope.minRestSec : 20;
         restSec = Math.max(20, minRestFloor, scaled);
       }
+
+      const rawRir = isMainBlock
+        ? baseRir + (applyScaleMultipliers && requestedScalePct !== 0 ? exScaleAdj.rirDelta : 0)
+        : 4;
+      const targetRir = isMainBlock && applyScaleMultipliers && requestedScalePct !== 0 && !isDeload && doseEnvelope?.rirRange
+        ? clamp(roundHalf(rawRir), doseEnvelope.rirRange[0], doseEnvelope.rirRange[1])
+        : clamp(roundHalf(rawRir), 0, 5);
+      const targetRpe = clamp(Number((10 - targetRir).toFixed(1)), 5, 9.5);
 
       if (isMainBlock) {
         // Adjust set count for standalone (non-superset-step) exercises
@@ -2424,16 +2451,49 @@ export function buildAdaptiveSession({
             rationaleParts.push(`Week ${weekNumber} wave progression (+${waveBonusKg} kg toward ${chosenGrade} target).`);
           }
         } else if (exProfile.unit === 'reps' && targetReps != null) {
-          // Apply progressive overload from exerciseState without mutating max_strength into junk volume
+          // Calibrate reps from estimatedMaxReps if available, otherwise trim uncalibrated catalog defaults
+          const estMaxReps = finiteNum(exHistoryState?.estimatedMaxReps, null);
+          const prevAvgReps = finiteNum(exHistoryState?.lastAvgReps, null);
           const repDelta = finiteNum(exHistoryState?.repAdjustment, 0);
-          if (repDelta !== 0 && !isDeload) {
-            targetReps = Math.max(2, targetReps + repDelta);
-            deltas.push(`${repDelta > 0 ? '+' : ''}${repDelta} rep${Math.abs(repDelta) === 1 ? '' : 's'}`);
-            rationaleParts.push(
-              repDelta > 0
-                ? `Progressed by +${repDelta} reps after hitting previous target with reps in reserve.`
-                : `Eased target by ${repDelta} reps after high RPE in your last session.`,
+          if (estMaxReps != null && estMaxReps > 0) {
+            let calibrated = Math.max(
+              2,
+              Math.round(estMaxReps - targetRir) + (exHistoryState.lastDirection === 'up' && !isDeload ? 1 : 0),
             );
+            if (
+              exHistoryState.lastDirection === 'up' &&
+              prevAvgReps != null &&
+              !isDeload &&
+              exMeta?.primaryStimulus !== 'max_strength'
+            ) {
+              calibrated = Math.max(calibrated, Math.round(prevAvgReps) + 1);
+            }
+            if (calibrated !== targetReps) {
+              const diff = calibrated - targetReps;
+              deltas.push(diff === 1 ? '+1 rep' : `${diff > 0 ? '+' : ''}${diff} reps`);
+              rationaleParts.push(
+                diff > 0
+                  ? `Calibrated to ${calibrated} reps from your logged RPE & estimated max (${estMaxReps.toFixed(1)} reps).`
+                  : `Calibrated to ${calibrated} reps to keep strain around target RPE ${targetRpe}.`,
+              );
+              targetReps = calibrated;
+            } else if (exHistoryState.lastDirection === 'up' && !isDeload) {
+              deltas.push('+1 rep');
+              rationaleParts.push(`Progressed to ${calibrated} reps after hitting previous target with reps in reserve.`);
+            }
+          } else {
+            if (prevAvgReps == null && !isFixedClock && targetReps >= 6) {
+              targetReps = Math.max(3, Math.round(targetReps * 0.82));
+            }
+            if (repDelta !== 0 && !isDeload) {
+              targetReps = Math.max(2, targetReps + repDelta);
+              deltas.push(`${repDelta > 0 ? '+' : ''}${repDelta} rep${Math.abs(repDelta) === 1 ? '' : 's'}`);
+              rationaleParts.push(
+                repDelta > 0
+                  ? `Progressed by +${repDelta} reps after hitting previous target with reps in reserve.`
+                  : `Eased target by ${repDelta} reps after high RPE in your last session.`,
+              );
+            }
           }
           if (isDeload) {
             const deloadReps = Math.max(2, Math.round(targetReps * 0.8));
@@ -2503,15 +2563,31 @@ export function buildAdaptiveSession({
             targetLoadKg = roundHalf(prevLoadKg + (isDeload ? 0 : repLoadAdj));
           }
         } else if (exProfile.unit === 'seconds' && targetHoldSec != null) {
+          const estMaxHold = finiteNum(exHistoryState?.estimatedMaxHoldSec, null);
+          const prevAvgHold = finiteNum(exHistoryState?.lastAvgHoldSec, null);
           const holdDelta = finiteNum(exHistoryState?.holdAdjustmentSec, 0);
-          if (holdDelta !== 0 && !isDeload) {
-            targetHoldSec = Math.max(5, targetHoldSec + holdDelta);
-            deltas.push(`${holdDelta > 0 ? '+' : ''}${holdDelta} s`);
-            rationaleParts.push(
-              holdDelta > 0
-                ? `Extended hold by +${holdDelta} s based on previous clean sets.`
-                : `Shortened hold by ${Math.abs(holdDelta)} s to restore quality.`,
-            );
+          if (estMaxHold != null && estMaxHold > 0) {
+            const holdNudge = exHistoryState.lastDirection === 'up' && !isDeload ? 3 : exHistoryState.lastDirection === 'down' ? -3 : 0;
+            const calibratedHold = Math.max(5, Math.round(estMaxHold / (1 + 0.1 * targetRir)) + holdNudge);
+            if (calibratedHold !== targetHoldSec) {
+              const diff = calibratedHold - targetHoldSec;
+              deltas.push(`${diff > 0 ? '+' : ''}${diff} s`);
+              rationaleParts.push(`Calibrated hold to ${calibratedHold} s from your logged RPE & capacity.`);
+              targetHoldSec = calibratedHold;
+            }
+          } else {
+            if (prevAvgHold == null && !isFixedClock && targetHoldSec >= 15) {
+              targetHoldSec = Math.max(8, Math.round(targetHoldSec * 0.85));
+            }
+            if (holdDelta !== 0 && !isDeload) {
+              targetHoldSec = Math.max(5, targetHoldSec + holdDelta);
+              deltas.push(`${holdDelta > 0 ? '+' : ''}${holdDelta} s`);
+              rationaleParts.push(
+                holdDelta > 0
+                  ? `Extended hold by +${holdDelta} s based on previous clean sets.`
+                  : `Shortened hold by ${Math.abs(holdDelta)} s to restore quality.`,
+              );
+            }
           }
           if (isDeload) {
             targetHoldSec = Math.max(5, Math.round(targetHoldSec * 0.8));
@@ -2522,14 +2598,6 @@ export function buildAdaptiveSession({
           deltas.push(`+${restSec - parsed.restSec} s rest`);
         }
       }
-
-      const rawRir = isMainBlock
-        ? baseRir + (applyScaleMultipliers && requestedScalePct !== 0 ? exScaleAdj.rirDelta : 0)
-        : 4;
-      const targetRir = isMainBlock && applyScaleMultipliers && requestedScalePct !== 0 && !isDeload && doseEnvelope?.rirRange
-        ? clamp(Math.round(rawRir), doseEnvelope.rirRange[0], doseEnvelope.rirRange[1])
-        : clamp(Math.round(rawRir), 0, 5);
-      const targetRpe = clamp(Number((10 - targetRir).toFixed(1)), 5, 9.5);
 
       // Synchronize structured intervals through scaling/swaps and enforce slot clock budget
       let syncedIntervals;
@@ -2619,7 +2687,7 @@ export function buildAdaptiveSession({
 
       // Update dose string cleanly when adapted on main block, or sync rest text when restSec shifted
       let adaptedDose = current.dose;
-      if (isMainBlock && (swapped || deltas.length > 0)) {
+      if (isMainBlock && (swapped || deltas.length > 0 || targetReps !== parsed.targetReps || targetHoldSec !== parsed.targetHoldSec)) {
         if (exProfile.unit === 'kg_hang') {
           const loadLabel = targetLoadKg != null
             ? (targetLoadKg >= 0 ? `+${targetLoadKg} kg` : `${targetLoadKg} kg assisted`)
@@ -2822,6 +2890,48 @@ export function buildAdaptiveSession({
                 deltas.push(stepDelta > 0 ? 'Progression +1' : 'Regression -1');
                 rationaleParts.push(reason);
               }
+            }
+          }
+        }
+      }
+
+      if (isMainBlock && !manuallySwapped && !swapped && !['amrap', 'emom', 'tabata'].includes(blk.format)) {
+        const curProf = getExerciseProfile(current.id);
+        const curPattern = curProf?.pattern;
+        const alreadyCompleted = Boolean(own(exerciseState, current.id));
+        if (!alreadyCompleted && curPattern && curPattern !== 'mobility' && current.id !== 'bm-ramp-hang') {
+          const candidates = Object.entries(exerciseState)
+            .filter(([exId, st]) => {
+              if (!exId || (exId in Object.prototype) || exId === 'bm-ramp-hang' || usedIds.has(exId)) return false;
+              if (!st || typeof st !== 'object' || st.hadPain || st.lastDirection === 'swap') return false;
+              if (!(Number(st.completedCount || 0) > 0 || st.lastDate != null)) return false;
+              const meta = getExerciseById(exId);
+              const prof = getExerciseProfile(exId);
+              if (!meta || !prof || prof.pattern !== curPattern || prof.pattern === 'mobility') return false;
+              if (!hasEquipmentFor(exId, activeEquipment)) return false;
+              if (heavyFingerBlocked && HEAVY_FINGER_IDS.has(exId)) return false;
+              if ((fingerGuarded || fingerFlagged) && HANG_DRILL_IDS.has(exId)) return false;
+              if ((prof.stressZones || []).some((z) => (checkIn.soreness?.[z] || 0) >= 2)) return false;
+              if (Array.isArray(meta.plans) && meta.plans.length > 0 && !meta.plans.includes(chosenPlanId)) {
+                if (!(chosenPlanId === 'climb' && chosenClimbFocus === 'full')) return false;
+              }
+              return true;
+            })
+            .sort(([, a], [, b]) => {
+              const dtDiff = Math.max(Number(b.lastDate || 0), Number(b.updatedAt || 0)) - Math.max(Number(a.lastDate || 0), Number(a.updatedAt || 0));
+              if (dtDiff !== 0) return dtDiff;
+              return Number(b.completedCount || 0) - Number(a.completedCount || 0);
+            });
+          if (candidates.length > 0) {
+            const [bestId] = candidates[0];
+            const bestMeta = getExerciseById(bestId);
+            if (bestMeta) {
+              usedIds.add(bestId);
+              current = applySwappedExerciseMeta(current, bestMeta, boardName, chosenGrade, bw, swapMetaOpts);
+              swapped = true;
+              swapReason = 'Prioritized your completed exercise for consistent progression.';
+              deltas.push('Completed exercise');
+              rationaleParts.push(swapReason);
             }
           }
         }
@@ -3169,6 +3279,343 @@ function formatBenchmarkTime(sec, roundsCompleted = null) {
   return roundsCompleted ? `${timeStr} (${roundsCompleted} rds)` : timeStr;
 }
 
+function applyExerciseLogToState({
+  nextExState,
+  nextPrs,
+  state,
+  ex,
+  now,
+  sessionRpe = 7.0,
+  sessionPlanId = null,
+  sessionId = null,
+}) {
+  if (!ex || typeof ex.id !== 'string' || !ex.id || !Array.isArray(ex.sets) || ex.sets.length === 0) {
+    return null;
+  }
+  const prof = getExerciseProfile(ex.id) ?? { unit: 'reps', pattern: 'mobility', metabolicWeight: 1.0 };
+  const catalogItem = getExerciseById(ex.id);
+  const exName = ex.name || catalogItem?.name || ex.id;
+  const validSets = ex.sets.filter((s) => s && typeof s === 'object');
+  if (!validSets.length) return null;
+
+  const hadPain = validSets.some((s) => s.quality === 'pain');
+  const rpeValues = validSets.map((s) => finiteNum(s.rpe, null)).filter((v) => v != null);
+  const avgRpe = rpeValues.length ? rpeValues.reduce((a, b) => a + b, 0) / rpeValues.length : (sessionRpe ?? 7.0);
+
+  const repValues = validSets.map((s) => finiteNum(s.reps, null)).filter((v) => v != null && v > 0);
+  const holdValues = validSets.map((s) => finiteNum(s.holdSec, null)).filter((v) => v != null && v > 0);
+  const avgReps = repValues.length ? Number((repValues.reduce((a, b) => a + b, 0) / repValues.length).toFixed(1)) : null;
+  const maxReps = repValues.length ? Math.max(...repValues) : 0;
+  const avgHoldSec = holdValues.length ? Math.round(holdValues.reduce((a, b) => a + b, 0) / holdValues.length) : null;
+  const maxHold = holdValues.length ? Math.max(...holdValues) : 0;
+  const loads = validSets.map((s) => finiteNum(s.loadKg, null)).filter((v) => v != null);
+  const maxLoad = loads.length ? Math.max(...loads) : null;
+
+  const bw = state.profile?.benchmarks?.bodyweightKg || 70;
+  const bestE1RM = maxLoad != null && maxReps > 0
+    ? estimateE1RM(bw + maxLoad, maxReps)
+    : maxLoad != null && prof.unit === 'kg_hang'
+      ? roundHalf(bw + maxLoad)
+      : null;
+
+  let newPR = null;
+  const canPersistId = !(ex.id in Object.prototype) && Boolean(getExerciseProfile(ex.id) || catalogItem);
+  const prevPR = own(nextPrs, ex.id) ?? null;
+  if (prof.unit === 'kg_hang' && maxLoad != null) {
+    if (!prevPR || maxLoad > prevPR.value) {
+      const pr = {
+        exerciseId: ex.id,
+        exerciseName: exName,
+        metric: 'loadKg',
+        value: maxLoad,
+        previousValue: prevPR?.value ?? null,
+        unit: 'kg',
+        date: now,
+        label: `${maxLoad >= 0 ? '+' : ''}${maxLoad} kg hang`,
+      };
+      if (canPersistId) nextPrs[ex.id] = pr;
+      if (prevPR) newPR = pr;
+    }
+  } else if (prof.unit === 'reps' && maxReps > 0) {
+    const metricValue = bestE1RM && maxLoad > 0 ? bestE1RM : maxReps;
+    const metric = bestE1RM && maxLoad > 0 ? 'e1rm' : 'reps';
+    if (!prevPR || metricValue > prevPR.value) {
+      const pr = {
+        exerciseId: ex.id,
+        exerciseName: exName,
+        metric,
+        value: metricValue,
+        previousValue: prevPR?.value ?? null,
+        unit: metric === 'e1rm' ? 'kg e1RM' : 'reps',
+        date: now,
+        label: metric === 'e1rm' ? `${metricValue} kg e1RM` : `${metricValue} reps`,
+      };
+      if (canPersistId) nextPrs[ex.id] = pr;
+      if (prevPR) newPR = pr;
+    }
+  } else if (prof.gripAxis === 'pinch' && maxLoad != null && maxLoad > 0) {
+    if (!prevPR || prevPR.metric !== 'loadKg' || maxLoad > prevPR.value) {
+      const pr = {
+        exerciseId: ex.id,
+        exerciseName: exName,
+        metric: 'loadKg',
+        value: maxLoad,
+        previousValue: prevPR?.metric === 'loadKg' ? prevPR.value : null,
+        unit: 'kg',
+        date: now,
+        label: `${maxLoad} kg pinch`,
+      };
+      if (canPersistId) nextPrs[ex.id] = pr;
+      if (prevPR && prevPR.metric === 'loadKg') newPR = pr;
+    }
+  } else if (prof.unit === 'seconds' && maxHold > 0) {
+    if (!prevPR || maxHold > prevPR.value) {
+      const pr = {
+        exerciseId: ex.id,
+        exerciseName: exName,
+        metric: 'holdSec',
+        value: maxHold,
+        previousValue: prevPR?.value ?? null,
+        unit: 's',
+        date: now,
+        label: `${maxHold} s hold`,
+      };
+      if (canPersistId) nextPrs[ex.id] = pr;
+      if (prevPR) newPR = pr;
+    }
+  }
+
+  const prevEx = own(nextExState, ex.id) ?? {
+    repAdjustment: 0,
+    holdAdjustmentSec: 0,
+    loadAdjustmentKg: 0,
+    lastAvgRpe: null,
+    lastLoadKg: null,
+    completedCount: 0,
+    plansUsed: [],
+    streak: 0,
+  };
+
+  const sameSession = Boolean(sessionId && prevEx.lastSessionId && prevEx.lastSessionId === sessionId);
+  let repAdjustment = finiteNum(sameSession ? prevEx._baseRepAdjustment ?? prevEx.repAdjustment : prevEx.repAdjustment, 0);
+  let holdAdjustmentSec = finiteNum(sameSession ? prevEx._baseHoldAdjustmentSec ?? prevEx.holdAdjustmentSec : prevEx.holdAdjustmentSec, 0);
+  let loadAdjustmentKg = finiteNum(sameSession ? prevEx._baseLoadAdjustmentKg ?? prevEx.loadAdjustmentKg : prevEx.loadAdjustmentKg, 0);
+  const baseRepAdj = repAdjustment;
+  const baseHoldAdj = holdAdjustmentSec;
+  const baseLoadAdj = loadAdjustmentKg;
+
+  let direction = 'hold';
+  let summary = 'Hold current targets';
+  let reason = `Average RPE ${avgRpe.toFixed(1)} was right on target.`;
+
+  const hasDiscreteLoad = Boolean(prof.loadEquipment || ex.loadEquipment || (Array.isArray(ex.availableLoadsKg) && ex.availableLoadsKg.length > 0));
+  const discreteLoads = hasDiscreteLoad
+    ? (Array.isArray(ex.availableLoadsKg) && ex.availableLoadsKg.length
+        ? ex.availableLoadsKg
+        : getAvailableLoads(prof.loadEquipment || ex.loadEquipment, state.profile.inventory))
+    : [];
+
+  const isPrepOrCooldown = ex.blockIdx === 0 || ex.blockIdx === 2 || prof.pattern === 'mobility';
+  const highRpeThreshold = Math.max(8.0, finiteNum(ex.targetRpe, 7.0) + 0.8);
+
+  if (hadPain) {
+    direction = 'swap';
+    repAdjustment = Math.max(-4, repAdjustment - 1);
+    summary = 'Flagged for joint-friendly swap next session';
+    reason = 'Pain was logged during a set — protecting this joint next time.';
+  } else if (isPrepOrCooldown) {
+    direction = 'hold';
+    summary = 'Warm-up / cooldown steady';
+    reason = `Logged at avg RPE ${avgRpe.toFixed(1)} — prep & recovery drills do not auto-escalate.`;
+  } else if (avgRpe <= 7.2 && validSets.every((s) => s.quality !== 'grind')) {
+    direction = 'up';
+    if (prof.unit === 'kg_hang') {
+      loadAdjustmentKg = roundHalf(loadAdjustmentKg + 1.5);
+      summary = `+1.5 kg next hang session`;
+      reason = `Completed sets cleanly at avg RPE ${avgRpe.toFixed(1)} — ready for a tendon-safe load bump.`;
+    } else if (hasDiscreteLoad && discreteLoads.length > 1) {
+      const refLoad = maxLoad ?? finiteNum(ex.targetLoadKg, discreteLoads[0]);
+      const nextHigher = discreteLoads.find((w) => w > refLoad + 1e-6);
+      const stepDelta = nextHigher != null ? roundHalf(nextHigher - refLoad) : 0;
+      if (stepDelta > 0) {
+        loadAdjustmentKg = roundHalf(loadAdjustmentKg + stepDelta);
+        summary = `+${stepDelta} kg (${nextHigher} kg) next session`;
+        reason = `Hit ${refLoad} kg cleanly at avg RPE ${avgRpe.toFixed(1)} — stepping up to ${nextHigher} kg next time.`;
+      } else {
+        repAdjustment = Math.min(6, repAdjustment + 1);
+        summary = `+1 rep per set next time`;
+        reason = `Hit top weight cleanly at avg RPE ${avgRpe.toFixed(1)} — adding +1 rep per set.`;
+      }
+    } else if (prof.unit === 'reps') {
+      repAdjustment = Math.min(6, repAdjustment + 1);
+      summary = `+1 rep per set next time`;
+      reason = `Hit reps cleanly at avg RPE ${avgRpe.toFixed(1)} with reserve to spare.`;
+    } else {
+      holdAdjustmentSec = Math.min(20, holdAdjustmentSec + 3);
+      summary = `+3 s hold next time`;
+      reason = `Controlled holds at avg RPE ${avgRpe.toFixed(1)}.`;
+    }
+  } else if (avgRpe >= highRpeThreshold) {
+    direction = 'down';
+    const repStepDown = avgRpe >= 9.0 ? 2 : 1;
+    if (prof.unit === 'kg_hang') {
+      loadAdjustmentKg = roundHalf(Math.max(-5, loadAdjustmentKg - 1.5));
+      summary = `-1.5 kg next hang session`;
+      reason = `Avg RPE ${avgRpe.toFixed(1)} was near maximal — dialing back slightly to protect finger pulleys.`;
+    } else if (hasDiscreteLoad && discreteLoads.length > 1) {
+      const refLoad = maxLoad ?? finiteNum(ex.targetLoadKg, discreteLoads[0]);
+      const lowerOpts = discreteLoads.filter((w) => w < refLoad - 1e-6);
+      const prevLower = lowerOpts.length ? lowerOpts[lowerOpts.length - 1] : null;
+      const stepDelta = prevLower != null ? roundHalf(refLoad - prevLower) : 0;
+      if (stepDelta > 0) {
+        loadAdjustmentKg = roundHalf(loadAdjustmentKg - stepDelta);
+        summary = `-${stepDelta} kg (${prevLower} kg) next session`;
+        reason = `Avg RPE ${avgRpe.toFixed(1)} was high — stepping down to ${prevLower} kg next time.`;
+      } else {
+        repAdjustment = Math.max(-4, repAdjustment - repStepDown);
+        summary = `-${repStepDown} rep${repStepDown > 1 ? 's' : ''} per set next time`;
+        reason = `Avg RPE ${avgRpe.toFixed(1)} was high — trimming target to restore bar speed & form.`;
+      }
+    } else if (prof.unit === 'reps') {
+      repAdjustment = Math.max(-4, repAdjustment - repStepDown);
+      summary = `-${repStepDown} rep${repStepDown > 1 ? 's' : ''} per set next time`;
+      reason = `Avg RPE ${avgRpe.toFixed(1)} was high — trimming target to restore bar speed & form.`;
+    } else {
+      holdAdjustmentSec = Math.max(-10, holdAdjustmentSec - 3);
+      summary = `-3 s hold next time`;
+      reason = `High strain (RPE ${avgRpe.toFixed(1)}) — shortening hold slightly next session.`;
+    }
+  }
+
+  // Compute estimatedMaxReps & estimatedMaxHoldSec (blended 70/30, idempotent on same sessionId)
+  const rirReserve = Math.max(0, 10 - avgRpe);
+  const rawEstMaxReps = avgReps != null ? Number((avgReps + rirReserve).toFixed(1)) : null;
+  const prevBaseEstReps = sameSession ? finiteNum(prevEx._baseEstMaxReps, null) : finiteNum(prevEx.estimatedMaxReps, null);
+  const estimatedMaxReps = rawEstMaxReps != null
+    ? (prevBaseEstReps != null ? Number((prevBaseEstReps * 0.7 + rawEstMaxReps * 0.3).toFixed(1)) : rawEstMaxReps)
+    : finiteNum(prevEx.estimatedMaxReps, null);
+
+  const rawEstMaxHold = avgHoldSec != null ? Math.round(avgHoldSec * (1 + 0.1 * rirReserve)) : null;
+  const prevBaseEstHold = sameSession ? finiteNum(prevEx._baseEstMaxHoldSec, null) : finiteNum(prevEx.estimatedMaxHoldSec, null);
+  const estimatedMaxHoldSec = rawEstMaxHold != null
+    ? (prevBaseEstHold != null ? Math.round(prevBaseEstHold * 0.7 + rawEstMaxHold * 0.3) : rawEstMaxHold)
+    : finiteNum(prevEx.estimatedMaxHoldSec, null);
+
+  const plansUsed = [...new Set([
+    ...(Array.isArray(prevEx.plansUsed) ? prevEx.plansUsed : []),
+    ...(sessionPlanId ? [sessionPlanId] : []),
+  ])];
+
+  const completedCount = sameSession
+    ? Math.max(1, finiteNum(prevEx.completedCount, 1))
+    : finiteNum(prevEx.completedCount, 0) + 1;
+
+  if (canPersistId) {
+    nextExState[ex.id] = {
+      exerciseId: ex.id,
+      exerciseName: exName,
+      pattern: prof.pattern || 'mobility',
+      unit: prof.unit || 'reps',
+      plansUsed,
+      completedCount,
+      lastSessionId: sessionId || prevEx.lastSessionId || null,
+      lastDate: now,
+      updatedAt: now,
+      lastSets: validSets.length,
+      lastAvgReps: avgReps ?? finiteNum(prevEx.lastAvgReps, null),
+      lastMaxReps: maxReps || prevEx.lastMaxReps || null,
+      lastAvgHoldSec: avgHoldSec ?? finiteNum(prevEx.lastAvgHoldSec, null),
+      lastMaxHoldSec: maxHold || prevEx.lastMaxHoldSec || null,
+      lastLoadKg: maxLoad ?? finiteNum(prevEx.lastLoadKg, null),
+      lastAvgRpe: Number(avgRpe.toFixed(1)),
+      lastTargetRpe: finiteNum(ex.targetRpe, null),
+      lastSetLogs: validSets.slice(0, 8),
+      estimatedMaxReps,
+      estimatedMaxHoldSec,
+      _baseEstMaxReps: prevBaseEstReps,
+      _baseEstMaxHoldSec: prevBaseEstHold,
+      _baseRepAdjustment: baseRepAdj,
+      _baseHoldAdjustmentSec: baseHoldAdj,
+      _baseLoadAdjustmentKg: baseLoadAdj,
+      hadPain,
+      repAdjustment,
+      holdAdjustmentSec,
+      loadAdjustmentKg,
+      lastDirection: direction,
+      lastSummary: summary,
+      lastReason: reason,
+    };
+  }
+
+  return {
+    newPR,
+    change: {
+      exerciseId: ex.id,
+      exerciseName: exName,
+      direction,
+      summary,
+      reason,
+    },
+  };
+}
+
+export function recordExerciseLog(stateInput, payload = {}) {
+  const state = migrateState({ adaptiveState: stateInput });
+  const now = finiteNum(payload?.date, null) ?? Date.now();
+  const nextPrs = { ...state.prs };
+  const nextExState = { ...state.exerciseState };
+  const sessionId = payload?.sessionId ? String(payload.sessionId) : `log-${now}`;
+  const res = applyExerciseLogToState({
+    nextExState,
+    nextPrs,
+    state,
+    ex: {
+      id: payload.exerciseId,
+      name: payload.name,
+      blockIdx: payload.blockIdx ?? 1,
+      loadEquipment: payload.loadEquipment,
+      availableLoadsKg: payload.availableLoadsKg,
+      targetRpe: payload.targetRpe,
+      sets: payload.sets,
+    },
+    now,
+    sessionRpe: payload.sessionRpe ?? 7.0,
+    sessionPlanId: payload.planId || null,
+    sessionId,
+  });
+
+  const nextState = {
+    ...state,
+    prs: nextPrs,
+    exerciseState: nextExState,
+  };
+  return {
+    state: nextState,
+    newPR: res?.newPR || null,
+    change: res?.change || null,
+  };
+}
+
+export function summarizeCompletedExercises(exerciseState = {}, limit = 12) {
+  if (!exerciseState || typeof exerciseState !== 'object') return [];
+  return Object.entries(exerciseState)
+    .filter(([id, st]) => id && !(id in Object.prototype) && st && typeof st === 'object' && (st.completedCount > 0 || st.lastDate != null))
+    .sort(([, a], [, b]) => Math.max(Number(b.lastDate || 0), Number(b.updatedAt || 0)) - Math.max(Number(a.lastDate || 0), Number(a.updatedAt || 0)))
+    .slice(0, limit)
+    .map(([id, st]) => ({
+      id,
+      name: st.exerciseName || getExerciseById(id)?.name || id,
+      pattern: st.pattern || getExerciseProfile(id)?.pattern || 'mobility',
+      completedCount: Number(st.completedCount || 0),
+      lastAvgReps: st.lastAvgReps ?? null,
+      lastAvgHoldSec: st.lastAvgHoldSec ?? null,
+      lastLoadKg: st.lastLoadKg ?? null,
+      lastAvgRpe: st.lastAvgRpe ?? null,
+      estimatedMaxReps: st.estimatedMaxReps ?? null,
+      estimatedMaxHoldSec: st.estimatedMaxHoldSec ?? null,
+      lastDirection: st.lastDirection || 'hold',
+    }));
+}
 export function recordCompletedSession(stateInput, sessionPayload) {
   const state = migrateState({ adaptiveState: stateInput });
   const rawDate = finiteNum(sessionPayload?.date, null);
@@ -3217,206 +3664,18 @@ export function recordCompletedSession(stateInput, sessionPayload) {
       }
     }
 
-    const hadPain = validSets.some(s => s.quality === 'pain');
-    const rpeValues = validSets.map(s => finiteNum(s.rpe, null)).filter(v => v != null);
-    const avgRpe = rpeValues.length ? rpeValues.reduce((a, b) => a + b, 0) / rpeValues.length : (savedSession.sessionRpe ?? 7.5);
-
-    const maxReps = Math.max(0, ...validSets.map(s => finiteNum(s.reps, 0)));
-    const maxHold = Math.max(0, ...validSets.map(s => finiteNum(s.holdSec, 0)));
-    const loads = validSets.map(s => finiteNum(s.loadKg, null)).filter(v => v != null);
-    const maxLoad = loads.length ? Math.max(...loads) : null;
-
-    const bw = state.profile.benchmarks.bodyweightKg || 70;
-    const bestE1RM = maxLoad != null && maxReps > 0
-      ? estimateE1RM(bw + maxLoad, maxReps)
-      : maxLoad != null && prof.unit === 'kg_hang'
-        ? roundHalf(bw + maxLoad)
-        : null;
-
-    // PR Detection
-    const canPersistId = !(ex.id in Object.prototype) && Boolean(getExerciseProfile(ex.id) || catalogItem);
-    const prevPR = own(nextPrs, ex.id) ?? null;
-    if (prof.unit === 'kg_hang' && maxLoad != null) {
-      if (!prevPR || maxLoad > prevPR.value) {
-        const pr = {
-          exerciseId: ex.id,
-          exerciseName: exName,
-          metric: 'loadKg',
-          value: maxLoad,
-          previousValue: prevPR?.value ?? null,
-          unit: 'kg',
-          date: now,
-          label: `${maxLoad >= 0 ? '+' : ''}${maxLoad} kg hang`,
-        };
-        if (canPersistId) nextPrs[ex.id] = pr;
-        if (prevPR) newPRs.push(pr);
-      }
-    } else if (prof.unit === 'reps' && maxReps > 0) {
-      const metricValue = bestE1RM && maxLoad > 0 ? bestE1RM : maxReps;
-      const metric = bestE1RM && maxLoad > 0 ? 'e1rm' : 'reps';
-      if (!prevPR || metricValue > prevPR.value) {
-        const pr = {
-          exerciseId: ex.id,
-          exerciseName: exName,
-          metric,
-          value: metricValue,
-          previousValue: prevPR?.value ?? null,
-          unit: metric === 'e1rm' ? 'kg e1RM' : 'reps',
-          date: now,
-          label: metric === 'e1rm' ? `${metricValue} kg e1RM` : `${metricValue} reps`,
-        };
-        if (canPersistId) nextPrs[ex.id] = pr;
-        if (prevPR) newPRs.push(pr);
-      }
-    } else if (prof.gripAxis === 'pinch' && maxLoad != null && maxLoad > 0) {
-      if (!prevPR || prevPR.metric !== 'loadKg' || maxLoad > prevPR.value) {
-        const pr = {
-          exerciseId: ex.id,
-          exerciseName: exName,
-          metric: 'loadKg',
-          value: maxLoad,
-          previousValue: prevPR?.metric === 'loadKg' ? prevPR.value : null,
-          unit: 'kg',
-          date: now,
-          label: `${maxLoad} kg pinch`,
-        };
-        if (canPersistId) nextPrs[ex.id] = pr;
-        if (prevPR && prevPR.metric === 'loadKg') newPRs.push(pr);
-      }
-    } else if (prof.unit === 'seconds' && maxHold > 0) {
-      if (!prevPR || maxHold > prevPR.value) {
-        const pr = {
-          exerciseId: ex.id,
-          exerciseName: exName,
-          metric: 'holdSec',
-          value: maxHold,
-          previousValue: prevPR?.value ?? null,
-          unit: 's',
-          date: now,
-          label: `${maxHold} s hold`,
-        };
-        if (canPersistId) nextPrs[ex.id] = pr;
-        if (prevPR) newPRs.push(pr);
-      }
-    }
-
-    // Autoregulation & Double-Progression state update for NEXT session
-    const prevEx = own(nextExState, ex.id) ?? {
-      repAdjustment: 0,
-      holdAdjustmentSec: 0,
-      loadAdjustmentKg: 0,
-      lastAvgRpe: null,
-      lastLoadKg: null,
-      streak: 0,
-    };
-
-    let repAdjustment = finiteNum(prevEx.repAdjustment, 0);
-    let holdAdjustmentSec = finiteNum(prevEx.holdAdjustmentSec, 0);
-    let loadAdjustmentKg = finiteNum(prevEx.loadAdjustmentKg, 0);
-    let direction = 'hold';
-    let summary = 'Hold current targets';
-    let reason = `Average RPE ${avgRpe.toFixed(1)} was right on target.`;
-
-    const hasDiscreteLoad = Boolean(prof.loadEquipment || ex.loadEquipment || (Array.isArray(ex.availableLoadsKg) && ex.availableLoadsKg.length > 0));
-    const discreteLoads = hasDiscreteLoad
-      ? (Array.isArray(ex.availableLoadsKg) && ex.availableLoadsKg.length
-          ? ex.availableLoadsKg
-          : getAvailableLoads(prof.loadEquipment || ex.loadEquipment, state.profile.inventory))
-      : [];
-
-    const isPrepOrCooldown = ex.blockIdx === 0 || ex.blockIdx === 2 || prof.pattern === 'mobility';
-
-    if (hadPain) {
-      direction = 'swap';
-      repAdjustment = Math.max(-2, repAdjustment - 1);
-      summary = 'Flagged for joint-friendly swap next session';
-      reason = 'Pain was logged during a set — protecting this joint next time.';
-    } else if (isPrepOrCooldown) {
-      direction = 'hold';
-      summary = 'Warm-up / cooldown steady';
-      reason = `Logged at avg RPE ${avgRpe.toFixed(1)} — prep & recovery drills do not auto-escalate.`;
-    } else if (avgRpe <= 7.2 && validSets.every(s => s.quality !== 'grind')) {
-      direction = 'up';
-      if (prof.unit === 'kg_hang') {
-        loadAdjustmentKg = roundHalf(loadAdjustmentKg + 1.5);
-        summary = `+1.5 kg next hang session`;
-        reason = `Completed sets cleanly at avg RPE ${avgRpe.toFixed(1)} — ready for a tendon-safe load bump.`;
-      } else if (hasDiscreteLoad && discreteLoads.length > 1) {
-        const refLoad = maxLoad ?? finiteNum(ex.targetLoadKg, discreteLoads[0]);
-        const nextHigher = discreteLoads.find(w => w > refLoad + 1e-6);
-        const stepDelta = nextHigher != null ? roundHalf(nextHigher - refLoad) : 0;
-        if (stepDelta > 0) {
-          loadAdjustmentKg = roundHalf(loadAdjustmentKg + stepDelta);
-          summary = `+${stepDelta} kg (${nextHigher} kg) next session`;
-          reason = `Hit ${refLoad} kg cleanly at avg RPE ${avgRpe.toFixed(1)} — stepping up to ${nextHigher} kg next time.`;
-        } else {
-          repAdjustment = Math.min(6, repAdjustment + 1);
-          summary = `+1 rep per set next time`;
-          reason = `Hit top weight cleanly at avg RPE ${avgRpe.toFixed(1)} — adding +1 rep per set.`;
-        }
-      } else if (prof.unit === 'reps') {
-        repAdjustment = Math.min(6, repAdjustment + 1);
-        summary = `+1 rep per set next time`;
-        reason = `Hit reps cleanly at avg RPE ${avgRpe.toFixed(1)} with reserve to spare.`;
-      } else {
-        holdAdjustmentSec = Math.min(20, holdAdjustmentSec + 3);
-        summary = `+3 s hold next time`;
-        reason = `Controlled holds at avg RPE ${avgRpe.toFixed(1)}.`;
-      }
-    } else if (avgRpe >= 9.2) {
-      direction = 'down';
-      if (prof.unit === 'kg_hang') {
-        loadAdjustmentKg = roundHalf(Math.max(-5, loadAdjustmentKg - 1.5));
-        summary = `-1.5 kg next hang session`;
-        reason = `Avg RPE ${avgRpe.toFixed(1)} was near maximal — dialing back slightly to protect finger pulleys.`;
-      } else if (hasDiscreteLoad && discreteLoads.length > 1) {
-        const refLoad = maxLoad ?? finiteNum(ex.targetLoadKg, discreteLoads[0]);
-        const lowerOpts = discreteLoads.filter(w => w < refLoad - 1e-6);
-        const prevLower = lowerOpts.length ? lowerOpts[lowerOpts.length - 1] : null;
-        const stepDelta = prevLower != null ? roundHalf(refLoad - prevLower) : 0;
-        if (stepDelta > 0) {
-          loadAdjustmentKg = roundHalf(loadAdjustmentKg - stepDelta);
-          summary = `-${stepDelta} kg (${prevLower} kg) next session`;
-          reason = `Avg RPE ${avgRpe.toFixed(1)} was very high — stepping down to ${prevLower} kg next time.`;
-        } else {
-          repAdjustment = Math.max(-3, repAdjustment - 1);
-          summary = `-1 rep per set next time`;
-          reason = `Avg RPE ${avgRpe.toFixed(1)} was very high — trimming target to restore bar speed & form.`;
-        }
-      } else if (prof.unit === 'reps') {
-        repAdjustment = Math.max(-3, repAdjustment - 1);
-        summary = `-1 rep per set next time`;
-        reason = `Avg RPE ${avgRpe.toFixed(1)} was very high — trimming target to restore bar speed & form.`;
-      } else {
-        holdAdjustmentSec = Math.max(-10, holdAdjustmentSec - 3);
-        summary = `-3 s hold next time`;
-        reason = `High strain (RPE ${avgRpe.toFixed(1)}) — shortening hold slightly next session.`;
-      }
-    }
-
-    if (canPersistId) {
-      nextExState[ex.id] = {
-        repAdjustment,
-        holdAdjustmentSec,
-        loadAdjustmentKg,
-        lastAvgRpe: Number(avgRpe.toFixed(1)),
-        lastLoadKg: maxLoad ?? finiteNum(prevEx.lastLoadKg, null),
-        lastMaxReps: maxReps || prevEx.lastMaxReps || null,
-        lastMaxHoldSec: maxHold || prevEx.lastMaxHoldSec || null,
-        lastDirection: direction,
-        lastSummary: summary,
-        lastReason: reason,
-        updatedAt: now,
-      };
-    }
-
-    nextSessionChanges.push({
-      exerciseId: ex.id,
-      exerciseName: exName,
-      direction,
-      summary,
-      reason,
+    const applied = applyExerciseLogToState({
+      nextExState,
+      nextPrs,
+      state,
+      ex,
+      now,
+      sessionRpe: savedSession.sessionRpe ?? 7.0,
+      sessionPlanId: savedSession.plan || null,
+      sessionId: savedSession.id,
     });
+    if (applied?.newPR) newPRs.push(applied.newPR);
+    if (applied?.change) nextSessionChanges.push(applied.change);
   }
 
   if (savedSession.roundsCompleted != null) {

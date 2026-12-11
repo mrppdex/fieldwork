@@ -16,7 +16,7 @@ import {
   collectNegatedSpans,
   analyzeAllEquipmentIntents,
 } from "./tools.mjs";
-import { BODY_ZONES, computeAnalytics } from "../adaptive.mjs";
+import { BODY_ZONES, computeAnalytics, summarizeCompletedExercises } from "../adaptive.mjs";
 import { getExerciseCatalog } from "../engine.mjs";
 import { summarizePeerLoadForFieldwork } from "./crossApp.mjs";
 
@@ -675,6 +675,7 @@ export async function runCoachTurn({
     totalSessions: ctx.state?.sessions?.length || 0,
     surface,
     activeStationIndex: ctx.activeStationIndex,
+    completedExercises: summarizeCompletedExercises(ctx.state?.exerciseState),
     crossAppSummary: crossSummary.available
       ? {
           hardRunWithin48h: crossSummary.hardRunWithin48h,
