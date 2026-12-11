@@ -1332,9 +1332,13 @@ function sanitizePendingSztabProposal(raw, fallbackMinutes = 30) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const rawSessions = Array.isArray(raw.sessions)
     ? raw.sessions
-    : raw.orchestratedSchedule && typeof raw.orchestratedSchedule === 'object'
-      ? Object.values(raw.orchestratedSchedule)
-      : [];
+    : Array.isArray(raw.schedule)
+      ? raw.schedule
+      : raw.schedule && typeof raw.schedule === 'object'
+        ? Object.values(raw.schedule)
+        : raw.orchestratedSchedule && typeof raw.orchestratedSchedule === 'object'
+          ? Object.values(raw.orchestratedSchedule)
+          : [];
   const cleanSessions = rawSessions
     .filter((entry) => entry && typeof entry === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(String(entry.date || '')))
     .map((entry) => sanitizeScheduleEntry(entry.date, entry, fallbackMinutes));
@@ -1364,6 +1368,18 @@ function sanitizeScheduleEntry(dateKey, entry, fallbackMinutes = 30) {
   const exerciseIds = Array.isArray(entry.exerciseIds)
     ? entry.exerciseIds.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())
     : undefined;
+  const gearMode = entry.gearMode === 'bodyweight' || entry.gearMode === 'equipment' ? entry.gearMode : undefined;
+  const equipmentIds = Array.isArray(entry.equipmentIds)
+    ? entry.equipmentIds.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())
+    : undefined;
+  const equipmentLabel = typeof entry.equipmentLabel === 'string' && entry.equipmentLabel.trim()
+    ? entry.equipmentLabel.trim()
+    : undefined;
+  const equipmentRationale = typeof entry.equipmentRationale === 'string' && entry.equipmentRationale.trim()
+    ? entry.equipmentRationale.trim()
+    : undefined;
+  const trackId = typeof entry.trackId === 'string' && entry.trackId.trim() ? entry.trackId.trim() : undefined;
+  const blocks = Array.isArray(entry.blocks) ? entry.blocks : undefined;
   return {
     ...entry,
     date: dateKey,
@@ -1379,8 +1395,14 @@ function sanitizeScheduleEntry(dateKey, entry, fallbackMinutes = 30) {
     orchestratedBy: 'sztab',
     suppressFingerboard: Boolean(entry.suppressFingerboard),
     capLowerEccentric: Boolean(entry.capLowerEccentric),
+    ...(trackId ? { trackId } : {}),
+    ...(gearMode ? { gearMode } : {}),
+    ...(equipmentIds ? { equipmentIds } : {}),
+    ...(equipmentLabel ? { equipmentLabel } : {}),
+    ...(equipmentRationale ? { equipmentRationale } : {}),
     ...(exercises ? { exercises } : {}),
     ...(exerciseIds ? { exerciseIds } : {}),
+    ...(blocks ? { blocks } : {}),
   };
 }
 
@@ -1393,6 +1415,18 @@ function sanitizeOrchestratedSchedule(raw, fallbackMinutes = 30) {
     out[dateKey] = sanitizeScheduleEntry(dateKey, entry, fallbackMinutes);
   }
   return out;
+}
+
+function addDaysIso(isoDate, offsetDays) {
+  const ms = Date.parse(`${isoDate}T12:00:00Z`);
+  if (!Number.isFinite(ms)) return isoDate;
+  return new Date(ms + offsetDays * 86400000).toISOString().slice(0, 10);
+}
+
+function isoToDayIndexMon0(isoDate) {
+  const d = new Date(`${isoDate}T12:00:00Z`);
+  if (Number.isNaN(d.getTime())) return 0;
+  return (d.getUTCDay() + 6) % 7;
 }
 
 export function applySztabProposalDecision(stateInput, {
@@ -1418,6 +1452,18 @@ export function applySztabProposalDecision(stateInput, {
   const rejectedSessions = [];
   const ledgerEntries = {};
 
+  const weekStart = prop.weekStartIso || prop.sessions[0]?.date;
+  const weekEnd = weekStart ? addDaysIso(weekStart, 6) : null;
+
+  if (decision !== 'reject' && weekStart && weekEnd) {
+    // Replace the proposal week in nextSchedule while preserving dates outside this week
+    for (const dk of Object.keys(nextSchedule)) {
+      if (dk >= weekStart && dk <= weekEnd) {
+        delete nextSchedule[dk];
+      }
+    }
+  }
+
   for (const s of prop.sessions) {
     if (!s || !s.date) continue;
     const isAccepted = decision !== 'reject' && selectedSet.has(s.date);
@@ -1427,6 +1473,7 @@ export function applySztabProposalDecision(stateInput, {
         ...sanitizeScheduleEntry(s.date, s, state.profile?.sessionMinutes || 30),
         proposalId: prop.proposalId,
         status: 'accepted',
+        acceptanceStatus: 'accepted',
         acceptedAt: decidedAt,
       };
       acceptedSessions.push(nextSchedule[s.date]);
@@ -1443,9 +1490,59 @@ export function applySztabProposalDecision(stateInput, {
     };
   }
 
+  let nextOrchestratedPlan = state.orchestratedPlan || null;
+  let nextMesocycle = state.mesocycle || null;
+
+  if (decision !== 'reject' && acceptedSessions.length > 0) {
+    nextOrchestratedPlan = {
+      id: prop.proposalId,
+      orchestratedBy: 'sztab',
+      priorityTier: acceptedSessions[0]?.priorityTier || 'secondary_build',
+      weekStart: weekStart || acceptedSessions[0].date,
+      weekEnd: weekEnd || acceptedSessions[acceptedSessions.length - 1].date,
+      rationale: prop.rationale || '',
+      syncedAt: decidedAt,
+      sessions: acceptedSessions,
+    };
+
+    if (nextMesocycle && Array.isArray(nextMesocycle.weeks)) {
+      const activeWk = Number(nextMesocycle.currentWeek || 1);
+      const byDayIdx = new Map(acceptedSessions.map((s) => [isoToDayIndexMon0(s.date), s]));
+      nextMesocycle = {
+        ...nextMesocycle,
+        weeks: nextMesocycle.weeks.map((w) => {
+          if (w.weekNumber !== activeWk || !Array.isArray(w.days)) return w;
+          return {
+            ...w,
+            days: w.days.map((d) => {
+              const acc = byDayIdx.get(d.dayIndex);
+              if (acc) {
+                return {
+                  ...d,
+                  isRest: false,
+                  planId: acc.planId,
+                  climbFocus: acc.climbFocus,
+                  variantId: acc.variantId || 'classic',
+                  minutes: acc.minutes,
+                  title: acc.title,
+                  focus: acc.focus,
+                  date: acc.date,
+                  orchestratedBy: 'sztab',
+                };
+              }
+              return { ...d, isRest: true, orchestratedBy: 'sztab' };
+            }),
+          };
+        }),
+      };
+    }
+  }
+
   const nextState = {
     ...state,
     orchestratedSchedule: nextSchedule,
+    ...(nextOrchestratedPlan ? { orchestratedPlan: nextOrchestratedPlan } : {}),
+    ...(nextMesocycle ? { mesocycle: nextMesocycle } : {}),
     pendingSztabProposal: null,
   };
   return { nextState, acceptedSessions, rejectedSessions, ledgerEntries };

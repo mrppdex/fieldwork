@@ -11,7 +11,7 @@ import {
 import { COACH_TOOL_DEFINITIONS } from "./coach/tools.mjs";
 import { runCoachTurn, detectMemoryCandidates } from "./coach/harness.mjs";
 import { composeSkillSystemPrompt, routeSkills } from "./coach/skills.mjs";
-import { proposeFieldworkMicrocycle } from "./coach/orchestrator.mjs";
+import { proposeFieldworkMicrocycle, recommendSessionEquipment } from "./coach/orchestrator.mjs";
 import {
   migrateState,
   createDefaultProfile,
@@ -253,4 +253,148 @@ test("Opt-in memory candidates are not auto-saved and confirmed memories inject 
   const prompt = composeSkillSystemPrompt(skills, { goal: "climb" }, migrated.coachMemories);
   assert.ok(prompt.includes("Confirmed Athlete Memories"));
   assert.ok(prompt.includes("Left ring finger A2 pulley history"));
+});
+
+test("Pending SZTAB proposal hydrates { schedule: {...} } and preserves equipment & track metadata", () => {
+  const migrated = migrateState({
+    adaptiveState: {
+      profile: createDefaultProfile({ equipment: ["bm2000", "bar", "band"] }),
+      orchestratedSchedule: {
+        "2026-12-07": { date: "2026-12-07", planId: "cali", minutes: 30, title: "Outside week" },
+        "2026-12-15": { date: "2026-12-15", planId: "cali", minutes: 30, title: "Old session in target week" },
+      },
+      pendingSztabProposal: {
+        proposalId: "sztab-prop-2026-12-14-sched",
+        weekStartIso: "2026-12-14",
+        rationale: "Schedule-keyed push from SZTAB",
+        schedule: {
+          "2026-12-14": {
+            id: "sztab-fw-2026-12-14",
+            date: "2026-12-14",
+            planId: "climb",
+            climbFocus: "fingers",
+            trackId: "fingerboard",
+            minutes: 35,
+            gearMode: "equipment",
+            equipmentIds: ["bm2000", "band"],
+            equipmentLabel: "Beastmaker 2000, Resistance Band",
+            equipmentRationale: "Owned fingerboard gear",
+            exercises: ["Max Hangs"],
+            exerciseIds: ["bm-max-hang"],
+          },
+          "2026-12-16": {
+            id: "sztab-fw-2026-12-16",
+            date: "2026-12-16",
+            planId: "hands",
+            trackId: "handstands",
+            minutes: 25,
+            gearMode: "bodyweight",
+            equipmentIds: [],
+            equipmentLabel: "Bodyweight only",
+            equipmentRationale: "Bodyweight handstand balance",
+          },
+        },
+      },
+    },
+  });
+
+  assert.ok(migrated.pendingSztabProposal);
+  assert.equal(migrated.pendingSztabProposal.sessions.length, 2);
+  const s14 = migrated.pendingSztabProposal.sessions.find((s) => s.date === "2026-12-14");
+  assert.equal(s14.climbFocus, "fingers");
+  assert.equal(s14.gearMode, "equipment");
+  assert.deepEqual(s14.equipmentIds, ["bm2000", "band"]);
+  assert.equal(s14.equipmentLabel, "Beastmaker 2000, Resistance Band");
+  assert.equal(s14.trackId, "fingerboard");
+
+  // Accepting replaces the proposal week in orchestratedSchedule, sets orchestratedPlan, and aligns mesocycle
+  const res = applySztabProposalDecision(migrated, {
+    selectedDates: ["2026-12-14", "2026-12-16"],
+    decision: "accept",
+    decidedAt: "2026-12-14T07:00:00Z",
+  });
+  assert.ok(res.nextState.orchestratedSchedule["2026-12-07"], "outside week date stays intact");
+  assert.equal(res.nextState.orchestratedSchedule["2026-12-15"], undefined, "unselected old date in proposal week is replaced");
+  assert.equal(res.nextState.orchestratedSchedule["2026-12-14"].climbFocus, "fingers");
+  assert.equal(res.nextState.orchestratedPlan.id, "sztab-prop-2026-12-14-sched");
+  assert.equal(res.nextState.orchestratedPlan.sessions.length, 2);
+});
+
+test("recommendSessionEquipment & proposeFieldworkMicrocycle choose bodyweight vs owned gear per session", async () => {
+  const recHandsEasy = recommendSessionEquipment({
+    availableEquipment: ["bm2000", "bar", "kettlebells"],
+    planId: "hands",
+    effortId: "easy",
+    minutes: 25,
+  });
+  assert.equal(recHandsEasy.gearMode, "bodyweight");
+  assert.equal(recHandsEasy.equipmentLabel, "Bodyweight only");
+
+  const recFingers = recommendSessionEquipment({
+    availableEquipment: ["bm2000", "bar", "plates"],
+    planId: "climb",
+    climbFocus: "fingers",
+    effortId: "challenging",
+    minutes: 35,
+  });
+  assert.equal(recFingers.gearMode, "equipment");
+  assert.ok(recFingers.equipmentIds.includes("bm2000"));
+  assert.ok(!recFingers.equipmentIds.includes("dumbbells"));
+
+  const recSuppressed = recommendSessionEquipment({
+    availableEquipment: ["bm2000", "bar"],
+    planId: "climb",
+    climbFocus: "fingers",
+    suppressFinger: true,
+  });
+  assert.ok(!recSuppressed.equipmentIds.includes("bm2000"));
+
+  const micro = await proposeFieldworkMicrocycle(
+    {
+      weekStart: "2026-12-14",
+      slotAssignments: [
+        { date: "2026-12-14", planId: "climb", climbFocus: "fingers", minutes: 35, intensity: "challenging" },
+        { date: "2026-12-16", planId: "hands", minutes: 20, intensity: "easy", capLowerEccentric: true },
+      ],
+    },
+    {
+      adaptive: {
+        profile: createDefaultProfile({ equipment: ["bm2000", "bar"] }),
+        sessions: [],
+      },
+    },
+  );
+  assert.equal(micro.orchestratedSchedule["2026-12-14"].gearMode, "equipment");
+  assert.ok(micro.orchestratedSchedule["2026-12-16"].equipmentLabel);
+  assert.equal(micro.orchestratedSchedule["2026-12-16"].gearMode, "bodyweight");
+  assert.equal(micro.orchestratedSchedule["2026-12-16"].equipmentLabel, "Bodyweight only");
+});
+
+test("slot.forceBodyweight: true overrides owned equipment to produce Bodyweight only", async () => {
+  const micro = await proposeFieldworkMicrocycle(
+    {
+      weekStart: "2026-12-14",
+      slotAssignments: [
+        {
+          date: "2026-12-14",
+          planId: "cali",
+          minutes: 30,
+          intensity: "challenging",
+          forceBodyweight: true,
+        },
+      ],
+    },
+    {
+      adaptive: {
+        profile: createDefaultProfile({ equipment: ["bm2000", "bar", "kettlebells", "plates"] }),
+        sessions: [],
+      },
+    },
+  );
+
+  const entry = micro.orchestratedSchedule["2026-12-14"];
+  assert.ok(entry);
+  assert.equal(entry.gearMode, "bodyweight");
+  assert.deepEqual(entry.equipmentIds, []);
+  assert.equal(entry.equipmentLabel, "Bodyweight only");
 });

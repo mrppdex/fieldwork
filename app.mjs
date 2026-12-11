@@ -13,6 +13,7 @@ import {
   getExerciseById,
   getFingerHoldMeta,
   getExercisePrescription,
+  decorateExerciseWithLoad,
 } from "./engine.mjs";
 import {
   TRAINING_GOALS,
@@ -420,21 +421,106 @@ function deleteCoachMemory(memId) {
   syncBridge?.schedulePush?.();
 }
 
+let activeOrchestratedDate = null;
+
 function getPendingSztabProposal() {
   if (state.pendingSztabProposal && Array.isArray(state.pendingSztabProposal.sessions) && state.pendingSztabProposal.sessions.length > 0) {
     return state.pendingSztabProposal;
   }
   const mirror = readSharedJson("fieldwork_orchestrated_schedule_v1", null);
-  if (mirror && typeof mirror === "object" && mirror.status === "pending" && Array.isArray(mirror.sessions) && mirror.sessions.length > 0) {
+  const mirrorPending = mirror && typeof mirror === "object" && (mirror.acceptanceStatus === "pending" || mirror.status === "pending");
+  const mirrorSessions = mirrorPending
+    ? Array.isArray(mirror.sessions)
+      ? mirror.sessions
+      : Array.isArray(mirror.schedule)
+        ? mirror.schedule
+        : mirror.schedule && typeof mirror.schedule === "object"
+          ? Object.values(mirror.schedule)
+          : []
+    : [];
+  if (mirrorSessions.length > 0) {
     return {
-      proposalId: mirror.proposalId || `sztab-prop-${mirror.sessions[0]?.date || todayIsoKey()}`,
-      weekStartIso: mirror.weekStartIso || mirror.sessions[0]?.date || todayIsoKey(),
+      proposalId: mirror.proposalId || `sztab-prop-${mirrorSessions[0]?.date || todayIsoKey()}`,
+      weekStartIso: mirror.weekStartIso || mirrorSessions[0]?.date || todayIsoKey(),
       generatedAt: mirror.generatedAt || new Date().toISOString(),
       rationale: mirror.rationale || "",
-      sessions: mirror.sessions,
+      sessions: mirrorSessions,
     };
   }
   return null;
+}
+
+function getActiveOrchestratedSession() {
+  const today = todayIsoKey();
+  if (activeOrchestratedDate) {
+    const picked = getOrchestratedSessionForDate(state, activeOrchestratedDate);
+    if (picked) return picked;
+  }
+  const todaySess = getOrchestratedSessionForDate(state, today);
+  if (todaySess) return todaySess;
+  const sched = state.orchestratedSchedule;
+  if (sched && typeof sched === "object") {
+    const upcomingDates = Object.keys(sched)
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= today)
+      .sort();
+    if (upcomingDates.length > 0) {
+      return sched[upcomingDates[0]] || null;
+    }
+  }
+  return null;
+}
+
+function applyOrchestratedSessionToCockpit(planned, { persist = true } = {}) {
+  if (!planned || typeof planned !== "object") return false;
+  activeOrchestratedDate = planned.date || todayIsoKey();
+  sessionPlanId = planById(planned.planId === "fingers" ? "climb" : planned.planId).id;
+  sessionMinutes = Number.isFinite(Number(planned.minutes))
+    ? Math.max(15, Math.min(90, Math.round(Number(planned.minutes))))
+    : sessionMinutes;
+  if (sessionVariants.some((v) => v.id === planned.variantId)) {
+    sessionVariant = planned.variantId;
+  }
+  if (planned.difficultyScalePct != null && Number.isFinite(Number(planned.difficultyScalePct))) {
+    setDifficultyScalePct(planned.difficultyScalePct);
+  } else if (planned.effortId && effortLevels.some((e) => e.id === planned.effortId)) {
+    setEffortAndSyncScale(planned.effortId);
+  }
+  if (planned.suppressFingerboard) {
+    sessionClimbFocus = "full";
+  } else if (planned.climbFocus === "fingers" || planned.climbFocus === "full") {
+    sessionClimbFocus = planned.climbFocus;
+  }
+  if (planned.gearMode === "bodyweight") {
+    sessionGearMode = "bodyweight";
+    sessionEquipment = [];
+  } else if (planned.gearMode === "equipment" && Array.isArray(planned.equipmentIds)) {
+    const ownedSet = new Set(Array.isArray(state.profile?.equipment) ? state.profile.equipment : []);
+    const catalogSet = new Set(equipment.map((e) => e.id));
+    const filtered = planned.equipmentIds.filter(
+      (id) => catalogSet.has(id) && (ownedSet.size === 0 || ownedSet.has(id)),
+    );
+    if (filtered.length > 0) {
+      sessionGearMode = "equipment";
+      sessionEquipment = filtered;
+    } else {
+      sessionGearMode = "bodyweight";
+      sessionEquipment = [];
+    }
+  }
+  manualSwaps = {};
+  coachStationOverrides = {};
+  coachAddedExercises = [];
+  activeStationIdx = -1;
+  inspectedHoldKey = null;
+  const draft = loadPlayerDraft();
+  if (draft && Number(draft.loggedCount || 0) === 0) {
+    clearPlayerDraft();
+  }
+  if (state.orchestratedPlan?.orchestratedBy === "sztab") {
+    setStoredOrchestratedPlan(state.orchestratedPlan, state);
+  }
+  if (persist) persistState();
+  return true;
 }
 
 function commitSztabProposalDecision({ proposal = null, selectedDates = null, decision = "accept" } = {}) {
@@ -473,7 +559,13 @@ function commitSztabProposalDecision({ proposal = null, selectedDates = null, de
     const match = statusByDate.get(cs.date);
     if (!match) return cs;
     statusByDate.delete(cs.date);
-    return { ...cs, status: match.status, acceptanceStatus: match.status, decidedAt };
+    return {
+      ...cs,
+      status: match.status,
+      acceptanceStatus: match.status,
+      ...(match.session?.equipmentLabel ? { specSummary: `${match.session.minutes || 30}m · ${match.session.equipmentLabel}` } : {}),
+      decidedAt,
+    };
   });
   for (const [date, info] of statusByDate.entries()) {
     updatedCalSessions.push({
@@ -484,6 +576,7 @@ function commitSztabProposalDecision({ proposal = null, selectedDates = null, de
       planId: info.session.planId,
       climbFocus: info.session.climbFocus,
       minutes: info.session.minutes,
+      ...(info.session.equipmentLabel ? { specSummary: `${info.session.minutes || 30}m · ${info.session.equipmentLabel}` } : {}),
       orchestratedBy: "sztab",
       proposalId: activeProp.proposalId,
       status: info.status,
@@ -501,15 +594,27 @@ function commitSztabProposalDecision({ proposal = null, selectedDates = null, de
 
   // Clear pending flag on fieldwork_orchestrated_schedule_v1 mirror if present
   const mirror = readSharedJson("fieldwork_orchestrated_schedule_v1", null);
-  if (mirror && typeof mirror === "object" && mirror.status === "pending") {
+  if (mirror && typeof mirror === "object" && (mirror.status === "pending" || mirror.acceptanceStatus === "pending")) {
+    const nextMirrorStatus = acceptedSessions.length > 0 ? "accepted" : "rejected";
     writeSharedJson("fieldwork_orchestrated_schedule_v1", {
       ...mirror,
-      status: acceptedSessions.length > 0 ? "accepted" : "rejected",
+      status: nextMirrorStatus,
+      acceptanceStatus: nextMirrorStatus,
       decidedAt,
     });
   }
 
-  applyOrchestratedTodayIfAvailable();
+  if (acceptedSessions.length > 0) {
+    const today = todayIsoKey();
+    const sorted = [...acceptedSessions].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    const target =
+      sorted.find((s) => s.date === today) ||
+      sorted.find((s) => s.date >= today) ||
+      sorted[0];
+    if (target) {
+      applyOrchestratedSessionToCockpit(target, { persist: true });
+    }
+  }
   syncBridge?.schedulePush?.();
 
   const acceptedDates = acceptedSessions.map((s) => s.date);
@@ -531,24 +636,9 @@ function commitSztabProposalDecision({ proposal = null, selectedDates = null, de
 }
 
 function applyOrchestratedTodayIfAvailable() {
-  const planned = getOrchestratedSessionForDate(state, todayIsoKey());
+  const planned = getActiveOrchestratedSession();
   if (!planned) return false;
-  sessionPlanId = planById(planned.planId).id;
-  sessionMinutes = Number.isFinite(Number(planned.minutes))
-    ? Math.max(15, Math.min(90, Math.round(Number(planned.minutes))))
-    : sessionMinutes;
-  if (sessionVariants.some((v) => v.id === planned.variantId)) {
-    sessionVariant = planned.variantId;
-  }
-  if (planned.effortId && effortLevels.some((e) => e.id === planned.effortId)) {
-    sessionEffort = planned.effortId;
-  }
-  if (planned.suppressFingerboard) {
-    sessionClimbFocus = "full";
-  } else if (planned.climbFocus === "fingers" || planned.climbFocus === "full") {
-    sessionClimbFocus = planned.climbFocus;
-  }
-  return true;
+  return applyOrchestratedSessionToCockpit(planned, { persist: false });
 }
 
 if (!readStorage("activeDraft", null)) {
@@ -1041,6 +1131,39 @@ function getAdaptiveSession() {
     crossAppContext: syncBridge?.getCachedCrossApp?.() || null,
   });
   let session = base;
+  const activeOrch = getActiveOrchestratedSession();
+  const orchPlan = activeOrch?.planId === "fingers" ? "climb" : activeOrch?.planId;
+  const orchFocus = activeOrch?.climbFocus || "full";
+  const canAnchorOrch =
+    activeOrch &&
+    orchPlan === sessionPlanId &&
+    (orchPlan !== "climb" || orchFocus === sessionClimbFocus) &&
+    Array.isArray(activeOrch.exerciseIds) &&
+    activeOrch.exerciseIds.length > 0 &&
+    Object.keys(manualSwaps).length === 0 &&
+    Object.keys(coachStationOverrides).length === 0;
+  if (canAnchorOrch && Array.isArray(session.blocks) && session.blocks[1]) {
+    const anchored = [];
+    const seenIds = new Set();
+    for (const exId of activeOrch.exerciseIds) {
+      if (!exId || seenIds.has(exId)) continue;
+      const meta = getExerciseById(exId);
+      if (!meta || !hasEquipmentFor(meta.id, effectiveGear)) continue;
+      seenIds.add(meta.id);
+      const rx = getExercisePrescription(meta, sessionMinutes, sessionEffort, state.profile.climbingGrade);
+      let hydrated = { ...meta, ...(rx || {}) };
+      if (typeof decorateExerciseWithLoad === "function" && hydrated.loadEquipment) {
+        hydrated = decorateExerciseWithLoad(hydrated, hydrated.loadEquipment, hydrated.loadKg ?? null, [], {}, false) || hydrated;
+      }
+      anchored.push(hydrated);
+    }
+    if (anchored.length > 0) {
+      const nextBlocks = session.blocks.map((b, idx) =>
+        idx === 1 ? { ...b, exercises: anchored } : b,
+      );
+      session = { ...session, blocks: nextBlocks };
+    }
+  }
   let hasCoachExtras = false;
   if (coachAddedExercises.length > 0) {
     const activeGearSet = new Set(effectiveGear);
@@ -1972,6 +2095,7 @@ function renderTodayView() {
               <strong>${escapeHtml(s.date)}</strong>
               <span class="spec-badge">${escapeHtml(focusLabel)}</span>
               <span class="spec-badge">${Math.round(Number(s.minutes || 30))} min</span>
+              ${s.equipmentLabel ? `<span class="spec-badge">${escapeHtml(s.equipmentLabel)}</span>` : ""}
             </div>
             <div class="help">${escapeHtml(s.title || s.focus || "SZTAB session")}</div>
             ${exList.length > 0 ? `<div class="help" style="font-size:0.76rem;margin-top:2px;">${exList.slice(0, 5).map((x) => escapeHtml(String(x))).join(" · ")}</div>` : ""}
@@ -1998,7 +2122,8 @@ function renderTodayView() {
     </section>`;
   })();
 
-  const orchestratedToday = getOrchestratedSessionForDate(state, todayIsoKey());
+  const orchestratedToday = getActiveOrchestratedSession();
+  const isScheduledOtherDay = Boolean(orchestratedToday?.date && orchestratedToday.date !== todayIsoKey());
   const orchestratedExercisesList =
     Array.isArray(orchestratedToday?.exercises) && orchestratedToday.exercises.length > 0
       ? orchestratedToday.exercises
@@ -2014,7 +2139,9 @@ function renderTodayView() {
         <div class="sztab-sync-main">
           <span class="spec-badge sztab-badge">SZTAB</span>
           <div>
+            ${isScheduledOtherDay ? `<div class="micro" style="margin-bottom:2px;">Active SZTAB Plan · Scheduled ${escapeHtml(orchestratedToday.date)}</div>` : ""}
             <strong>${escapeHtml(orchestratedToday.title || "SZTAB Planned Session")}</strong>
+            ${orchestratedToday.equipmentLabel ? ` <span class="spec-badge">${escapeHtml(orchestratedToday.equipmentLabel)}</span>` : ""}
             <div class="help" style="margin-top:2px;">${orchestratedToday.minutes ? `${Math.round(Number(orchestratedToday.minutes))} min · ` : ""}${orchestratedToday.effortId ? `${escapeHtml(String(orchestratedToday.effortId))} effort · ` : ""}${escapeHtml(orchestratedToday.focus || orchestratedToday.rationale || "Orchestrated multi-sport session")}${orchestratedToday.priorityTier ? ` · ${escapeHtml(orchestratedToday.priorityTier.replace(/_/g, " "))}` : ""}</div>
             ${orchestratedExercisesHtml}
           </div>
@@ -8531,18 +8658,7 @@ main.addEventListener("click", (ev) => {
     const idx = Number(d.sztabSessionIdx || 0);
     const target = sessions[idx] || sessions[0];
     if (target) {
-      sessionPlanId = target.planId === "fingers" ? "climb" : (target.planId || sessionPlanId);
-      if (target.minutes) sessionMinutes = Math.max(15, Math.min(90, Number(target.minutes)));
-      if (target.difficultyScalePct != null) {
-        setDifficultyScalePct(target.difficultyScalePct);
-      } else if (plan?.difficultyScalePct != null) {
-        setDifficultyScalePct(plan.difficultyScalePct);
-      }
-      activeStationIdx = -1;
-      manualSwaps = {};
-      coachStationOverrides = {};
-      coachAddedExercises = [];
-      persistState();
+      applyOrchestratedSessionToCockpit(target, { persist: true });
       if (currentRoute() !== "today") location.hash = "#today";
       else render();
       notice("Loaded SZTAB orchestrated session into Today.");
@@ -8972,7 +9088,6 @@ export function writeFullFieldworkSyncSnapshot(snap) {
     }
     if (incomingPlan) {
       setStoredOrchestratedPlan(incomingPlan, state);
-      applyOrchestratedTodayIfAvailable();
     }
     if (snap.setup && typeof snap.setup === "object") {
       writeStorage("setup", snap.setup);
@@ -8989,6 +9104,7 @@ export function writeFullFieldworkSyncSnapshot(snap) {
       }
       sessionFingerWorkout = snap.setup.fingerWorkout || sessionFingerWorkout;
     }
+    applyOrchestratedTodayIfAvailable();
     if (snap.checkin && typeof snap.checkin === "object") {
       checkIn = snap.checkin;
       writeStorage("checkin", checkIn);
@@ -9651,6 +9767,7 @@ function renderCalendarDrawer() {
               ${
                 fwEntry
                   ? `<span>${escapeHtml(fwEntry.title || fwFocus)} (${escapeHtml(fwFocus)})</span>
+                     ${fwEntry.equipmentLabel ? `<span class="spec-badge">${escapeHtml(fwEntry.equipmentLabel)}</span>` : ""}
                      <span class="spec-badge sztab-badge">SZTAB</span>
                      <span class="spec-badge">${escapeHtml(fwStatus)}</span>`
                   : "—"
@@ -9747,6 +9864,19 @@ window.addEventListener("hashchange", () => {
   if (calendarDrawerDialog?.open) calendarDrawerDialog.close();
   navigateRender();
   scrollTo(0, 0);
+});
+
+window.addEventListener("storage", (ev) => {
+  if (ev.key === "fieldwork.adaptive.v2") {
+    const raw = readStorage("adaptive.v2", null);
+    if (raw && typeof raw === "object") {
+      state = migrateState({ adaptiveState: raw });
+      applyOrchestratedTodayIfAvailable();
+      render();
+    }
+  } else if (ev.key === "fieldwork_orchestrated_schedule_v1") {
+    render();
+  }
 });
 
 render();

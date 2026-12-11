@@ -25,11 +25,134 @@ import {
   buildAdaptiveSession,
   parseSetsAndTargetsFromDose,
 } from "../adaptive.mjs";
-import { getExerciseById, plans } from "../engine.mjs";
+import { getExerciseById, plans, equipment } from "../engine.mjs";
 import { normalizeFieldworkSessionToLoadEvent } from "./crossApp.mjs";
 
 const VALID_PLAN_IDS = new Set(plans.map((p) => p.id));
+const EQUIPMENT_BY_ID = new Map(equipment.map((e) => [e.id, e]));
 const FINGER_AND_GRIP_GEAR = new Set(["bm1000", "bm2000", "pinch"]);
+
+export function formatEquipmentLabel(equipmentIds = [], gearMode = "equipment") {
+  if (gearMode === "bodyweight" || !Array.isArray(equipmentIds) || equipmentIds.length === 0) {
+    return "Bodyweight only";
+  }
+  const names = equipmentIds
+    .map((id) => EQUIPMENT_BY_ID.get(id)?.name || id)
+    .filter(Boolean);
+  return names.length > 0 ? names.join(", ") : "Bodyweight only";
+}
+
+export function recommendSessionEquipment({
+  availableEquipment = [],
+  planId = "cali",
+  climbFocus = "full",
+  effortId = "moderate",
+  minutes = 30,
+  nearKeyRun = false,
+  suppressFinger = false,
+} = {}) {
+  const owned = [...new Set((Array.isArray(availableEquipment) ? availableEquipment : []).filter((id) => EQUIPMENT_BY_ID.has(id)))];
+  const pickOwned = (preferred) => preferred.filter((id) => owned.includes(id) && (!suppressFinger || !FINGER_AND_GRIP_GEAR.has(id)));
+
+  if (owned.length === 0) {
+    return {
+      gearMode: "bodyweight",
+      equipmentIds: [],
+      equipmentLabel: "Bodyweight only",
+      equipmentRationale: "No equipment owned — tailored bodyweight session.",
+    };
+  }
+
+  if (planId === "hands" && (effortId === "easy" || nearKeyRun)) {
+    return {
+      gearMode: "bodyweight",
+      equipmentIds: [],
+      equipmentLabel: "Bodyweight only",
+      equipmentRationale: "Bodyweight handstand balance & wrist prep without extra load.",
+    };
+  }
+
+  if (nearKeyRun || effortId === "easy") {
+    const prehab = pickOwned(["band"]);
+    if (prehab.length > 0) {
+      return {
+        gearMode: "equipment",
+        equipmentIds: prehab,
+        equipmentLabel: formatEquipmentLabel(prehab, "equipment"),
+        equipmentRationale: "Low-stress resistance band prehab & recovery focus.",
+      };
+    }
+    return {
+      gearMode: "bodyweight",
+      equipmentIds: [],
+      equipmentLabel: "Bodyweight only",
+      equipmentRationale: "Bodyweight recovery & mobility to protect upcoming run/tendon load.",
+    };
+  }
+
+  if (planId === "climb" && climbFocus === "fingers" && !suppressFinger) {
+    const board = owned.includes("bm2000") ? ["bm2000"] : owned.includes("bm1000") ? ["bm1000"] : [];
+    const fingerGear = [...board, ...pickOwned(["pinch", "plates", "pulley", "band"])];
+    if (fingerGear.length > 0) {
+      return {
+        gearMode: "equipment",
+        equipmentIds: fingerGear,
+        equipmentLabel: formatEquipmentLabel(fingerGear, "equipment"),
+        equipmentRationale: "Owned fingerboard & loading gear for structured tendon strength.",
+      };
+    }
+  }
+
+  if (planId === "climb") {
+    const climbGear = pickOwned(["bar", "dumbbells", "kettlebells", "band", "vest", "bench"]);
+    if (climbGear.length > 0) {
+      return {
+        gearMode: "equipment",
+        equipmentIds: climbGear,
+        equipmentLabel: formatEquipmentLabel(climbGear, "equipment"),
+        equipmentRationale: "Owned pulling & core resistance gear for climbing strength.",
+      };
+    }
+  }
+
+  if (planId === "run") {
+    const runGear = pickOwned(["box", "kettlebells", "dumbbells", "band", "plates"]);
+    if (runGear.length > 0) {
+      return {
+        gearMode: "equipment",
+        equipmentIds: runGear,
+        equipmentLabel: formatEquipmentLabel(runGear, "equipment"),
+        equipmentRationale: "Owned lower-body & trunk resistance gear for running durability.",
+      };
+    }
+  }
+
+  if (planId === "cali" && minutes <= 20 && effortId !== "hard") {
+    return {
+      gearMode: "bodyweight",
+      equipmentIds: [],
+      equipmentLabel: "Bodyweight only",
+      equipmentRationale: "Express 20-minute bodyweight calisthenics flow.",
+    };
+  }
+
+  const generalGear = pickOwned(["bar", "band", "dumbbells", "kettlebells", "vest", "box", "bench"]);
+  if (generalGear.length > 0) {
+    return {
+      gearMode: "equipment",
+      equipmentIds: generalGear,
+      equipmentLabel: formatEquipmentLabel(generalGear, "equipment"),
+      equipmentRationale: "Owned strength equipment matched to today's calisthenics focus.",
+    };
+  }
+
+  return {
+    gearMode: "bodyweight",
+    equipmentIds: [],
+    equipmentLabel: "Bodyweight only",
+    equipmentRationale: "Bodyweight session tailored to today's focus.",
+  };
+}
 
 const HEAVY_ECCENTRIC_LOWER_IDS = new Set([
   "bulgarian-split-squat",
@@ -131,6 +254,7 @@ function normalizeDirective(directive = {}) {
         intensity: typeof s.intensity === "string" ? s.intensity.toLowerCase() : "moderate",
         capLowerEccentric: Boolean(s.capLowerEccentric),
         suppressFingerboard: Boolean(s.suppressFingerboard),
+        forceBodyweight: Boolean(s.forceBodyweight),
         rationale: typeof s.rationale === "string" ? s.rationale : "",
       };
     })
@@ -523,11 +647,6 @@ export async function proposeFieldworkMicrocycle(directive = {}, fieldworkState 
       lastFingerDateIso = dateIso;
     }
 
-    const slotEquip = suppressFinger
-      ? effectiveEquip.filter((id) => !FINGER_AND_GRIP_GEAR.has(id))
-      : effectiveEquip;
-    const slotGearSet = new Set(slotEquip);
-
     const minutes = Math.max(15, Math.min(90, Number(slot.minutes || alignedProfile.sessionMinutes || 30)));
     const variantId = nearKeyRun ? "classic" : i % 2 === 0 ? "classic" : "variety";
     const effortId =
@@ -541,9 +660,26 @@ export async function proposeFieldworkMicrocycle(directive = {}, fieldworkState 
               ? "moderate"
               : "challenging";
 
+    const forceBw =
+      Boolean(slot.forceBodyweight) ||
+      /\b(?:bodyweight\s+only|no\s+equipment)\b/i.test(norm.athleteProposals || "");
+    const availableEquipment = forceBw ? [] : effectiveEquip;
+    const recEquip = recommendSessionEquipment({
+      availableEquipment,
+      planId: dayPlanId,
+      climbFocus: dayClimbFocus || "full",
+      effortId,
+      minutes,
+      nearKeyRun,
+      suppressFinger,
+    });
+    const slotEquip = recEquip.equipmentIds;
+    const slotGearSet = new Set(slotEquip);
+
     const promptParts = [
       `Build a ${minutes}-minute ${dayPlanId}${dayClimbFocus === "fingers" ? " (fingerboard focus)" : ""} session for ${dateIso}.`,
       `Sub-focus: ${norm.effectiveSubFocus}.`,
+      `Athlete owned equipment: ${availableEquipment.length > 0 ? availableEquipment.join(", ") : "none (bodyweight only)"}. Recommended for today: ${recEquip.equipmentLabel} (${recEquip.equipmentRationale}).`,
     ];
     if (suppressFinger) {
       promptParts.push("Fingerboard/grip work suppressed for tendon recovery or CruxLab exclusion: do not include Beastmaker fingerboard or grip drills.");
@@ -573,7 +709,7 @@ export async function proposeFieldworkMicrocycle(directive = {}, fieldworkState 
         minutes,
         variantId,
         effortId,
-        gearMode: slotEquip.length > 0 ? "equipment" : "bodyweight",
+        gearMode: recEquip.gearMode,
         equipmentIds: slotEquip,
       },
       runtimeCtx: {
@@ -595,7 +731,7 @@ export async function proposeFieldworkMicrocycle(directive = {}, fieldworkState 
           effortId,
           fingerWorkoutId: alignedProfile.fingerWorkout,
         },
-        gearMode: slotEquip.length > 0 ? "equipment" : "bodyweight",
+        gearMode: recEquip.gearMode,
         equipmentIds: slotEquip,
         crossAppContext: peerContext || null,
         now: dayMs,
@@ -645,6 +781,15 @@ export async function proposeFieldworkMicrocycle(directive = {}, fieldworkState 
 
     const finalSession = aligned.session;
     const flatExercises = (finalSession.blocks || []).flatMap((b) => b.exercises || []);
+    const ownedSet = new Set(availableEquipment);
+    const usedGearIds = [...new Set(
+      flatExercises
+        .flatMap((ex) => (Array.isArray(ex.gear) ? ex.gear : ex.gear ? [ex.gear] : []))
+        .filter((g) => g && g !== "bodyweight" && ownedSet.has(g) && (!suppressFinger || !FINGER_AND_GRIP_GEAR.has(g))),
+    )];
+    const finalGearIds = usedGearIds.length > 0 ? usedGearIds : (recEquip.gearMode === "equipment" ? slotEquip : []);
+    const finalGearMode = finalGearIds.length > 0 ? "equipment" : "bodyweight";
+    const finalEquipmentLabel = formatEquipmentLabel(finalGearIds, finalGearMode);
     const planMeta = plans.find((p) => p.id === dayPlanId) || plans[0];
     const focusText = slot.rationale
       ? slot.rationale
@@ -693,6 +838,10 @@ export async function proposeFieldworkMicrocycle(directive = {}, fieldworkState 
       suppressFingerboard: suppressFinger,
       capLowerEccentric: nearKeyRun,
       subFocus: norm.effectiveSubFocus,
+      gearMode: finalGearMode,
+      equipmentIds: finalGearIds,
+      equipmentLabel: finalEquipmentLabel,
+      equipmentRationale: recEquip.equipmentRationale,
       exercises: flatExercises.map((ex) => ex.name || ex.id),
       exerciseIds: flatExercises.map((ex) => ex.id),
       loadEstimate: {
