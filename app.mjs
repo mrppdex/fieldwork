@@ -95,6 +95,14 @@ import {
   evaluateFieldworkHandoffNotes,
   summarizePeerLoadForFieldwork,
 } from "./coach/crossApp.mjs";
+import {
+  normalizeIntervalsRun,
+  extractBiegatakCalendarRuns,
+  reconcileIntervalsWithBiegatak,
+  buildResolvedRunningCalendar,
+  mergeResolvedRunsIntoSharedCalendar,
+  mergeResolvedRunsIntoBiegatakStore,
+} from "./coach/intervalsSync.mjs";
 import { mountDemo3D } from "./viewer3d.mjs";
 import { demoSVG, boardGuideSVG, getBoardHoldSpec } from "./demos.mjs";
 import {
@@ -866,6 +874,10 @@ let pendingMemoryCandidates = [];
 let pendingSztabSelectedDates = null;
 let pendingSztabProposalId = null;
 let calendarDrawerHorizon = 7;
+let intervalsSyncBusy = false;
+let intervalsSyncError = null;
+let intervalsReconciliation = null;
+let intervalsResolutions = {};
 let coachHistory = Array.isArray(readStorage("coach.history", []))
   ? readStorage("coach.history", []).slice(-16)
   : [];
@@ -2232,6 +2244,26 @@ function renderTodayView() {
     ${draftBannerHtml}
     ${pendingInboxHtml}
     ${sztabBannerHtml}
+
+    ${(() => {
+      const calRuns = Array.isArray(state.runningCalendar?.sessions) ? state.runningCalendar.sessions : [];
+      if (calRuns.length === 0) return "";
+      const todayIso = todayIsoKey();
+      const tomorrowIso = new Date((Date.parse(`${todayIso}T12:00:00Z`) || Date.now()) + 86400000).toISOString().slice(0, 10);
+      const keyUpcoming = calRuns.filter(
+        (r) =>
+          (r.date === todayIso || r.date === tomorrowIso) &&
+          (r.intensity === "hard" || r.modality === "long" || r.modality === "tempo" || r.modality === "intervals" || Number(r.distanceKm || 0) >= 14 || Number(r.durationMin || 0) >= 60),
+      );
+      if (keyUpcoming.length === 0) return "";
+      const run0 = keyUpcoming[0];
+      const whenLbl = run0.date === todayIso ? "Today" : "Tomorrow";
+      const metrics = [run0.distanceKm ? `${run0.distanceKm} km` : null, run0.durationMin ? `${run0.durationMin}m` : null].filter(Boolean).join(" · ");
+      return `<div class="running-awareness-banner" role="status" aria-label="Upcoming key run awareness">
+        <span class="spec-badge">${escapeHtml(whenLbl)} Run</span>
+        <span><b>${escapeHtml(run0.title || "Key Run")}</b>${metrics ? ` (${escapeHtml(metrics)})` : ""} — protect lower-body eccentric recovery.</span>
+      </div>`;
+    })()}
 
     ${renderSztabOrchestratedBanner()}
 
@@ -9241,6 +9273,9 @@ export function readFullFieldworkSyncSnapshot() {
     },
     activeDraft,
     ...(orchestratedPlan ? { orchestratedPlan } : {}),
+    ...(adaptive?.runningCalendar || state.runningCalendar
+      ? { runningCalendar: adaptive?.runningCalendar || state.runningCalendar }
+      : {}),
     sztabDossier,
   };
 }
@@ -9258,6 +9293,9 @@ export function writeFullFieldworkSyncSnapshot(snap) {
     if (snap.adaptive) {
       const migrated = migrateState({ adaptiveState: snap.adaptive });
       if (incomingPlan) migrated.orchestratedPlan = incomingPlan;
+      if (snap.runningCalendar && !migrated.runningCalendar) {
+        migrated.runningCalendar = snap.runningCalendar;
+      }
       state = migrated;
       writeStorage("adaptive.v2", migrated);
       writeStorage("sessions", migrated.sessions || []);
@@ -9409,6 +9447,13 @@ export function mergeFieldworkLocalAndRemote(local, remote) {
     }
   }
 
+  const localRunCal = local.runningCalendar || local.adaptive?.runningCalendar || null;
+  const remoteRunCal = remote.runningCalendar || remote.adaptive?.runningCalendar || null;
+  const mergedRunningCalendar =
+    localRunCal && remoteRunCal
+      ? (parsePlanTs(localRunCal) >= parsePlanTs(remoteRunCal) ? localRunCal : remoteRunCal)
+      : (localRunCal || remoteRunCal || null);
+
   const mergedProfile = base.adaptive?.profile || local.adaptive?.profile || remote.adaptive?.profile;
   const mergedAdaptive = {
     version: Math.max(Number(local.adaptive?.version || 2), Number(remote.adaptive?.version || 2)),
@@ -9423,6 +9468,7 @@ export function mergeFieldworkLocalAndRemote(local, remote) {
     coachMemories: [...memMap.values()],
     deletedMemoryIds: [...deletedMemSet],
     ...(mergedOrchestratedPlan ? { orchestratedPlan: mergedOrchestratedPlan } : {}),
+    ...(mergedRunningCalendar ? { runningCalendar: mergedRunningCalendar } : {}),
   };
   const mergedCheckin = base.checkin || local.checkin || remote.checkin || DEFAULT_CHECKIN;
   const sztabDossier = buildFieldworkAthleteDossier(mergedAdaptive, mergedCheckin, null);
@@ -9436,6 +9482,7 @@ export function mergeFieldworkLocalAndRemote(local, remote) {
     legacySessions: mergedSessions,
     coachHistory: [...msgMap.values()].slice(-60),
     ...(mergedOrchestratedPlan ? { orchestratedPlan: mergedOrchestratedPlan } : {}),
+    ...(mergedRunningCalendar ? { runningCalendar: mergedRunningCalendar } : {}),
     sztabDossier,
   };
 }
@@ -9930,6 +9977,133 @@ coachSettingsDialog?.addEventListener("submit", async (ev) => {
   }
 });
 
+async function commitResolvedRunningCalendar({ pushToIntervals = false } = {}) {
+  if (!intervalsReconciliation) return;
+  const updatedAt = new Date().toISOString();
+  const resolved = buildResolvedRunningCalendar({
+    reconciliation: intervalsReconciliation,
+    resolutions: intervalsResolutions,
+    updatedAt,
+  });
+  if (pushToIntervals && resolved.needsIntervalsPush) {
+    intervalsSyncBusy = true;
+    intervalsSyncError = null;
+    renderCalendarDrawer();
+    try {
+      await syncBridge.pushIntervalsWorkouts({
+        workouts: resolved.workoutsToUpsert,
+        deleteEventIds: resolved.deleteEventIds,
+      });
+    } catch (err) {
+      intervalsSyncBusy = false;
+      intervalsSyncError = err?.message || "Failed to push resolved workouts to Intervals.icu.";
+      renderCalendarDrawer();
+      return;
+    }
+    intervalsSyncBusy = false;
+  }
+
+  const nextRunningCal = {
+    updatedAt,
+    oldest: intervalsReconciliation.oldest,
+    newest: intervalsReconciliation.newest,
+    source: "intervals",
+    sessions: resolved.activeRuns,
+  };
+  state = { ...state, runningCalendar: nextRunningCal };
+  writeStorage("adaptive.v2", state);
+  syncBridge?.schedulePush?.();
+
+  const prevShared = readSharedJson("paweldos.sharedCalendar.v1", null);
+  writeSharedJson(
+    "paweldos.sharedCalendar.v1",
+    mergeResolvedRunsIntoSharedCalendar(prevShared, {
+      activeRuns: resolved.activeRuns,
+      oldest: intervalsReconciliation.oldest,
+      newest: intervalsReconciliation.newest,
+      updatedAt,
+    }),
+  );
+
+  const prevBt = readSharedJson("biegatak.snapshotCoachStore.v1", null);
+  if (prevBt && typeof prevBt === "object") {
+    writeSharedJson(
+      "biegatak.snapshotCoachStore.v1",
+      mergeResolvedRunsIntoBiegatakStore(prevBt, {
+        activeRuns: resolved.activeRuns,
+        oldest: intervalsReconciliation.oldest,
+        newest: intervalsReconciliation.newest,
+        updatedAt,
+      }),
+    );
+  }
+
+  writeSharedJson("biegatak.intervalsEventsCache.v1", {
+    updatedAt,
+    oldest: intervalsReconciliation.oldest,
+    newest: intervalsReconciliation.newest,
+    events: resolved.activeRuns,
+  });
+
+  intervalsReconciliation = null;
+  intervalsResolutions = {};
+  intervalsSyncError = null;
+  renderCalendarDrawer();
+  render();
+  notice(
+    pushToIntervals && resolved.needsIntervalsPush
+      ? "Running calendar synced & pushed to Intervals.icu."
+      : "Running calendar updated.",
+  );
+}
+
+async function handleSyncIntervalsCalendar() {
+  if (intervalsSyncBusy) return;
+  const horizon = calendarDrawerHorizon === 14 ? 14 : 7;
+  const oldest = todayIsoKey();
+  const startMs = Date.parse(`${oldest}T12:00:00Z`) || Date.now();
+  const newest = new Date(startMs + (horizon - 1) * 86400000).toISOString().slice(0, 10);
+
+  intervalsSyncBusy = true;
+  intervalsSyncError = null;
+  renderCalendarDrawer();
+
+  try {
+    const res = await syncBridge.fetchIntervalsWorkouts({ oldest, newest });
+    const intervalsRuns = (Array.isArray(res?.events) ? res.events : []).map(normalizeIntervalsRun);
+    const localBt = readSharedJson("biegatak.snapshotCoachStore.v1", null);
+    const biegatakStore = localBt || res?.biegatakCloudState || null;
+    const sharedCalendar = readSharedJson("paweldos.sharedCalendar.v1", null);
+    const biegatakRuns = extractBiegatakCalendarRuns({
+      biegatakStore,
+      sharedCalendar,
+      oldest,
+      newest,
+    });
+    const rec = reconcileIntervalsWithBiegatak({
+      intervalsRuns,
+      biegatakRuns,
+      oldest,
+      newest,
+    });
+    intervalsReconciliation = rec;
+    intervalsResolutions = Object.fromEntries(
+      rec.conflicts.map((c) => [c.date, c.defaultResolution]),
+    );
+    intervalsSyncBusy = false;
+
+    if (rec.conflictCount === 0) {
+      await commitResolvedRunningCalendar({ pushToIntervals: false });
+      return;
+    }
+    renderCalendarDrawer();
+  } catch (err) {
+    intervalsSyncBusy = false;
+    intervalsSyncError = err?.message || "Could not sync Intervals.icu.";
+    renderCalendarDrawer();
+  }
+}
+
 function renderCalendarDrawer() {
   if (!calendarDrawerDialog) return;
   const horizon = calendarDrawerHorizon === 14 ? 14 : 7;
@@ -9941,6 +10115,9 @@ function renderCalendarDrawer() {
   const dates = Array.from({ length: horizon }, (_, i) =>
     new Date(startMs + i * 86400000).toISOString().slice(0, 10),
   );
+  const endIso = dates[dates.length - 1] || startIso;
+  const activeRunCal = state.runningCalendar;
+  const activeRunSessions = Array.isArray(activeRunCal?.sessions) ? activeRunCal.sessions : [];
 
   const sharedSessions = Array.isArray(sharedCal?.sessions) ? sharedCal.sessions : [];
   const rowsHtml = dates
@@ -9950,7 +10127,11 @@ function renderCalendarDrawer() {
       const fwPendingList = (pendingProp?.sessions || []).filter((s) => s && s.date === dateIso);
       const fwPending = fwPendingList[0] || null;
 
-      const runEntries = daySessions.filter((s) => s.sport === "biegatak");
+      const calRunsForDay = activeRunSessions.filter((r) => r && r.date === dateIso);
+      const runEntries =
+        calRunsForDay.length > 0 && (!activeRunCal?.oldest || dateIso >= activeRunCal.oldest) && (!activeRunCal?.newest || dateIso <= activeRunCal.newest)
+          ? calRunsForDay
+          : daySessions.filter((s) => s.sport === "biegatak");
       const climbEntries = daySessions.filter((s) => s.sport === "cruxlab");
       const fwSharedEntries = daySessions.filter((s) => s.sport === "fieldwork");
       const fwList = fwPendingList.length > 0
@@ -9983,6 +10164,29 @@ function renderCalendarDrawer() {
             .join("<br />")
         : "—";
 
+      const renderRunList = (entries) =>
+        entries.length > 0
+          ? entries
+              .map((entry) => {
+                const metrics = [
+                  entry.distanceKm ? `${entry.distanceKm} km` : null,
+                  entry.durationMin ? `${entry.durationMin}m` : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+                const srcLabel =
+                  entry.source === "intervals"
+                    ? "Intervals.icu"
+                    : entry.source === "biegatak"
+                      ? "BiegaTak"
+                      : entry.orchestratedBy === "sztab"
+                        ? "SZTAB"
+                        : entry.acceptanceStatus || entry.status || "planned";
+                return `${escapeHtml(entry.title || "Run")}${metrics ? ` <span class="help">(${escapeHtml(metrics)})</span>` : ""} <span class="spec-badge">${escapeHtml(srcLabel)}</span>`;
+              })
+              .join("<br />")
+          : "—";
+
       const renderSportList = (entries, fallbackLabel) =>
         entries.length > 0
           ? entries
@@ -10001,7 +10205,7 @@ function renderCalendarDrawer() {
         <div class="calendar-day-sports">
           <div class="calendar-sport-cell">
             <span class="micro">Running</span>
-            <span>${renderSportList(runEntries, "Run")}</span>
+            <span>${renderRunList(runEntries)}</span>
           </div>
           <div class="calendar-sport-cell">
             <span class="micro">Fieldwork</span>
@@ -10026,16 +10230,71 @@ function renderCalendarDrawer() {
     })
     .join("");
 
+  const runCalStatusHtml = activeRunCal
+    ? `<div class="intervals-status-bar">
+        <span><b>Running Calendar:</b> ${activeRunSessions.length} run(s) (${escapeHtml(activeRunCal.oldest || startIso)} → ${escapeHtml(activeRunCal.newest || endIso)})</span>
+        <span class="help">${activeRunCal.updatedAt ? `Synced ${escapeHtml(String(activeRunCal.updatedAt).slice(0, 16).replace("T", " "))}` : ""}</span>
+      </div>`
+    : "";
+
+  const conflictResolverHtml =
+    intervalsReconciliation && intervalsReconciliation.conflictCount > 0
+      ? `<section class="intervals-conflict-panel" role="region" aria-label="Intervals.icu Conflict Resolver">
+          <div class="intervals-conflict-head">
+            <div>
+              <strong>${intervalsReconciliation.conflictCount} Running Calendar Conflict${intervalsReconciliation.conflictCount === 1 ? "" : "s"}</strong>
+              <div class="help">Choose which schedule to keep for each date (${intervalsReconciliation.matchedCount} matched).</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="tiny-btn" data-action="resolve-all-intervals">Use All Intervals.icu</button>
+              <button type="button" class="tiny-btn" data-action="resolve-all-biegatak">Use All BiegaTak</button>
+            </div>
+          </div>
+          <div class="intervals-conflict-list">
+            ${intervalsReconciliation.conflicts
+              .map((c) => {
+                const choice = intervalsResolutions[c.date] || c.defaultResolution;
+                const ivDesc = (c.intervals || []).map((r) => `${r.title}${r.distanceKm ? ` (${r.distanceKm} km)` : ""}`).join(", ") || "None";
+                const btDesc = (c.biegatak || []).map((r) => `${r.title}${r.distanceKm ? ` (${r.distanceKm} km)` : ""}`).join(", ") || "None";
+                return `<div class="intervals-conflict-row">
+                  <div class="intervals-conflict-meta">
+                    <strong>${escapeHtml(c.date)}</strong>
+                    <span class="spec-badge">${escapeHtml(c.status.replace(/_/g, " "))}</span>
+                  </div>
+                  <div class="help"><b>Intervals.icu:</b> ${escapeHtml(ivDesc)} · <b>BiegaTak:</b> ${escapeHtml(btDesc)}</div>
+                  <div class="pill-group" style="margin-top:4px;">
+                    <button type="button" class="hw-pill ${choice === "intervals" ? "on" : ""}" data-resolve-date="${escapeHtml(c.date)}" data-resolve-choice="intervals">Use Intervals.icu</button>
+                    <button type="button" class="hw-pill ${choice === "biegatak" ? "on" : ""}" data-resolve-date="${escapeHtml(c.date)}" data-resolve-choice="biegatak">Use BiegaTak</button>
+                    <button type="button" class="hw-pill ${choice === "keep_both" ? "on" : ""}" data-resolve-date="${escapeHtml(c.date)}" data-resolve-choice="keep_both">Keep Both</button>
+                  </div>
+                </div>`;
+              })
+              .join("")}
+          </div>
+          <div class="dialog-actions" style="justify-content:flex-start;flex-wrap:wrap;gap:8px;margin-top:10px;">
+            <button type="button" class="tiny-btn primary" data-action="apply-intervals-push" ${intervalsSyncBusy ? "disabled" : ""}>Apply &amp; Push to Intervals.icu</button>
+            <button type="button" class="tiny-btn" data-action="apply-intervals-local" ${intervalsSyncBusy ? "disabled" : ""}>Apply Locally Only</button>
+            <button type="button" class="tiny-btn" data-action="cancel-intervals-reconcile">Cancel</button>
+          </div>
+        </section>`
+      : "";
+
   calendarDrawerDialog.innerHTML = `
     <div class="viewer-body">
       ${dialogHead("Multi-Sport Calendar", "calendar-drawer-close")}
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
         <h2 id="calendar-drawer-title" tabindex="-1" style="margin:0;">${horizon}-Day Schedule</h2>
-        <div class="pill-group">
-          <button type="button" class="hw-pill ${horizon === 7 ? "on" : ""}" data-cal-horizon="7">7 Days</button>
-          <button type="button" class="hw-pill ${horizon === 14 ? "on" : ""}" data-cal-horizon="14">14 Days</button>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="tiny-btn" data-action="sync-intervals-calendar" ${intervalsSyncBusy ? "disabled" : ""}>${intervalsSyncBusy ? "Syncing…" : "Sync Intervals.icu"}</button>
+          <div class="pill-group">
+            <button type="button" class="hw-pill ${horizon === 7 ? "on" : ""}" data-cal-horizon="7">7 Days</button>
+            <button type="button" class="hw-pill ${horizon === 14 ? "on" : ""}" data-cal-horizon="14">14 Days</button>
+          </div>
         </div>
       </div>
+      ${runCalStatusHtml}
+      ${intervalsSyncError ? `<div class="autoreg-alert" data-status="stop_pain" role="alert" style="margin-bottom:10px;"><div><b>Intervals.icu Sync</b><div class="help">${escapeHtml(intervalsSyncError)}</div></div></div>` : ""}
+      ${conflictResolverHtml}
       <div class="calendar-drawer-list">${rowsHtml}</div>
       <div class="dialog-actions" style="justify-content:flex-start;flex-wrap:wrap;gap:8px;margin-top:14px;">
         <a class="tiny-btn" href="/biegatak/dist/index.html">Open BiegaTak</a>
@@ -10060,6 +10319,26 @@ calendarDrawerDialog?.addEventListener("click", (ev) => {
     calendarDrawerDialog.close();
   } else if (btn.dataset.calHorizon) {
     calendarDrawerHorizon = Number(btn.dataset.calHorizon) === 14 ? 14 : 7;
+    renderCalendarDrawer();
+  } else if (action === "sync-intervals-calendar") {
+    void handleSyncIntervalsCalendar();
+  } else if (action === "resolve-all-intervals" && intervalsReconciliation) {
+    for (const c of intervalsReconciliation.conflicts) intervalsResolutions[c.date] = "intervals";
+    renderCalendarDrawer();
+  } else if (action === "resolve-all-biegatak" && intervalsReconciliation) {
+    for (const c of intervalsReconciliation.conflicts) intervalsResolutions[c.date] = "biegatak";
+    renderCalendarDrawer();
+  } else if (btn.dataset.resolveDate && btn.dataset.resolveChoice) {
+    intervalsResolutions[btn.dataset.resolveDate] = btn.dataset.resolveChoice;
+    renderCalendarDrawer();
+  } else if (action === "apply-intervals-push") {
+    void commitResolvedRunningCalendar({ pushToIntervals: true });
+  } else if (action === "apply-intervals-local") {
+    void commitResolvedRunningCalendar({ pushToIntervals: false });
+  } else if (action === "cancel-intervals-reconcile") {
+    intervalsReconciliation = null;
+    intervalsResolutions = {};
+    intervalsSyncError = null;
     renderCalendarDrawer();
   } else if (action === "cal-accept-fw" && btn.dataset.date) {
     const prop = getPendingSztabProposal();

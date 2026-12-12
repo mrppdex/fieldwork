@@ -20,6 +20,24 @@ export {
 
 const CROSS_APP_CACHE_KEY = "fieldwork.crossAppCache";
 
+export function readSameOriginIntervalsCredentials() {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) {
+      return { apiKey: "", athleteId: "" };
+    }
+    const raw = window.localStorage.getItem("sztab_state_v1");
+    if (!raw) return { apiKey: "", athleteId: "" };
+    const parsed = JSON.parse(raw);
+    const keys = parsed?.localApiKeys && typeof parsed.localApiKeys === "object" ? parsed.localApiKeys : {};
+    return {
+      apiKey: typeof keys.intervalsApiKey === "string" ? keys.intervalsApiKey.trim() : "",
+      athleteId: typeof keys.intervalsAthleteId === "string" ? keys.intervalsAthleteId.trim() : "",
+    };
+  } catch {
+    return { apiKey: "", athleteId: "" };
+  }
+}
+
 let sdkMod = null;
 let sdkModPromise = null;
 let sdkRetryNonce = 0;
@@ -301,6 +319,91 @@ export function createFieldworkSyncBridge({
     return res;
   }
 
+  async function authedFetch(url, options = {}, fetchImpl = globalThis.fetch) {
+    if (typeof fetchImpl !== "function") {
+      throw new Error("Fetch is unavailable in this environment.");
+    }
+    const makeHeaders = () => {
+      const token = sdk?.getUser?.()?.token?.access_token || client?.getCurrentUser?.()?.token?.access_token || "";
+      return {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(options.headers || {}),
+      };
+    };
+    let resp = await fetchImpl(url, { ...options, headers: makeHeaders() });
+    if (resp.status === 401 && typeof sdk?.refreshSession === "function") {
+      await sdk.refreshSession().catch(() => null);
+      resp = await fetchImpl(url, { ...options, headers: makeHeaders() });
+    }
+    return resp;
+  }
+
+  async function fetchIntervalsWorkouts({ oldest, newest, fetchImpl = globalThis.fetch } = {}) {
+    const creds = readSameOriginIntervalsCredentials();
+    const resp = await authedFetch(
+      "/api/intervals/workouts",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          ...(oldest ? { oldest } : {}),
+          ...(newest ? { newest } : {}),
+          ...(creds.apiKey ? { apiKey: creds.apiKey } : {}),
+          ...(creds.athleteId ? { athleteId: creds.athleteId } : {}),
+        }),
+      },
+      fetchImpl,
+    );
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      if (resp.status === 401) {
+        throw new Error("Your PAWEL-DOS Cloud Sync session expired (401). Sign in again via AI Coach & Cloud Sync, then retry.");
+      }
+      throw new Error(json?.error || `Intervals.icu sync failed (HTTP ${resp.status}).`);
+    }
+
+    let biegatakCloudState = null;
+    try {
+      const hasLocalBt = typeof window !== "undefined" && Boolean(window.localStorage?.getItem("biegatak.snapshotCoachStore.v1"));
+      if (!hasLocalBt) {
+        const btRes = await authedFetch("/api/sync/state/biegatak", { method: "GET" }, fetchImpl);
+        if (btRes.ok) {
+          const btJson = await btRes.json().catch(() => null);
+          biegatakCloudState = btJson?.state || btJson || null;
+        }
+      }
+    } catch {
+      // best-effort fallback only
+    }
+
+    return { ...json, biegatakCloudState };
+  }
+
+  async function pushIntervalsWorkouts({ workouts = [], deleteEventIds = [], fetchImpl = globalThis.fetch } = {}) {
+    const creds = readSameOriginIntervalsCredentials();
+    const resp = await authedFetch(
+      "/api/intervals/workouts/upsert",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          workouts,
+          deleteEventIds,
+          ...(creds.apiKey ? { apiKey: creds.apiKey } : {}),
+          ...(creds.athleteId ? { athleteId: creds.athleteId } : {}),
+        }),
+      },
+      fetchImpl,
+    );
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      if (resp.status === 401) {
+        throw new Error("Your PAWEL-DOS Cloud Sync session expired (401). Sign in again via AI Coach & Cloud Sync, then retry.");
+      }
+      throw new Error(json?.error || `Intervals.icu push failed (HTTP ${resp.status}).`);
+    }
+    return json;
+  }
+
   return {
     init,
     retryInit: () => init({ forceRetry: true }),
@@ -322,6 +425,8 @@ export function createFieldworkSyncBridge({
     ackPeerNote,
     leavePeerNote,
     refreshCrossAppContext,
+    fetchIntervalsWorkouts,
+    pushIntervalsWorkouts,
     getCachedCrossApp: readCachedCrossApp,
     getAthleteDossier: (checkIn = null, now = Date.now()) =>
       buildFieldworkAthleteDossier(readLocalState?.() || {}, checkIn, readCachedCrossApp(), now),

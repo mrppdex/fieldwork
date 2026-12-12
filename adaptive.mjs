@@ -1296,6 +1296,7 @@ export function migrateState({ setup, sessions, adaptiveState } = {}) {
   const pendingSztabProposal = sanitizePendingSztabProposal(adaptiveState?.pendingSztabProposal, baseProfile.sessionMinutes);
   const coachMemories = sanitizeCoachMemories(adaptiveState?.coachMemories);
   const deletedMemoryIds = sanitizeDeletedMemoryIds(adaptiveState?.deletedMemoryIds);
+  const runningCalendar = sanitizeRunningCalendar(adaptiveState?.runningCalendar);
   return {
     version: SCHEMA_VERSION,
     profile: baseProfile,
@@ -1310,6 +1311,34 @@ export function migrateState({ setup, sessions, adaptiveState } = {}) {
     pendingSztabProposal,
     coachMemories,
     deletedMemoryIds,
+    runningCalendar,
+  };
+}
+
+function sanitizeRunningCalendar(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const sessions = Array.isArray(raw.sessions)
+    ? raw.sessions
+        .filter((s) => s && typeof s === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(String(s.date || '')))
+        .map((s) => ({
+          id: s.id != null ? String(s.id) : `run-${s.date}`,
+          externalId: s.externalId ? String(s.externalId) : null,
+          date: String(s.date),
+          title: typeof s.title === 'string' && s.title.trim() ? s.title.trim() : 'Planned Run',
+          description: typeof s.description === 'string' ? s.description : '',
+          durationMin: finiteNum(s.durationMin, null),
+          distanceKm: finiteNum(s.distanceKm, null),
+          modality: typeof s.modality === 'string' ? s.modality : 'easy',
+          intensity: typeof s.intensity === 'string' ? s.intensity : 'moderate',
+          source: typeof s.source === 'string' ? s.source : 'intervals',
+        }))
+    : [];
+  return {
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
+    oldest: typeof raw.oldest === 'string' ? raw.oldest : '',
+    newest: typeof raw.newest === 'string' ? raw.newest : '',
+    source: typeof raw.source === 'string' ? raw.source : 'intervals',
+    sessions,
   };
 }
 
