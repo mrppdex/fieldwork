@@ -623,6 +623,7 @@ export async function proposeFieldworkMicrocycle(directive = {}, fieldworkState 
         });
 
   let lastFingerDateIso = null;
+  const seenDateCounts = new Map();
 
   for (let i = 0; i < dayPlans.length; i++) {
     const slot = dayPlans[i];
@@ -806,8 +807,17 @@ export async function proposeFieldworkMicrocycle(directive = {}, fieldworkState 
               ? "Fingerboard & tendon strength"
               : planMeta.focus;
 
+    const dateCount = seenDateCounts.get(dateIso) || 0;
+    seenDateCounts.set(dateIso, dateCount + 1);
+    const entryId =
+      typeof slot.id === "string" && slot.id.trim()
+        ? slot.id.trim()
+        : dateCount === 0
+          ? `sztab-fw-${dateIso}`
+          : `sztab-fw-${dateIso}-${slot.trackId || slot.slot || dateCount}`;
+
     const loadEv = normalizeFieldworkSessionToLoadEvent({
-      id: `sztab-fw-${dateIso}`,
+      id: entryId,
       date: dayMs,
       seconds: minutes * 60,
       plan: dayPlanId,
@@ -822,7 +832,7 @@ export async function proposeFieldworkMicrocycle(directive = {}, fieldworkState 
     });
 
     const plannedEntry = {
-      id: `sztab-fw-${dateIso}`,
+      id: entryId,
       date: dateIso,
       dayIndex: isoToDayIndexMon0(dateIso),
       slot: slot.slot || "am",
@@ -857,7 +867,9 @@ export async function proposeFieldworkMicrocycle(directive = {}, fieldworkState 
     };
 
     plannedSessions.push(plannedEntry);
-    orchestratedSchedule[dateIso] = plannedEntry;
+    if (!orchestratedSchedule[dateIso]) {
+      orchestratedSchedule[dateIso] = plannedEntry;
+    }
   }
 
   const alignedMesocycle = alignMesocycleWithDirective(
@@ -882,6 +894,7 @@ export async function proposeFieldworkMicrocycle(directive = {}, fieldworkState 
       effectiveSubFocus: norm.effectiveSubFocus,
     },
     sessions: plannedSessions,
+    scheduleSessions: plannedSessions,
     orchestratedSchedule,
     mesocycle: alignedMesocycle,
     toolDefinitionsUsed: COACH_TOOL_DEFINITIONS.map((t) => t.function.name),

@@ -28,6 +28,7 @@ const files = new Set([
   "index.html",
   "styles.css",
   "app.mjs",
+  "meta.mjs",
   "icons.mjs",
   "engine.mjs",
   "adaptive.mjs",

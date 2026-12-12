@@ -1371,15 +1371,17 @@ export function filterEffectiveMemories(localMem = [], sharedMem = [], deletedId
 
 function sanitizePendingSztabProposal(raw, fallbackMinutes = 30) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const rawSessions = Array.isArray(raw.sessions)
+  const rawSessions = Array.isArray(raw.sessions) && raw.sessions.length > 0
     ? raw.sessions
-    : Array.isArray(raw.schedule)
-      ? raw.schedule
-      : raw.schedule && typeof raw.schedule === 'object'
-        ? Object.values(raw.schedule)
-        : raw.orchestratedSchedule && typeof raw.orchestratedSchedule === 'object'
-          ? Object.values(raw.orchestratedSchedule)
-          : [];
+    : Array.isArray(raw.scheduleSessions) && raw.scheduleSessions.length > 0
+      ? raw.scheduleSessions
+      : Array.isArray(raw.schedule)
+        ? raw.schedule
+        : raw.schedule && typeof raw.schedule === 'object'
+          ? Object.values(raw.schedule)
+          : raw.orchestratedSchedule && typeof raw.orchestratedSchedule === 'object'
+            ? Object.values(raw.orchestratedSchedule)
+            : [];
   const cleanSessions = rawSessions
     .filter((entry) => entry && typeof entry === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(String(entry.date || '')))
     .map((entry) => sanitizeScheduleEntry(entry.date, entry, fallbackMinutes));
@@ -1421,6 +1423,21 @@ function sanitizeScheduleEntry(dateKey, entry, fallbackMinutes = 30) {
     : undefined;
   const trackId = typeof entry.trackId === 'string' && entry.trackId.trim() ? entry.trackId.trim() : undefined;
   const blocks = Array.isArray(entry.blocks) ? entry.blocks : undefined;
+  const subSessionsRaw = Array.isArray(entry.sessions)
+    ? entry.sessions
+    : Array.isArray(entry.scheduleSessions)
+      ? entry.scheduleSessions
+      : null;
+  const subSessions = subSessionsRaw && subSessionsRaw.length > 1
+    ? subSessionsRaw
+        .filter((sub) => sub && typeof sub === 'object' && !Array.isArray(sub))
+        .map((sub) => {
+          const cleanSub = { ...sub };
+          delete cleanSub.sessions;
+          delete cleanSub.scheduleSessions;
+          return sanitizeScheduleEntry(dateKey, cleanSub, fallbackMinutes);
+        })
+    : undefined;
   return {
     ...entry,
     date: dateKey,
@@ -1444,6 +1461,7 @@ function sanitizeScheduleEntry(dateKey, entry, fallbackMinutes = 30) {
     ...(exercises ? { exercises } : {}),
     ...(exerciseIds ? { exerciseIds } : {}),
     ...(blocks ? { blocks } : {}),
+    ...(subSessions ? { sessions: subSessions, scheduleSessions: subSessions } : {}),
   };
 }
 
@@ -1470,6 +1488,13 @@ function isoToDayIndexMon0(isoDate) {
   return (d.getUTCDay() + 6) % 7;
 }
 
+export function getSztabProposalSessionKey(s) {
+  if (!s || typeof s !== 'object') return '';
+  if (typeof s.id === 'string' && s.id.trim()) return s.id.trim();
+  if (typeof s.trackId === 'string' && s.trackId.trim() && s.date) return `${s.date}|${s.trackId.trim()}`;
+  return String(s.date || '');
+}
+
 export function applySztabProposalDecision(stateInput, {
   proposal,
   selectedDates = null,
@@ -1486,12 +1511,23 @@ export function applySztabProposalDecision(stateInput, {
     ? new Set(selectedDates)
     : decision === 'reject'
       ? new Set()
-      : new Set(prop.sessions.map((s) => s.date));
+      : new Set(prop.sessions.map((s) => getSztabProposalSessionKey(s) || s.date).filter(Boolean));
+
+  const datesWithSessionSpecificKeys = new Set();
+  for (const s of prop.sessions) {
+    if (!s || !s.date) continue;
+    const sid = typeof s.id === 'string' && s.id.trim() ? s.id.trim() : '';
+    const comp = typeof s.trackId === 'string' && s.trackId.trim() ? `${s.date}|${s.trackId.trim()}` : '';
+    if ((sid && selectedSet.has(sid)) || (comp && selectedSet.has(comp))) {
+      datesWithSessionSpecificKeys.add(s.date);
+    }
+  }
 
   const nextSchedule = { ...(state.orchestratedSchedule || {}) };
   const acceptedSessions = [];
   const rejectedSessions = [];
   const ledgerEntries = {};
+  const acceptedByDate = new Map();
 
   const weekStart = prop.weekStartIso || prop.sessions[0]?.date;
   const weekEnd = weekStart ? addDaysIso(weekStart, 6) : null;
@@ -1507,17 +1543,24 @@ export function applySztabProposalDecision(stateInput, {
 
   for (const s of prop.sessions) {
     if (!s || !s.date) continue;
-    const isAccepted = decision !== 'reject' && selectedSet.has(s.date);
-    const sessionId = s.id || `sztab-fw-${s.date}`;
+    const sid = typeof s.id === 'string' && s.id.trim() ? s.id.trim() : '';
+    const comp = typeof s.trackId === 'string' && s.trackId.trim() ? `${s.date}|${s.trackId.trim()}` : '';
+    const matchedBySpecificKey = Boolean((sid && selectedSet.has(sid)) || (comp && selectedSet.has(comp)));
+    const matchedByDateFallback = !datesWithSessionSpecificKeys.has(s.date) && selectedSet.has(s.date);
+    const isAccepted = decision !== 'reject' && (matchedBySpecificKey || matchedByDateFallback);
+    const sessionId = sid || `sztab-fw-${s.date}`;
     if (isAccepted) {
-      nextSchedule[s.date] = {
+      const acceptedEntry = {
         ...sanitizeScheduleEntry(s.date, s, state.profile?.sessionMinutes || 30),
         proposalId: prop.proposalId,
         status: 'accepted',
         acceptanceStatus: 'accepted',
         acceptedAt: decidedAt,
       };
-      acceptedSessions.push(nextSchedule[s.date]);
+      acceptedSessions.push(acceptedEntry);
+      const list = acceptedByDate.get(s.date) || [];
+      list.push(acceptedEntry);
+      acceptedByDate.set(s.date, list);
     } else {
       rejectedSessions.push(s);
     }
@@ -1526,9 +1569,22 @@ export function applySztabProposalDecision(stateInput, {
       proposalId: prop.proposalId,
       sport: 'fieldwork',
       date: s.date,
+      ...(s.trackId ? { trackId: s.trackId } : {}),
       status: isAccepted ? 'accepted' : 'rejected',
       decidedAt,
     };
+  }
+
+  for (const [dateKey, dayList] of acceptedByDate.entries()) {
+    if (dayList.length === 1) {
+      nextSchedule[dateKey] = dayList[0];
+    } else if (dayList.length > 1) {
+      nextSchedule[dateKey] = {
+        ...dayList[0],
+        sessions: dayList,
+        scheduleSessions: dayList,
+      };
+    }
   }
 
   let nextOrchestratedPlan = state.orchestratedPlan || null;

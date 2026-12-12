@@ -41,6 +41,7 @@ import {
   buildAlternatives,
   getOrchestratedSessionForDate,
   applySztabProposalDecision,
+  getSztabProposalSessionKey,
 } from "./adaptive.mjs";
 import {
   DEEPSEEK_MODELS,
@@ -96,6 +97,11 @@ import {
 } from "./coach/crossApp.mjs";
 import { mountDemo3D } from "./viewer3d.mjs";
 import { demoSVG, boardGuideSVG, getBoardHoldSpec } from "./demos.mjs";
+import {
+  FIELDWORK_APP_META,
+  formatFieldworkVersionLabel,
+  refreshFieldworkAppMeta,
+} from "./meta.mjs";
 import {
   icon,
   bodyMapSVG,
@@ -424,16 +430,24 @@ function getPendingSztabProposal() {
   if (state.pendingSztabProposal && Array.isArray(state.pendingSztabProposal.sessions) && state.pendingSztabProposal.sessions.length > 0) {
     return state.pendingSztabProposal;
   }
+  if (state.pendingSztabProposal && Array.isArray(state.pendingSztabProposal.scheduleSessions) && state.pendingSztabProposal.scheduleSessions.length > 0) {
+    return {
+      ...state.pendingSztabProposal,
+      sessions: state.pendingSztabProposal.scheduleSessions,
+    };
+  }
   const mirror = readSharedJson("fieldwork_orchestrated_schedule_v1", null);
   const mirrorPending = mirror && typeof mirror === "object" && (mirror.acceptanceStatus === "pending" || mirror.status === "pending");
   const mirrorSessions = mirrorPending
-    ? Array.isArray(mirror.sessions)
+    ? Array.isArray(mirror.sessions) && mirror.sessions.length > 0
       ? mirror.sessions
-      : Array.isArray(mirror.schedule)
-        ? mirror.schedule
-        : mirror.schedule && typeof mirror.schedule === "object"
-          ? Object.values(mirror.schedule)
-          : []
+      : Array.isArray(mirror.scheduleSessions) && mirror.scheduleSessions.length > 0
+        ? mirror.scheduleSessions
+        : Array.isArray(mirror.schedule)
+          ? mirror.schedule
+          : mirror.schedule && typeof mirror.schedule === "object"
+            ? Object.values(mirror.schedule)
+            : []
     : [];
   if (mirrorSessions.length > 0) {
     return {
@@ -520,6 +534,44 @@ function applyOrchestratedSessionToCockpit(planned, { persist = true } = {}) {
   return true;
 }
 
+function buildSztabAcceptanceNotePayload(activeProp, acceptedSessions, rejectedSessions, decidedAt) {
+  const acceptedDates = acceptedSessions.map((s) => s.date);
+  const rejectedDates = rejectedSessions.map((s) => s.date);
+  const dateCounts = new Map();
+  for (const s of [...acceptedSessions, ...rejectedSessions]) {
+    if (s?.date) dateCounts.set(s.date, (dateCounts.get(s.date) || 0) + 1);
+  }
+  const decisions = {};
+  for (const s of acceptedSessions) {
+    if (s?.id) decisions[s.id] = "accepted";
+    if (s?.trackId && s?.date) decisions[`${s.date}|${s.trackId}`] = "accepted";
+    if (s?.date && dateCounts.get(s.date) === 1 && !decisions[s.date]) {
+      decisions[s.date] = "accepted";
+    }
+  }
+  for (const s of rejectedSessions) {
+    if (s?.id) decisions[s.id] = "rejected";
+    if (s?.trackId && s?.date) decisions[`${s.date}|${s.trackId}`] = "rejected";
+    if (s?.date && dateCounts.get(s.date) === 1 && !decisions[s.date]) {
+      decisions[s.date] = "rejected";
+    }
+  }
+  return {
+    toApp: "sztab",
+    category: "plan_acceptance",
+    priority: "low",
+    message: `Fieldwork ${acceptedDates.length > 0 ? `accepted ${acceptedDates.length} session(s)` : "rejected proposal"}${rejectedDates.length > 0 && acceptedDates.length > 0 ? `, skipped ${rejectedDates.length}` : ""}.`,
+    context: {
+      kind: "plan_acceptance",
+      proposalId: activeProp.proposalId,
+      decisions,
+      acceptedDates,
+      rejectedDates,
+      decidedAt,
+    },
+  };
+}
+
 function commitSztabProposalDecision({ proposal = null, selectedDates = null, decision = "accept" } = {}) {
   const activeProp = proposal || getPendingSztabProposal();
   if (!activeProp) return null;
@@ -532,6 +584,7 @@ function commitSztabProposalDecision({ proposal = null, selectedDates = null, de
   });
   state = nextState;
   pendingSztabSelectedDates = null;
+  pendingSztabProposalId = null;
   writeStorage("adaptive.v2", state);
 
   // Update sztab_acceptance_ledger_v1
@@ -547,15 +600,39 @@ function commitSztabProposalDecision({ proposal = null, selectedDates = null, de
     sessions: [],
   });
   const existingSessions = Array.isArray(prevCal?.sessions) ? prevCal.sessions : [];
+  const statusById = new Map();
   const statusByDate = new Map();
-  for (const s of acceptedSessions) statusByDate.set(s.date, { status: "accepted", session: s });
-  for (const s of rejectedSessions) statusByDate.set(s.date, { status: "rejected", session: s });
+  const remainingUnmatched = new Map();
+  for (const s of acceptedSessions) {
+    const item = { status: "accepted", session: s };
+    const sid = s.id || `sztab-fw-${s.date}`;
+    statusById.set(sid, item);
+    remainingUnmatched.set(sid, item);
+    if (!statusByDate.has(s.date)) statusByDate.set(s.date, item);
+  }
+  for (const s of rejectedSessions) {
+    const item = { status: "rejected", session: s };
+    const sid = s.id || `sztab-fw-${s.date}`;
+    statusById.set(sid, item);
+    remainingUnmatched.set(sid, item);
+    if (!statusByDate.has(s.date)) statusByDate.set(s.date, item);
+  }
 
   const updatedCalSessions = existingSessions.map((cs) => {
     if (!cs || cs.sport !== "fieldwork") return cs;
-    const match = statusByDate.get(cs.date);
+    let match = cs.id ? statusById.get(cs.id) : null;
+    if (match) {
+      statusById.delete(cs.id);
+      remainingUnmatched.delete(cs.id);
+    } else if (cs.date) {
+      match = statusByDate.get(cs.date) || null;
+      if (match) {
+        statusByDate.delete(cs.date);
+        const matchedSid = match.session.id || `sztab-fw-${match.session.date}`;
+        remainingUnmatched.delete(matchedSid);
+      }
+    }
     if (!match) return cs;
-    statusByDate.delete(cs.date);
     return {
       ...cs,
       status: match.status,
@@ -564,14 +641,17 @@ function commitSztabProposalDecision({ proposal = null, selectedDates = null, de
       decidedAt,
     };
   });
-  for (const [date, info] of statusByDate.entries()) {
+  for (const [sid, info] of remainingUnmatched.entries()) {
+    const date = info.session.date;
     updatedCalSessions.push({
-      id: info.session.id || `sztab-fw-${date}`,
+      id: sid,
       sport: "fieldwork",
       date,
       title: info.session.title || "Fieldwork",
       planId: info.session.planId,
       climbFocus: info.session.climbFocus,
+      ...(info.session.slot ? { slot: info.session.slot } : {}),
+      ...(info.session.trackId ? { trackId: info.session.trackId } : {}),
       minutes: info.session.minutes,
       ...(info.session.equipmentLabel ? { specSummary: `${info.session.minutes || 30}m · ${info.session.equipmentLabel}` } : {}),
       orchestratedBy: "sztab",
@@ -614,20 +694,9 @@ function commitSztabProposalDecision({ proposal = null, selectedDates = null, de
   }
   syncBridge?.schedulePush?.();
 
-  const acceptedDates = acceptedSessions.map((s) => s.date);
-  const rejectedDates = rejectedSessions.map((s) => s.date);
-  void syncBridge?.leavePeerNote?.({
-    toApp: "sztab",
-    category: "plan_acceptance",
-    priority: "low",
-    message: `Fieldwork ${acceptedDates.length > 0 ? `accepted ${acceptedDates.length} session(s)` : "rejected proposal"}${rejectedDates.length > 0 && acceptedDates.length > 0 ? `, skipped ${rejectedDates.length}` : ""}.`,
-    context: {
-      proposalId: activeProp.proposalId,
-      acceptedDates,
-      rejectedDates,
-      decidedAt,
-    },
-  });
+  void syncBridge?.leavePeerNote?.(
+    buildSztabAcceptanceNotePayload(activeProp, acceptedSessions, rejectedSessions, decidedAt),
+  );
 
   return { acceptedSessions, rejectedSessions };
 }
@@ -795,6 +864,7 @@ function persistCoachSettingsAndKeys(nextSettings) {
 let coachSettings = loadCoachSettingsWithKeys();
 let pendingMemoryCandidates = [];
 let pendingSztabSelectedDates = null;
+let pendingSztabProposalId = null;
 let calendarDrawerHorizon = 7;
 let coachHistory = Array.isArray(readStorage("coach.history", []))
   ? readStorage("coach.history", []).slice(-16)
@@ -1408,8 +1478,12 @@ function intro(kicker, title, desc, rightHtml = "") {
   return `<section class="intro"><div><span class="kicker">${kicker}</span><h1 id="view-heading" tabindex="-1">${title}</h1><p class="subtitle">${desc}</p></div><div class="intro-actions">${rightHtml}${dateBadge}</div></section>`;
 }
 
-const footer =
-  '<footer class="footline"><b>FIELDWORK / KINETIC PRECISION LAB</b><span>OFFLINE-FIRST · ZERO DEPENDENCIES</span></footer>';
+let activeFieldworkMeta = FIELDWORK_APP_META;
+
+function renderFootline() {
+  const label = formatFieldworkVersionLabel(activeFieldworkMeta);
+  return `<footer class="footline"><b>FIELDWORK / KINETIC PRECISION LAB</b><span data-testid="app-version-meta">${escapeHtml(label)}</span></footer>`;
+}
 
 // ============================================================================
 // Shared Telemetry Helpers
@@ -2070,12 +2144,16 @@ function renderTodayView() {
     if (!pendingProposal || !Array.isArray(pendingProposal.sessions) || pendingProposal.sessions.length === 0) {
       return "";
     }
-    if (!pendingSztabSelectedDates) {
-      pendingSztabSelectedDates = new Set(pendingProposal.sessions.map((s) => s.date));
+    if (!pendingSztabSelectedDates || pendingSztabProposalId !== (pendingProposal.proposalId || null)) {
+      pendingSztabProposalId = pendingProposal.proposalId || null;
+      pendingSztabSelectedDates = new Set(
+        pendingProposal.sessions.map((s) => getSztabProposalSessionKey(s)).filter(Boolean),
+      );
     }
     const rowsHtml = pendingProposal.sessions
       .map((s) => {
-        const checked = pendingSztabSelectedDates.has(s.date);
+        const sessionKey = getSztabProposalSessionKey(s);
+        const checked = pendingSztabSelectedDates.has(sessionKey);
         const focusLabel =
           s.planId === "climb" && s.climbFocus === "fingers"
             ? "Climbing · Fingers"
@@ -2086,10 +2164,11 @@ function renderTodayView() {
             ? s.exerciseIds
             : [];
         return `<label class="sztab-inbox-row">
-          <input type="checkbox" data-action="toggle-sztab-pending-date" data-date="${escapeHtml(s.date)}" ${checked ? "checked" : ""} />
+          <input type="checkbox" data-action="toggle-sztab-pending-date" data-session-key="${escapeHtml(sessionKey)}" data-date="${escapeHtml(s.date)}" ${checked ? "checked" : ""} />
           <div class="sztab-inbox-row-body">
             <div class="sztab-inbox-row-top">
               <strong>${escapeHtml(s.date)}</strong>
+              ${s.slot ? `<span class="spec-badge">${escapeHtml(String(s.slot).toUpperCase())}</span>` : ""}
               <span class="spec-badge">${escapeHtml(focusLabel)}</span>
               <span class="spec-badge">${Math.round(Number(s.minutes || 30))} min</span>
               ${s.equipmentLabel ? `<span class="spec-badge">${escapeHtml(s.equipmentLabel)}</span>` : ""}
@@ -2449,7 +2528,7 @@ function renderTodayView() {
     </section>
 
     ${renderReadinessDrawer(session)}
-  </div>${footer}`;
+  </div>${renderFootline()}`;
 }
 
 // ============================================================================
@@ -2855,7 +2934,7 @@ function renderProgramView() {
         </div>
       </form>
     </section>` +
-    footer
+    renderFootline()
   );
 }
 
@@ -3333,7 +3412,7 @@ function renderProgressView() {
         </section>
       </div>
     </details>
-  </div>${footer}`;
+  </div>${renderFootline()}`;
 }
 
 // ============================================================================
@@ -3570,7 +3649,7 @@ function renderLibraryView() {
       ${renderLibraryAnatomyPanel()}
       <div class="library-grid">${cards}</div>
     </div>` +
-    footer
+    renderFootline()
   );
 }
 
@@ -8106,13 +8185,18 @@ document.querySelector(".header")?.addEventListener("click", (ev) => {
 
 main.addEventListener("change", (ev) => {
   const cb = ev.target?.closest?.('input[data-action="toggle-sztab-pending-date"]');
-  if (!cb || !cb.dataset.date) return;
+  if (!cb) return;
+  const key = cb.dataset.sessionKey || cb.dataset.date;
+  if (!key) return;
   const prop = getPendingSztabProposal();
-  if (!pendingSztabSelectedDates) {
-    pendingSztabSelectedDates = new Set((prop?.sessions || []).map((s) => s.date));
+  if (!pendingSztabSelectedDates || pendingSztabProposalId !== (prop?.proposalId || null)) {
+    pendingSztabProposalId = prop?.proposalId || null;
+    pendingSztabSelectedDates = new Set(
+      (prop?.sessions || []).map((s) => getSztabProposalSessionKey(s)).filter(Boolean),
+    );
   }
-  if (cb.checked) pendingSztabSelectedDates.add(cb.dataset.date);
-  else pendingSztabSelectedDates.delete(cb.dataset.date);
+  if (cb.checked) pendingSztabSelectedDates.add(key);
+  else pendingSztabSelectedDates.delete(key);
 });
 
 // Readiness & Customize drawer toggle persistence
@@ -8332,7 +8416,7 @@ main.addEventListener("click", (ev) => {
     const prop = getPendingSztabProposal();
     const chosen = pendingSztabSelectedDates
       ? [...pendingSztabSelectedDates]
-      : (prop?.sessions || []).map((s) => s.date);
+      : (prop?.sessions || []).map((s) => getSztabProposalSessionKey(s)).filter(Boolean);
     const res = commitSztabProposalDecision({ proposal: prop, selectedDates: chosen, decision: "accept" });
     render();
     if (res) notice(`Accepted ${res.acceptedSessions.length} selected session(s).`);
@@ -9863,25 +9947,51 @@ function renderCalendarDrawer() {
     .map((dateIso) => {
       const daySessions = sharedSessions.filter((s) => s && s.date === dateIso);
       const fwAccepted = state.orchestratedSchedule?.[dateIso] || null;
-      const fwPending = pendingProp?.sessions?.find((s) => s.date === dateIso) || null;
+      const fwPendingList = (pendingProp?.sessions || []).filter((s) => s && s.date === dateIso);
+      const fwPending = fwPendingList[0] || null;
 
-      const runEntry = daySessions.find((s) => s.sport === "biegatak");
-      const climbEntry = daySessions.find((s) => s.sport === "cruxlab");
-      const fwEntry =
-        fwAccepted ||
-        fwPending ||
-        daySessions.find((s) => s.sport === "fieldwork") ||
-        null;
+      const runEntries = daySessions.filter((s) => s.sport === "biegatak");
+      const climbEntries = daySessions.filter((s) => s.sport === "cruxlab");
+      const fwSharedEntries = daySessions.filter((s) => s.sport === "fieldwork");
+      const fwList = fwPendingList.length > 0
+        ? fwPendingList
+        : fwAccepted
+          ? Array.isArray(fwAccepted.sessions) && fwAccepted.sessions.length > 0
+            ? fwAccepted.sessions
+            : [fwAccepted]
+          : fwSharedEntries;
 
-      const fwStatus = fwAccepted
-        ? "accepted"
-        : fwPending
-          ? ledger?.[fwPending.id || `sztab-fw-${dateIso}`]?.status || "pending"
-          : fwEntry?.acceptanceStatus || fwEntry?.status || "planned";
+      const fwHasPending = fwPendingList.some((p) => {
+        const st = ledger?.[p.id || `sztab-fw-${dateIso}`]?.status || "pending";
+        return st === "pending";
+      });
 
-      const fwFocus = fwEntry
-        ? `${fwEntry.planId === "climb" && fwEntry.climbFocus === "fingers" ? "climb · fingers" : fwEntry.planId || "cali"}`
+      const fwCellsHtml = fwList.length > 0
+        ? fwList
+            .map((item) => {
+              const fwStatus = fwAccepted && !fwPendingList.length
+                ? "accepted"
+                : fwPendingList.length > 0
+                  ? ledger?.[item.id || `sztab-fw-${dateIso}`]?.status || "pending"
+                  : item?.acceptanceStatus || item?.status || "planned";
+              const fwFocus = `${item.planId === "climb" && item.climbFocus === "fingers" ? "climb · fingers" : item.planId || "cali"}`;
+              return `<span>${item.slot ? `<span class="spec-badge">${escapeHtml(String(item.slot).toUpperCase())}</span> ` : ""}${escapeHtml(item.title || fwFocus)} (${escapeHtml(fwFocus)})</span>
+                ${item.equipmentLabel ? `<span class="spec-badge">${escapeHtml(item.equipmentLabel)}</span>` : ""}
+                <span class="spec-badge sztab-badge">SZTAB</span>
+                <span class="spec-badge">${escapeHtml(fwStatus)}</span>`;
+            })
+            .join("<br />")
         : "—";
+
+      const renderSportList = (entries, fallbackLabel) =>
+        entries.length > 0
+          ? entries
+              .map(
+                (entry) =>
+                  `${escapeHtml(entry.title || fallbackLabel)} <span class="spec-badge">${escapeHtml(entry.acceptanceStatus || entry.status || "planned")}</span>`,
+              )
+              .join("<br />")
+          : "—";
 
       return `<div class="calendar-day-row">
         <div class="calendar-day-date">
@@ -9891,21 +10001,14 @@ function renderCalendarDrawer() {
         <div class="calendar-day-sports">
           <div class="calendar-sport-cell">
             <span class="micro">Running</span>
-            <span>${runEntry ? `${escapeHtml(runEntry.title || "Run")} <span class="spec-badge">${escapeHtml(runEntry.acceptanceStatus || runEntry.status || "planned")}</span>` : "—"}</span>
+            <span>${renderSportList(runEntries, "Run")}</span>
           </div>
           <div class="calendar-sport-cell">
             <span class="micro">Fieldwork</span>
             <div>
+              ${fwCellsHtml}
               ${
-                fwEntry
-                  ? `<span>${escapeHtml(fwEntry.title || fwFocus)} (${escapeHtml(fwFocus)})</span>
-                     ${fwEntry.equipmentLabel ? `<span class="spec-badge">${escapeHtml(fwEntry.equipmentLabel)}</span>` : ""}
-                     <span class="spec-badge sztab-badge">SZTAB</span>
-                     <span class="spec-badge">${escapeHtml(fwStatus)}</span>`
-                  : "—"
-              }
-              ${
-                fwPending && fwStatus === "pending"
+                fwPending && fwHasPending
                   ? `<span style="margin-left:6px;display:inline-flex;gap:4px;">
                       <button type="button" class="tiny-btn primary" data-action="cal-accept-fw" data-date="${escapeHtml(dateIso)}">Accept</button>
                       <button type="button" class="tiny-btn" data-action="cal-skip-fw" data-date="${escapeHtml(dateIso)}">Skip</button>
@@ -9916,7 +10019,7 @@ function renderCalendarDrawer() {
           </div>
           <div class="calendar-sport-cell">
             <span class="micro">CruxLab</span>
-            <span>${climbEntry ? `${escapeHtml(climbEntry.title || "Climb")} <span class="spec-badge">${escapeHtml(climbEntry.acceptanceStatus || climbEntry.status || "planned")}</span>` : "—"}</span>
+            <span>${renderSportList(climbEntries, "Climb")}</span>
           </div>
         </div>
       </div>`;
@@ -10013,9 +10116,20 @@ window.addEventListener("storage", (ev) => {
 
 render();
 void syncBridge.init();
+void refreshFieldworkAppMeta().then((nextMeta) => {
+  if (
+    nextMeta &&
+    (nextMeta.version !== activeFieldworkMeta.version ||
+      nextMeta.gitUpdatedAt !== activeFieldworkMeta.gitUpdatedAt)
+  ) {
+    activeFieldworkMeta = nextMeta;
+    const metaEl = document.querySelector?.('[data-testid="app-version-meta"]');
+    if (metaEl) metaEl.textContent = formatFieldworkVersionLabel(activeFieldworkMeta);
+  }
+});
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("./sw.js").catch(() => {});
 }
 
-export { PREP_SECONDS, buildIntervalQueue, getIntervalHudState };
+export { PREP_SECONDS, buildIntervalQueue, getIntervalHudState, buildSztabAcceptanceNotePayload };

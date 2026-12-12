@@ -1,10 +1,11 @@
 const PREFIX = `fieldwork:${self.registration.scope}:`,
-  CACHE = PREFIX + "52";
+  CACHE = PREFIX + "53";
 const shell = [
   "./",
   "index.html",
   "styles.css",
   "app.mjs",
+  "meta.mjs",
   "engine.mjs",
   "adaptive.mjs",
   "anatomy.mjs",

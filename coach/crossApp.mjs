@@ -24,6 +24,25 @@ export function clampScore(v) {
 }
 
 /**
+ * Safely extract parsed note context from either `note.context` or `note.context_json` (object or JSON string).
+ */
+export function parseNoteContext(note) {
+  if (!note || typeof note !== "object") return null;
+  const raw = note.context ?? note.context_json ?? null;
+  if (!raw) return null;
+  if (typeof raw === "object" && !Array.isArray(raw)) return raw;
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
  * Convert a completed Fieldwork session (+ adaptive result) into a normalized load event.
  */
 export function normalizeFieldworkSessionToLoadEvent(session = {}, result = {}) {
@@ -180,6 +199,7 @@ export function normalizeFieldworkSessionToLoadEvent(session = {}, result = {}) 
  */
 export function evaluateFieldworkHandoffNotes(session = {}, result = {}, loadEvent = null) {
   const ev = loadEvent || normalizeFieldworkSessionToLoadEvent(session, result);
+  const trackSuffix = session.trackId ? `-${String(session.trackId).trim()}` : "";
   const notes = [];
   const handoffCitations = [
     LITERATURE_CITATIONS.schumann_2022_concurrent,
@@ -211,7 +231,7 @@ export function evaluateFieldworkHandoffNotes(session = {}, result = {}, loadEve
         rpe: ev.rpe,
         localDate: ev.localDate,
       },
-      dedupeKey: `fw-legs-${ev.localDate}`,
+      dedupeKey: `fw-legs-${ev.localDate}${trackSuffix}`,
       ttlHours: 48,
     });
   } else if (result.autoDeloadTriggered || (ev.rpe ?? 0) >= 8.5) {
@@ -231,7 +251,7 @@ export function evaluateFieldworkHandoffNotes(session = {}, result = {}, loadEve
         methodsCited: handoffCitations,
         autoDeloadTriggered: Boolean(result.autoDeloadTriggered),
       },
-      dedupeKey: `fw-strain-${ev.localDate}`,
+      dedupeKey: `fw-strain-${ev.localDate}${trackSuffix}`,
       ttlHours: 48,
     });
   }
@@ -254,7 +274,7 @@ export function evaluateFieldworkHandoffNotes(session = {}, result = {}, loadEve
         concurrentRunCautionHours: 72,
         methodsCited: handoffCitations,
       },
-      dedupeKey: `fw-sore-${ev.localDate}`,
+      dedupeKey: `fw-sore-${ev.localDate}${trackSuffix}`,
       ttlHours: 72,
     });
   }
@@ -273,7 +293,7 @@ export function evaluateFieldworkHandoffNotes(session = {}, result = {}, loadEve
         rpe: ev.rpe,
         localDate: ev.localDate,
       },
-      dedupeKey: `fw-fingers-${ev.localDate}`,
+      dedupeKey: `fw-fingers-${ev.localDate}${trackSuffix}`,
       ttlHours: 48,
     });
   }
@@ -289,7 +309,7 @@ export function evaluateFieldworkHandoffNotes(session = {}, result = {}, loadEve
         upperBodyLoad: ev.upperBodyLoad,
         rpe: ev.rpe,
       },
-      dedupeKey: `fw-upper-${ev.localDate}`,
+      dedupeKey: `fw-upper-${ev.localDate}${trackSuffix}`,
       ttlHours: 48,
     });
   }
@@ -304,7 +324,7 @@ export function evaluateFieldworkHandoffNotes(session = {}, result = {}, loadEve
       priority: "high",
       message: `Athlete reported ${upperSore.join(", ")} soreness in Fieldwork (${ev.localDate}). Switch CruxLab session to open-hand/submax technique.`,
       context: { zones: upperSore, localDate: ev.localDate },
-      dedupeKey: `fw-upper-sore-${ev.localDate}`,
+      dedupeKey: `fw-upper-sore-${ev.localDate}${trackSuffix}`,
       ttlHours: 72,
     });
   }
@@ -400,7 +420,7 @@ export function summarizePeerLoadForFieldwork(crossAppContext, now = Date.now())
     ) || null;
 
   if (highPriorityNote) {
-    if ((highPriorityNote.from_app ?? "") === "cruxlab") {
+    if ((highPriorityNote.from_app ?? highPriorityNote.fromApp ?? "") === "cruxlab") {
       heavyClimbWithin48h = true;
       fingerMax48h = Math.max(fingerMax48h, 70);
     } else {

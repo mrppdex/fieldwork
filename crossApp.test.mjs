@@ -1,15 +1,29 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { buildAdaptiveSession, computeReadiness, createDefaultProfile } from "./adaptive.mjs";
+import {
+  applySztabProposalDecision,
+  buildAdaptiveSession,
+  computeReadiness,
+  createDefaultProfile,
+  migrateState,
+} from "./adaptive.mjs";
 import { routeSkills } from "./coach/skills.mjs";
 import { COACH_TOOL_DEFINITIONS, executeCoachTool } from "./coach/tools.mjs";
 import { runCoachTurn } from "./coach/harness.mjs";
 import {
   evaluateFieldworkHandoffNotes,
   normalizeFieldworkSessionToLoadEvent,
+  parseNoteContext,
   summarizePeerLoadForFieldwork,
 } from "./coach/crossApp.mjs";
+import { proposeFieldworkMicrocycle } from "./coach/orchestrator.mjs";
+import {
+  FIELDWORK_APP_META,
+  formatFieldworkVersionLabel,
+  mergeFieldworkAppMeta,
+  refreshFieldworkAppMeta,
+} from "./meta.mjs";
 
 describe("Fieldwork cross-app coordination & PWA bypass", () => {
   const now = Date.parse("2026-12-05T12:00:00Z");
@@ -234,5 +248,145 @@ describe("Fieldwork cross-app coordination & PWA bypass", () => {
     const readiness = computeReadiness({ sleep: 4, energy: 4, motivation: 4, soreness: {} }, profile, [], now, heavyClimbContext);
     assert.equal(readiness.crossApp.fingerFatigue, true);
     assert.equal(readiness.fingerGuardrail.blocked, true);
+  });
+
+  it("handles note context_json, camelCase fromApp, multi-session microcycles, and FIELDWORK_APP_META fallbacks", async () => {
+    assert.deepEqual(parseNoteContext({ context: { kind: "plan_acceptance" } }), { kind: "plan_acceptance" });
+    assert.deepEqual(parseNoteContext({ context_json: '{"kind":"plan_acceptance","proposalId":"p1"}' }), {
+      kind: "plan_acceptance",
+      proposalId: "p1",
+    });
+    assert.equal(parseNoteContext({ context_json: "{bad-json" }), null);
+
+    const camelSummary = summarizePeerLoadForFieldwork(
+      {
+        peerLoad: [],
+        activePeerNotes: [
+          {
+            id: "n-cx-camel",
+            fromApp: "cruxlab",
+            category: "fatigue_warning",
+            priority: "high",
+            message: "Heavy boulder limit session",
+          },
+        ],
+      },
+      now,
+    );
+    assert.equal(camelSummary.heavyClimbWithin48h, true);
+    assert.ok(camelSummary.fingerFatigueScore >= 70);
+
+    const multi = await proposeFieldworkMicrocycle(
+      {
+        weekStart: "2026-12-14",
+        slotAssignments: [
+          { date: "2026-12-14", slot: "am", trackId: "fingerboard", planId: "climb", climbFocus: "fingers", minutes: 30 },
+          { date: "2026-12-14", slot: "pm", trackId: "handstands", planId: "hands", minutes: 20 },
+        ],
+      },
+      { adaptive: { profile: createDefaultProfile({ equipment: ["bm2000"] }), sessions: [] } },
+    );
+    assert.equal(multi.sessions.length, 2);
+    assert.equal(multi.scheduleSessions.length, 2);
+    assert.notEqual(multi.sessions[0].id, multi.sessions[1].id);
+    assert.ok(multi.orchestratedSchedule["2026-12-14"]);
+
+    assert.equal(FIELDWORK_APP_META.id, "strength");
+    assert.equal(formatFieldworkVersionLabel({ version: "1.0.0", gitUpdatedAt: "2026-12-11" }), "v1.0.0 · updated 2026-12-11");
+    assert.equal(formatFieldworkVersionLabel({ version: "1.0.0", gitUpdatedAt: null }), "v1.0.0 · git date unavailable");
+    assert.equal(
+      mergeFieldworkAppMeta(FIELDWORK_APP_META, { version: "1.0.1", gitUpdatedAt: null }).gitUpdatedAt,
+      "2026-12-11",
+    );
+
+    const refreshed = await refreshFieldworkAppMeta(
+      async () => new Response(JSON.stringify({ apps: { strength: { version: "1.0.2", gitUpdatedAt: null } } }), { status: 200 }),
+      FIELDWORK_APP_META,
+      { force: true },
+    );
+    assert.equal(refreshed.version, "1.0.2");
+    assert.equal(refreshed.gitUpdatedAt, "2026-12-11");
+
+    const sw = readFileSync(new URL("./sw.js", import.meta.url), "utf8");
+    const serve = readFileSync(new URL("./serve.mjs", import.meta.url), "utf8");
+    assert.ok(sw.includes('"meta.mjs"'));
+    assert.ok(serve.includes('"meta.mjs"'));
+  });
+
+  it("handles multi-session-per-day SZTAB proposal acceptance by session id / trackId without collapsing same-day sessions", () => {
+    const base = migrateState({
+      adaptiveState: {
+        profile: createDefaultProfile({}),
+        pendingSztabProposal: {
+          proposalId: "sztab-prop-multi-day",
+          weekStartIso: "2026-12-14",
+          sessions: [
+            {
+              id: "sz-fw-strength-2026-12-14",
+              date: "2026-12-14",
+              slot: "am",
+              trackId: "strength",
+              planId: "cali",
+              minutes: 35,
+              title: "Upper Strength AM",
+            },
+            {
+              id: "sz-fw-hands-2026-12-14",
+              date: "2026-12-14",
+              slot: "pm",
+              trackId: "handstands",
+              planId: "hands",
+              minutes: 25,
+              title: "Handstand Balance PM",
+            },
+          ],
+        },
+      },
+    });
+
+    // Partial accept by session ID: accept only strength, reject handstands
+    const partialById = applySztabProposalDecision(base, {
+      selectedDates: ["sz-fw-strength-2026-12-14"],
+      decision: "accept",
+      decidedAt: "2026-12-14T08:00:00Z",
+    });
+    assert.equal(partialById.acceptedSessions.length, 1);
+    assert.equal(partialById.rejectedSessions.length, 1);
+    assert.equal(partialById.acceptedSessions[0].id, "sz-fw-strength-2026-12-14");
+    assert.equal(partialById.rejectedSessions[0].id, "sz-fw-hands-2026-12-14");
+    assert.equal(partialById.ledgerEntries["sz-fw-strength-2026-12-14"].status, "accepted");
+    assert.equal(partialById.ledgerEntries["sz-fw-hands-2026-12-14"].status, "rejected");
+
+    // Partial accept by composite `${date}|${trackId}`: accept only handstands
+    const partialByTrack = applySztabProposalDecision(base, {
+      selectedDates: ["2026-12-14|handstands"],
+      decision: "accept",
+      decidedAt: "2026-12-14T08:05:00Z",
+    });
+    assert.equal(partialByTrack.acceptedSessions.length, 1);
+    assert.equal(partialByTrack.rejectedSessions.length, 1);
+    assert.equal(partialByTrack.acceptedSessions[0].id, "sz-fw-hands-2026-12-14");
+    assert.equal(partialByTrack.rejectedSessions[0].id, "sz-fw-strength-2026-12-14");
+
+    // Accept all preserves both sessions in orchestratedSchedule['2026-12-14'].sessions without losing cali
+    const acceptAll = applySztabProposalDecision(base, {
+      decision: "accept",
+      decidedAt: "2026-12-14T08:10:00Z",
+    });
+    assert.equal(acceptAll.acceptedSessions.length, 2);
+    assert.equal(acceptAll.rejectedSessions.length, 0);
+    const schedDay = acceptAll.nextState.orchestratedSchedule["2026-12-14"];
+    assert.equal(schedDay.planId, "cali");
+    assert.equal(schedDay.sessions.length, 2);
+    assert.deepEqual(
+      schedDay.sessions.map((s) => s.planId),
+      ["cali", "hands"],
+    );
+
+    // Round-trips cleanly through migrateState
+    const roundtrip = migrateState({ adaptiveState: acceptAll.nextState });
+    assert.equal(roundtrip.orchestratedSchedule["2026-12-14"].sessions.length, 2);
+    assert.equal(roundtrip.orchestratedSchedule["2026-12-14"].sessions[0].planId, "cali");
+    assert.equal(roundtrip.orchestratedSchedule["2026-12-14"].sessions[1].planId, "hands");
   });
 });
