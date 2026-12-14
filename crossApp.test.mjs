@@ -487,6 +487,34 @@ describe("Fieldwork cross-app coordination & PWA bypass", () => {
       assert.ok(allPushedIds.includes("sess-1796600000000-5"));
       assert.ok(allPushedIds.includes("sess-1796800000000-7"));
       assert.equal(storeMap.get("fieldwork.pendingCrossAppOps.v1"), undefined);
+
+      // 3. Athlete RPE & per-set strength logs propagate with rpeSource='athlete' and sets[] (#87)
+      const setEv = normalizeFieldworkSessionToLoadEvent({
+        id: "sess-sets-1",
+        plan: "cali",
+        date: Date.parse("2026-12-14T18:00:00Z"),
+        seconds: 2400,
+        sessionRpe: 8,
+        rpeSource: "athlete",
+        exercises: [
+          {
+            id: "weighted-pullup",
+            name: "Weighted Pull-Up",
+            sets: [
+              { loadKg: 20, reps: 5, rpe: 8 },
+              { loadKg: 20, reps: 5, rpe: 8.5 },
+            ],
+          },
+        ],
+      });
+      assert.equal(setEv.metadata.rpeSource, "athlete");
+      assert.equal(setEv.metadata.sets.length, 2);
+      assert.deepEqual(setEv.metadata.sets[0], {
+        exercise: "Weighted Pull-Up",
+        loadKg: 20,
+        reps: 5,
+        rir: 2,
+      });
     } finally {
       if (prevWindow === undefined) delete globalThis.window;
       else globalThis.window = prevWindow;

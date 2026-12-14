@@ -717,6 +717,14 @@ function normalizeSessionEntry(entry, index = 0) {
   if (typeof entry.origin === 'string' && entry.origin.trim()) {
     normalized.origin = entry.origin.trim();
   }
+  if (typeof entry.rpeSource === 'string' && ['athlete', 'planned', 'derived'].includes(entry.rpeSource.trim())) {
+    normalized.rpeSource = entry.rpeSource.trim();
+  } else if (normalized.sessionRpe != null) {
+    normalized.rpeSource = 'athlete';
+  }
+  if (Array.isArray(entry.sets) && entry.sets.length > 0) {
+    normalized.sets = entry.sets.filter(s => s && typeof s === 'object' && !Array.isArray(s));
+  }
   const ss = finiteNum(entry.sweatScore, null);
   if (ss != null) {
     normalized.sweatScore = clamp(Math.round(ss), 0, 100);
@@ -3626,6 +3634,9 @@ export function recordCompletedSession(stateInput, sessionPayload) {
       id: sessionPayload?.id || `sess-${now}-${state.sessions.length}`,
       date: now,
       origin: sessionPayload?.origin || 'athlete',
+      rpeSource:
+        sessionPayload?.rpeSource ||
+        (sessionPayload?.sessionRpe != null ? 'athlete' : 'derived'),
     },
     state.sessions.length,
   );

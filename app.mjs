@@ -5990,6 +5990,10 @@ function renderDebriefScreen() {
 
       <div class="checkin-metrics">
         <div class="checkin-row">
+          <label class="checkin-label" for="debrief-minutes">${icon("clock", 15)} Actual Duration (minutes)</label>
+          <input type="number" class="field-input" id="debrief-minutes" min="1" max="300" value="${Math.max(1, Math.round((getSessionElapsedSeconds(a) || 60) / 60))}" style="width:96px;" />
+        </div>
+        <div class="checkin-row">
           <span class="checkin-label">${icon("flame", 15)} Overall Session RPE (1–10)</span>
           <div class="scale-pills" role="group" aria-label="Session RPE">
             ${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
@@ -7569,12 +7573,19 @@ playerDialog.addEventListener("click", async (ev) => {
         band: a.session.readiness.band,
       },
       sessionRpe: a.debrief.sessionRpe,
+      rpeSource: "athlete",
       fatigue: a.debrief.fatigue,
       pump: a.debrief.pump,
       sorenessTags: a.debrief.sorenessTags,
       notes: a.debrief.notes,
       date: Date.now(),
-      seconds: Math.max(60, Math.round(getSessionElapsedSeconds(a))),
+      seconds: (() => {
+        const minInput = Number(playerDialog.querySelector("#debrief-minutes")?.value);
+        if (Number.isFinite(minInput) && minInput >= 1 && minInput <= 300) {
+          return Math.round(minInput * 60);
+        }
+        return Math.max(60, Math.round(getSessionElapsedSeconds(a)));
+      })(),
       exercises: exercisesPayload,
     };
 

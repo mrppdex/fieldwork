@@ -63,7 +63,36 @@ export function normalizeFieldworkSessionToLoadEvent(session = {}, result = {}) 
       : formatLocalIsoDate(occurredMs);
   const durationMin = Math.max(1, Math.round(Number(session.seconds || 600) / 60));
   const rpe = session.sessionRpe ? Number(session.sessionRpe) : 6.5;
+  const rpeSource =
+    typeof session.rpeSource === "string" && ["athlete", "planned", "derived"].includes(session.rpeSource)
+      ? session.rpeSource
+      : session.sessionRpe != null
+        ? "athlete"
+        : "derived";
   const plan = String(session.plan || "cali");
+
+  const extractedSets = Array.isArray(session.sets) ? [...session.sets] : [];
+  if (extractedSets.length === 0 && Array.isArray(session.exercises)) {
+    for (const ex of session.exercises) {
+      if (!ex || typeof ex !== "object") continue;
+      const exName = String(ex.name || ex.id || "").trim();
+      if (!exName) continue;
+      for (const st of Array.isArray(ex.sets) ? ex.sets : []) {
+        if (!st || typeof st !== "object") continue;
+        const loadKg = Number(st.loadKg ?? 0);
+        const reps = Number(st.reps ?? 0);
+        if (!Number.isFinite(loadKg) || !Number.isFinite(reps)) continue;
+        extractedSets.push({
+          exercise: exName,
+          loadKg,
+          reps: Math.round(reps),
+          ...(st.rpe != null && Number.isFinite(Number(st.rpe))
+            ? { rir: Math.max(0, Math.min(10, Math.round((10 - Number(st.rpe)) * 10) / 10)) }
+            : {}),
+        });
+      }
+    }
+  }
 
   const logs = Array.isArray(session.exerciseLogs) ? session.exerciseLogs : [];
   let lowerHits = 0;
@@ -192,6 +221,8 @@ export function normalizeFieldworkSessionToLoadEvent(session = {}, result = {}) 
     summary,
     metadata: {
       plan,
+      rpeSource,
+      ...(extractedSets.length > 0 ? { sets: extractedSets } : {}),
       variant: session.sessionVariant || "classic",
       difficultyScalePct,
       averageDifficulty,
