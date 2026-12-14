@@ -42,13 +42,25 @@ export function parseNoteContext(note) {
   return null;
 }
 
+function formatLocalIsoDate(dateInput = Date.now()) {
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  if (Number.isNaN(d.getTime())) {
+    const fallback = new Date();
+    return `${fallback.getFullYear()}-${String(fallback.getMonth() + 1).padStart(2, "0")}-${String(fallback.getDate()).padStart(2, "0")}`;
+  }
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
 /**
  * Convert a completed Fieldwork session (+ adaptive result) into a normalized load event.
  */
 export function normalizeFieldworkSessionToLoadEvent(session = {}, result = {}) {
   const occurredMs = Number(session.date || Date.now());
   const occurredAt = new Date(occurredMs).toISOString();
-  const localDate = occurredAt.slice(0, 10);
+  const localDate =
+    typeof session.localDate === "string" && /^\d{4}-\d{2}-\d{2}/.test(session.localDate.trim())
+      ? session.localDate.trim().slice(0, 10)
+      : formatLocalIsoDate(occurredMs);
   const durationMin = Math.max(1, Math.round(Number(session.seconds || 600) / 60));
   const rpe = session.sessionRpe ? Number(session.sessionRpe) : 6.5;
   const plan = String(session.plan || "cali");

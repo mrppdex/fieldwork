@@ -34,6 +34,7 @@ import {
   generateMesocycle,
   materializePlannedMicrocycle,
   parseSetsAndTargetsFromDose,
+  resolveMesocycleCurrentWeek,
 } from "../adaptive.mjs";
 import {
   BODY_REGIONS,
@@ -1434,9 +1435,10 @@ export function executeCoachTool(name, args = {}, ctx) {
 
   if (name === "get_planned_training") {
     const mesocycle = ctx.state.mesocycle || generateMesocycle(ctx.state.profile, ctx.state.sessions, ctx.now);
+    const activeWeek = resolveMesocycleCurrentWeek(mesocycle, ctx.now);
     const weekNumber = safeArgs.weekNumber != null
       ? Math.max(1, Math.min(mesocycle.weeks?.length || 5, Math.round(Number(safeArgs.weekNumber))))
-      : (mesocycle.currentWeek || 1);
+      : activeWeek;
     const difficultyScalePct = clampDifficultyScalePct(
       ctx.sessionConfig.difficultyScalePct ?? ctx.state.profile.difficultyScalePct ?? 0,
     );
@@ -1477,7 +1479,7 @@ export function executeCoachTool(name, args = {}, ctx) {
       weekNumber,
       microcycle,
       mesocycleOverview: {
-        currentWeek: mesocycle.currentWeek,
+        currentWeek: activeWeek,
         goal: mesocycle.goal,
         orchestratedBy: mesocycle.orchestratedBy || null,
         weeks: difficultyCurve,
@@ -1565,7 +1567,7 @@ export function executeCoachTool(name, args = {}, ctx) {
     const baseMeso = ctx.state.mesocycle || generateMesocycle(ctx.state.profile, ctx.state.sessions, ctx.now);
     const targetWeek = safeArgs.weekNumber != null
       ? Math.max(1, Math.min(baseMeso.weeks?.length || 5, Math.round(Number(safeArgs.weekNumber))))
-      : (baseMeso.currentWeek || 1);
+      : resolveMesocycleCurrentWeek(baseMeso, ctx.now);
     const boostMuscles = Array.isArray(safeArgs.boostMuscles) ? safeArgs.boostMuscles : [];
     const reduceMuscles = Array.isArray(safeArgs.reduceMuscles) ? safeArgs.reduceMuscles : [];
     const nextWeeks = (baseMeso.weeks || []).map((w, idx) => {

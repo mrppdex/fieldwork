@@ -10,6 +10,7 @@ import {
   getStoredOrchestratedPlan,
   setStoredOrchestratedPlan,
 } from "./coach/sztabOrchestrator.mjs";
+import { normalizeFieldworkSessionToLoadEvent } from "./coach/crossApp.mjs";
 
 export {
   buildFieldworkAthleteDossier,
@@ -19,6 +20,36 @@ export {
 };
 
 const CROSS_APP_CACHE_KEY = "fieldwork.crossAppCache";
+const PENDING_CROSS_APP_QUEUE_KEY = "fieldwork.pendingCrossAppOps.v1";
+const LOAD_BACKFILL_WINDOW_MS = 30 * 24 * 3600 * 1000;
+const LOAD_BACKFILL_MAX_EVENTS = 30;
+
+/**
+ * Extracts normalized load events for recent completed Fieldwork sessions (last 30 days, up to 30 events)
+ * so any sessions logged while offline/before init/on another device are reliably backfilled to /api/coach/load.
+ */
+export function collectRecentFieldworkLoadEvents(localState, nowMs = Date.now()) {
+  const rawSessions = Array.isArray(localState?.adaptive?.sessions)
+    ? localState.adaptive.sessions
+    : Array.isArray(localState?.legacySessions)
+      ? localState.legacySessions
+      : [];
+  if (rawSessions.length === 0) return [];
+  const cutoffMs = nowMs - LOAD_BACKFILL_WINDOW_MS;
+  const seen = new Map();
+  for (const s of rawSessions) {
+    if (!s || typeof s !== "object") continue;
+    const ts = Number(s.date);
+    if (!Number.isFinite(ts) || ts < cutoffMs || ts > nowMs + 6 * 3600 * 1000) continue;
+    const ev = normalizeFieldworkSessionToLoadEvent(s, {});
+    if (!ev?.externalEventId) continue;
+    seen.set(ev.externalEventId, { ts, ev });
+  }
+  return [...seen.values()]
+    .sort((a, b) => a.ts - b.ts)
+    .slice(-LOAD_BACKFILL_MAX_EVENTS)
+    .map((entry) => entry.ev);
+}
 
 export function readSameOriginIntervalsCredentials() {
   try {
@@ -78,10 +109,92 @@ export function createFieldworkSyncBridge({
   onRemoteHydrated,
   onCrossAppUpdated,
   onAuthCallback,
+  sdkLoader = loadSharedSdk,
 }) {
   let client = null;
   let sdk = null;
   let initInFlight = null;
+  let lastBackfilledFingerprint = "";
+
+  function readPendingOps() {
+    try {
+      if (typeof window === "undefined" || !window.localStorage) return [];
+      const raw = window.localStorage.getItem(PENDING_CROSS_APP_QUEUE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writePendingOps(ops) {
+    try {
+      if (typeof window === "undefined" || !window.localStorage) return;
+      if (!ops || ops.length === 0) {
+        window.localStorage.removeItem(PENDING_CROSS_APP_QUEUE_KEY);
+      } else {
+        window.localStorage.setItem(PENDING_CROSS_APP_QUEUE_KEY, JSON.stringify(ops.slice(-60)));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  function enqueuePendingOp(op) {
+    const existing = readPendingOps();
+    writePendingOps([...existing, { ...op, queuedAt: new Date().toISOString() }]);
+  }
+
+  async function flushPendingLocalOps() {
+    if (!client || !client.getCurrentUser()) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    const ops = readPendingOps();
+    if (ops.length === 0) return;
+
+    const remaining = [];
+    for (let i = 0; i < ops.length; i++) {
+      const item = ops[i];
+      try {
+        if (item?.type === "load" && Array.isArray(item.events) && item.events.length > 0) {
+          const res = await client.pushLoadEvents(item.events);
+          if (res && res.ok === false && !res.queued) {
+            remaining.push(...ops.slice(i));
+            break;
+          }
+        } else if (item?.type === "note" && item.note) {
+          const res = await client.createPeerNote(item.note);
+          if (res && res.ok === false && !res.queued) {
+            remaining.push(...ops.slice(i));
+            break;
+          }
+        }
+      } catch {
+        remaining.push(...ops.slice(i));
+        break;
+      }
+    }
+    writePendingOps(remaining);
+  }
+
+  async function backfillRecentSessions({ force = false } = {}) {
+    if (!client || !client.getCurrentUser()) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    const localState = readLocalState?.();
+    const events = collectRecentFieldworkLoadEvents(localState);
+    if (events.length === 0) return;
+    const fingerprint = events
+      .map((e) => `${e.externalEventId}:${e.localDate}:${e.loadScore ?? 0}`)
+      .join("|");
+    if (!force && fingerprint === lastBackfilledFingerprint) return;
+    try {
+      const res = await client.pushLoadEvents(events);
+      if (!res || res.ok !== false) {
+        lastBackfilledFingerprint = fingerprint;
+      }
+    } catch {
+      // client.pushLoadEvents queues internally on failure; retry next sync
+    }
+  }
 
   function readCachedCrossApp() {
     try {
@@ -114,7 +227,7 @@ export function createFieldworkSyncBridge({
     if (client) return getStatus();
     if (initInFlight && !forceRetry) return initInFlight;
     const run = (async () => {
-      sdk = await loadSharedSdk({ forceRetry });
+      sdk = await sdkLoader({ forceRetry });
       if (!sdk) {
         onStatusChange?.({ available: false, user: null, state: "local_only", revision: 0, error: null });
         return getStatus();
@@ -159,6 +272,8 @@ export function createFieldworkSyncBridge({
 
       await client.init();
       if (client.getCurrentUser()) {
+        await flushPendingLocalOps().catch(() => {});
+        await backfillRecentSessions().catch(() => {});
         await refreshCrossAppContext().catch(() => {});
       }
       return getStatus();
@@ -169,9 +284,15 @@ export function createFieldworkSyncBridge({
     return run;
   }
 
-  if (typeof window !== "undefined") {
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("online", () => {
-      if (!client) void init({ forceRetry: true });
+      if (!client) {
+        void init({ forceRetry: true });
+      } else if (client.getCurrentUser()) {
+        void flushPendingLocalOps()
+          .then(() => backfillRecentSessions())
+          .catch(() => {});
+      }
     });
   }
 
@@ -192,6 +313,8 @@ export function createFieldworkSyncBridge({
     if (!sdk) throw new Error("Cloud auth is unavailable in standalone local mode.");
     const user = await sdk.login(email, password);
     await client?.init();
+    await flushPendingLocalOps().catch(() => {});
+    await backfillRecentSessions({ force: true }).catch(() => {});
     await refreshCrossAppContext().catch(() => {});
     return user;
   }
@@ -217,6 +340,8 @@ export function createFieldworkSyncBridge({
     if (!sdk) throw new Error("Cloud auth is unavailable in standalone local mode.");
     const user = await sdk.acceptInvite(token, password);
     await client?.init();
+    await flushPendingLocalOps().catch(() => {});
+    await backfillRecentSessions({ force: true }).catch(() => {});
     await refreshCrossAppContext().catch(() => {});
     return user;
   }
@@ -254,6 +379,7 @@ export function createFieldworkSyncBridge({
   }
 
   async function signOut({ clearLocalSecrets = true } = {}) {
+    lastBackfilledFingerprint = "";
     if (!client) return;
     await client.signOut({ clearLocalSecrets });
   }
@@ -265,6 +391,10 @@ export function createFieldworkSyncBridge({
   async function syncNow() {
     if (!client) return;
     await client.syncNow("push");
+    if (client.getCurrentUser()) {
+      await flushPendingLocalOps().catch(() => {});
+      await backfillRecentSessions().catch(() => {});
+    }
     await refreshCrossAppContext().catch(() => {});
   }
 
@@ -288,12 +418,35 @@ export function createFieldworkSyncBridge({
   }
 
   async function pushLoadAndNotes(events = [], notes = []) {
-    if (!client || !client.getCurrentUser()) return;
+    if (!client || !client.getCurrentUser()) {
+      if (events.length > 0) {
+        enqueuePendingOp({ type: "load", events });
+      }
+      for (const n of notes) {
+        enqueuePendingOp({ type: "note", note: n });
+      }
+      return;
+    }
+    await flushPendingLocalOps().catch(() => {});
     if (events.length > 0) {
-      await client.pushLoadEvents(events);
+      try {
+        const res = await client.pushLoadEvents(events);
+        if (res && res.ok === false && !res.queued) {
+          enqueuePendingOp({ type: "load", events });
+        }
+      } catch {
+        enqueuePendingOp({ type: "load", events });
+      }
     }
     for (const n of notes) {
-      await client.createPeerNote(n);
+      try {
+        const res = await client.createPeerNote(n);
+        if (res && res.ok === false && !res.queued) {
+          enqueuePendingOp({ type: "note", note: n });
+        }
+      } catch {
+        enqueuePendingOp({ type: "note", note: n });
+      }
     }
     await refreshCrossAppContext().catch(() => {});
   }

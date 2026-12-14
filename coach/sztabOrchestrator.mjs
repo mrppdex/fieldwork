@@ -19,6 +19,7 @@ import {
   generateMesocycle,
   materializePlannedMicrocycle,
   migrateState,
+  resolveMesocycleCurrentWeek,
 } from "../adaptive.mjs";
 import { getExerciseById } from "../engine.mjs";
 import { getExerciseMetadata } from "../exercise-metadata.mjs";
@@ -165,6 +166,7 @@ export function buildFieldworkAthleteDossier(
   const profile = createDefaultProfile(state.profile);
   const checkIn = { ...DEFAULT_CHECKIN, ...(checkInInput || state.lastCheckIn || {}) };
   const mesocycle = state.mesocycle || generateMesocycle(profile, state.sessions, refNow);
+  const activeWeek = resolveMesocycleCurrentWeek(mesocycle, refNow);
   const difficultyScalePct = clampDifficultyScalePct(profile.difficultyScalePct ?? 0);
 
   const readiness = computeReadiness(checkIn, profile, state.sessions, refNow, crossAppContext);
@@ -177,7 +179,7 @@ export function buildFieldworkAthleteDossier(
   const plannedMicrocycle = materializePlannedMicrocycle(
     { ...state, profile, mesocycle },
     {
-      weekNumber: mesocycle.currentWeek || 1,
+      weekNumber: activeWeek,
       difficultyScalePct,
       checkIn,
       crossAppContext,

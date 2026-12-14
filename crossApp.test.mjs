@@ -6,8 +6,15 @@ import {
   buildAdaptiveSession,
   computeReadiness,
   createDefaultProfile,
+  generateMesocycle,
+  materializePlannedMicrocycle,
   migrateState,
+  resolveMesocycleCurrentWeek,
 } from "./adaptive.mjs";
+import {
+  collectRecentFieldworkLoadEvents,
+  createFieldworkSyncBridge,
+} from "./sync.mjs";
 import { routeSkills } from "./coach/skills.mjs";
 import { COACH_TOOL_DEFINITIONS, executeCoachTool } from "./coach/tools.mjs";
 import { runCoachTurn } from "./coach/harness.mjs";
@@ -388,5 +395,145 @@ describe("Fieldwork cross-app coordination & PWA bypass", () => {
     assert.equal(roundtrip.orchestratedSchedule["2026-12-14"].sessions.length, 2);
     assert.equal(roundtrip.orchestratedSchedule["2026-12-14"].sessions[0].planId, "cali");
     assert.equal(roundtrip.orchestratedSchedule["2026-12-14"].sessions[1].planId, "hands");
+  });
+
+  it("derives mesocycle currentWeek from startDate (epoch ms or ISO) and clamps 1..weekCount (#82)", () => {
+    const profile = createDefaultProfile({ primaryPlan: "climb", experience: "intermediate" });
+    const startMs = 1796224337515; // 2026-12-02T15:12:17.515Z (Wed, Week 1 Mon 2026-11-30)
+    const dec14Ms = Date.parse("2026-12-14T16:10:00Z"); // Mon, Week 3
+    const meso = generateMesocycle(profile, [], startMs);
+    assert.equal(meso.currentWeek, 1);
+
+    // Issue #82 exact case: started 2026-12-02, evaluated 2026-12-14 -> Week 3
+    assert.equal(resolveMesocycleCurrentWeek(meso, dec14Ms), 3);
+    assert.equal(
+      resolveMesocycleCurrentWeek({ ...meso, startDate: "2026-12-02" }, dec14Ms),
+      3,
+    );
+
+    // Clamping: future startDate -> 1; far future evaluation -> weekCount (5)
+    assert.equal(
+      resolveMesocycleCurrentWeek({ ...meso, startDate: "2026-12-28" }, dec14Ms),
+      1,
+    );
+    assert.equal(
+      resolveMesocycleCurrentWeek(meso, Date.parse("2027-03-01T12:00:00Z")),
+      5,
+    );
+
+    // Manual override stays during same week and advances next Monday
+    const manualMeso = { ...meso, currentWeek: 2, manualWeekSetAt: Date.parse("2026-12-14T10:00:00Z") };
+    assert.equal(resolveMesocycleCurrentWeek(manualMeso, Date.parse("2026-12-18T12:00:00Z")), 2);
+    assert.equal(resolveMesocycleCurrentWeek(manualMeso, Date.parse("2026-12-21T08:00:00Z")), 3);
+
+    // migrateState, buildAdaptiveSession, and materializePlannedMicrocycle all honor derived currentWeek
+    const migrated = migrateState({
+      adaptiveState: { profile, mesocycle: meso, sessions: [] },
+      now: dec14Ms,
+    });
+    assert.equal(migrated.mesocycle.currentWeek, 3);
+
+    const built = buildAdaptiveSession({ profile, mesocycle: meso, now: dec14Ms });
+    assert.equal(built.weekNumber, 3);
+
+    const micro = materializePlannedMicrocycle(
+      { profile, mesocycle: meso, sessions: [] },
+      { now: dec14Ms },
+    );
+    assert.equal(micro.weekNumber, 3);
+  });
+
+  it("queues Fieldwork load events when signed out and flushes + backfills recent sessions on init/sync (#75)", async () => {
+    const storeMap = new Map();
+    const prevWindow = globalThis.window;
+    const prevNavigator = globalThis.navigator;
+    globalThis.window = {
+      location: { protocol: "https:" },
+      localStorage: {
+        getItem: (k) => storeMap.get(k) ?? null,
+        setItem: (k, v) => storeMap.set(k, String(v)),
+        removeItem: (k) => storeMap.delete(k),
+      },
+      addEventListener: () => {},
+    };
+    Object.defineProperty(globalThis, "navigator", {
+      value: { onLine: true },
+      configurable: true,
+    });
+
+    try {
+      const refNow = Date.now();
+      const sess5 = {
+        id: "sess-1796600000000-5",
+        date: refNow - 3 * 86_400_000,
+        seconds: 1800,
+        plan: "climb",
+        sessionRpe: 8,
+        exerciseLogs: [{ exerciseId: "bm-max-hang", exerciseName: "Beastmaker Max Hang" }],
+      };
+      const sess7 = {
+        id: "sess-1796800000000-7",
+        date: refNow - 1 * 86_400_000,
+        seconds: 2100,
+        plan: "cali",
+        sessionRpe: 7.5,
+        exerciseLogs: [{ exerciseId: "pull-up", exerciseName: "Pull-Up" }],
+      };
+
+      const collected = collectRecentFieldworkLoadEvents(
+        { adaptive: { sessions: [sess5, sess7] } },
+        refNow,
+      );
+      assert.deepEqual(
+        collected.map((e) => e.externalEventId),
+        ["sess-1796600000000-5", "sess-1796800000000-7"],
+      );
+
+      const pushedBatches = [];
+      let signedInUser = null;
+      const fakeSdk = {
+        createCloudSyncClient: () => ({
+          init: async () => {},
+          getCurrentUser: () => signedInUser,
+          getStatus: () => ({ user: signedInUser, state: signedInUser ? "synced" : "signed_out", revision: 1, error: null }),
+          fetchCoachContext: async () => ({ peerLoad: [], activePeerNotes: [] }),
+          pushLoadEvents: async (events) => {
+            pushedBatches.push(events);
+            return { ok: true };
+          },
+          createPeerNote: async () => ({ ok: true }),
+          syncNow: async () => {},
+          schedulePush: () => {},
+          signOut: async () => {},
+        }),
+      };
+
+      const bridge = createFieldworkSyncBridge({
+        readLocalState: () => ({ adaptive: { sessions: [sess5, sess7] } }),
+        writeLocalState: () => {},
+        hasLocalData: () => true,
+        mergeLocalAndRemote: (l) => l,
+        sdkLoader: async () => fakeSdk,
+      });
+
+      // 1. Before init / signed out: pushLoadAndNotes queues locally without firing network calls
+      const queuedEv = normalizeFieldworkSessionToLoadEvent(sess7, {});
+      await bridge.pushLoadAndNotes([queuedEv], []);
+      assert.equal(pushedBatches.length, 0);
+      assert.ok(storeMap.get("fieldwork.pendingCrossAppOps.v1"));
+
+      // 2. Init while signed in: flushes pending local queue AND backfills recent sessions (sess-...-5, -7)
+      signedInUser = { id: "user-pawel", email: "pawel@example.com" };
+      await bridge.init();
+      const allPushedIds = pushedBatches.flat().map((e) => e.externalEventId);
+      assert.ok(allPushedIds.includes("sess-1796600000000-5"));
+      assert.ok(allPushedIds.includes("sess-1796800000000-7"));
+      assert.equal(storeMap.get("fieldwork.pendingCrossAppOps.v1"), undefined);
+    } finally {
+      if (prevWindow === undefined) delete globalThis.window;
+      else globalThis.window = prevWindow;
+      if (prevNavigator === undefined) delete globalThis.navigator;
+      else Object.defineProperty(globalThis, "navigator", { value: prevNavigator, configurable: true });
+    }
   });
 });

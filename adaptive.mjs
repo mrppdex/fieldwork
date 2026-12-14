@@ -970,14 +970,79 @@ export function generateMesocycle(profileInput, history = [], startDate = Date.n
   };
 }
 
+const ISO_DATE_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})/;
+const MS_PER_DAY = 86_400_000;
+const MS_PER_WEEK = 7 * MS_PER_DAY;
+
+function toUtcMondayMs(input) {
+  if (input == null || input === '') return NaN;
+  let dayUtcMs = NaN;
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    const isoMatch = ISO_DATE_PREFIX_RE.exec(trimmed);
+    if (isoMatch) {
+      dayUtcMs = Date.UTC(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
+    } else if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+      const ms = Number(trimmed);
+      if (Number.isFinite(ms)) {
+        const d = new Date(ms);
+        dayUtcMs = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+      }
+    } else {
+      const parsed = Date.parse(trimmed);
+      if (Number.isFinite(parsed)) {
+        const d = new Date(parsed);
+        dayUtcMs = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+      }
+    }
+  } else if (typeof input === 'number' && Number.isFinite(input)) {
+    const d = new Date(input);
+    dayUtcMs = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  } else if (input instanceof Date && Number.isFinite(input.getTime())) {
+    dayUtcMs = Date.UTC(input.getUTCFullYear(), input.getUTCMonth(), input.getUTCDate());
+  }
+  if (!Number.isFinite(dayUtcMs)) return NaN;
+  const dow = (new Date(dayUtcMs).getUTCDay() + 6) % 7; // 0 = Mon .. 6 = Sun
+  return dayUtcMs - dow * MS_PER_DAY;
+}
+
+/**
+ * Derives the active mesocycle week (1..weekCount) from mesocycle.startDate
+ * (epoch ms or ISO string) relative to `now`, using Monday-aligned calendar weeks.
+ * Preserves early completion / manual overrides while advancing automatically each week.
+ */
+export function resolveMesocycleCurrentWeek(mesocycle, now = Date.now()) {
+  const weekCount = Array.isArray(mesocycle?.weeks) && mesocycle.weeks.length > 0
+    ? mesocycle.weeks.length
+    : 5;
+  const storedWeek = clamp(Math.round(finiteNum(mesocycle?.currentWeek, 1)), 1, weekCount);
+  const nowMon = toUtcMondayMs(now);
+  if (!Number.isFinite(nowMon)) return storedWeek;
+
+  if (mesocycle?.manualWeekSetAt != null) {
+    const manualMon = toUtcMondayMs(mesocycle.manualWeekSetAt);
+    if (Number.isFinite(manualMon)) {
+      const deltaWeeks = Math.max(0, Math.floor((nowMon - manualMon) / MS_PER_WEEK));
+      return clamp(storedWeek + deltaWeeks, 1, weekCount);
+    }
+  }
+
+  const startMon = toUtcMondayMs(mesocycle?.startDate);
+  if (!Number.isFinite(startMon)) return storedWeek;
+
+  const scheduledWeek = clamp(Math.floor((nowMon - startMon) / MS_PER_WEEK) + 1, 1, weekCount);
+  return clamp(Math.max(storedWeek, scheduledWeek), 1, weekCount);
+}
+
 export function materializePlannedMicrocycle(
   stateInput,
   { weekNumber, difficultyScalePct, checkIn, crossAppContext, now = Date.now() } = {},
 ) {
-  const state = migrateState({ adaptiveState: stateInput });
+  const state = migrateState({ adaptiveState: stateInput, now });
   const refNow = Number.isFinite(Number(now)) ? Number(now) : Date.now();
   const mesocycle = state.mesocycle || generateMesocycle(state.profile, state.sessions, refNow);
-  const targetWeek = clamp(Math.round(finiteNum(weekNumber, mesocycle.currentWeek ?? 1)), 1, mesocycle.weeks.length || 5);
+  const derivedCurrentWeek = resolveMesocycleCurrentWeek(mesocycle, refNow);
+  const targetWeek = clamp(Math.round(finiteNum(weekNumber, derivedCurrentWeek)), 1, mesocycle.weeks.length || 5);
   const baseWeek = mesocycle.weeks[targetWeek - 1] || mesocycle.weeks[0];
 
   const isSztabOrchestrated = mesocycle.orchestratedBy === 'sztab' && state.orchestratedPlan;
@@ -1126,8 +1191,8 @@ export function materializePlannedMicrocycle(
   };
 }
 
-export function migrateState({ setup, sessions, adaptiveState } = {}) {
-  const now = Date.now();
+export function migrateState({ setup, sessions, adaptiveState, now: nowInput } = {}) {
+  const now = Number.isFinite(Number(nowInput)) ? Number(nowInput) : Date.now();
   const baseProfile = createDefaultProfile(adaptiveState?.profile ?? setup ?? {});
 
   // Merge legacy sessions and adaptive sessions without duplicating
@@ -1187,7 +1252,7 @@ export function migrateState({ setup, sessions, adaptiveState } = {}) {
         name: typeof adaptiveState.mesocycle.name === 'string' && adaptiveState.mesocycle.name.trim()
           ? adaptiveState.mesocycle.name
           : 'Training Wave',
-        currentWeek: clamp(Math.round(finiteNum(adaptiveState.mesocycle.currentWeek, 1)), 1, 5),
+        currentWeek: resolveMesocycleCurrentWeek(adaptiveState.mesocycle, now),
         weeks: adaptiveState.mesocycle.weeks.map(w => {
           const phaseMeta = MESOCYCLE_PHASES[w.phase];
           return {
@@ -2260,7 +2325,7 @@ export function buildAdaptiveSession({
     mesoInput.weeks.every(w => w && typeof w === 'object')
   );
   const mesocycle = hasValidMesocycle ? mesoInput : generateMesocycle(profile, history, now);
-  const safeCurWeek = clamp(Math.round(finiteNum(mesocycle.currentWeek, 1)), 1, mesocycle.weeks.length);
+  const safeCurWeek = resolveMesocycleCurrentWeek(mesocycle, now);
   const currentWeekIdx = clamp(safeCurWeek - 1, 0, mesocycle.weeks.length - 1);
   const rawWeekPlan = mesocycle.weeks[currentWeekIdx];
   const weekPlan = rawWeekPlan && typeof rawWeekPlan === 'object'
@@ -3872,7 +3937,7 @@ export function recordCompletedSession(stateInput, sessionPayload) {
     ? structuredClone(state.mesocycle)
     : generateMesocycle(state?.profile, nextSessions, now);
   const safeCurWeek = Array.isArray(nextMesocycle?.weeks) && nextMesocycle.weeks.length > 0
-    ? clamp(Math.round(finiteNum(nextMesocycle.currentWeek, 1)), 1, nextMesocycle.weeks.length)
+    ? resolveMesocycleCurrentWeek(nextMesocycle, now)
     : 1;
   if (nextMesocycle && typeof nextMesocycle === 'object') {
     nextMesocycle.currentWeek = safeCurWeek;

@@ -42,6 +42,7 @@ import {
   getOrchestratedSessionForDate,
   applySztabProposalDecision,
   getSztabProposalSessionKey,
+  resolveMesocycleCurrentWeek,
 } from "./adaptive.mjs";
 import {
   DEEPSEEK_MODELS,
@@ -778,7 +779,25 @@ function loadCheckin() {
 let checkIn = loadCheckin();
 
 let manualSwaps = {};
-let selectedWeek = state.mesocycle?.currentWeek || 1;
+let selectedWeek = resolveMesocycleCurrentWeek(state.mesocycle, Date.now());
+
+function syncMesocycleWeekIfNeeded({ persist = false } = {}) {
+  if (!state?.mesocycle) return;
+  const resolved = resolveMesocycleCurrentWeek(state.mesocycle, Date.now());
+  if (state.mesocycle.currentWeek !== resolved) {
+    const wasViewingActive = selectedWeek === state.mesocycle.currentWeek;
+    state = {
+      ...state,
+      mesocycle: { ...state.mesocycle, currentWeek: resolved },
+    };
+    if (wasViewingActive) {
+      selectedWeek = resolved;
+    }
+    if (persist) {
+      persistState();
+    }
+  }
+}
 let activeStationIdx = -1; // -1 = auto-select first Main Block exercise
 let inspectedHoldKey = null;
 let readinessDrawerOpen = false;
@@ -2790,6 +2809,7 @@ function saveProfileFromForm(form) {
 }
 
 function renderProgramView() {
+  syncMesocycleWeekIfNeeded();
   const session = getAdaptiveSession();
   updateHeaderTelemetry(session);
   const meso = state.mesocycle;
@@ -8083,6 +8103,7 @@ function attachMetroScrollHints() {
 }
 
 function render() {
+  syncMesocycleWeekIfNeeded();
   const r = currentRoute();
   clearStage3D();
 
@@ -8851,7 +8872,7 @@ main.addEventListener("click", (ev) => {
       const clampedWk = Math.max(1, Math.min(state.mesocycle.weeks.length, Math.round(wkNum)));
       state = {
         ...state,
-        mesocycle: { ...state.mesocycle, currentWeek: clampedWk },
+        mesocycle: { ...state.mesocycle, currentWeek: clampedWk, manualWeekSetAt: Date.now() },
       };
       selectedWeek = clampedWk;
       persistState();
@@ -9297,6 +9318,7 @@ export function writeFullFieldworkSyncSnapshot(snap) {
         migrated.runningCalendar = snap.runningCalendar;
       }
       state = migrated;
+      selectedWeek = resolveMesocycleCurrentWeek(migrated.mesocycle, Date.now());
       writeStorage("adaptive.v2", migrated);
       writeStorage("sessions", migrated.sessions || []);
       if (Number.isFinite(Number(migrated.profile?.difficultyScalePct))) {
@@ -9455,10 +9477,17 @@ export function mergeFieldworkLocalAndRemote(local, remote) {
       : (localRunCal || remoteRunCal || null);
 
   const mergedProfile = base.adaptive?.profile || local.adaptive?.profile || remote.adaptive?.profile;
+  const rawMergedMesocycle = base.adaptive?.mesocycle || local.adaptive?.mesocycle || remote.adaptive?.mesocycle;
+  const mergedMesocycle = rawMergedMesocycle
+    ? {
+        ...rawMergedMesocycle,
+        currentWeek: resolveMesocycleCurrentWeek(rawMergedMesocycle, Date.now()),
+      }
+    : rawMergedMesocycle;
   const mergedAdaptive = {
     version: Math.max(Number(local.adaptive?.version || 2), Number(remote.adaptive?.version || 2)),
     profile: mergedProfile,
-    mesocycle: base.adaptive?.mesocycle || local.adaptive?.mesocycle || remote.adaptive?.mesocycle,
+    mesocycle: mergedMesocycle,
     checkIns: [...ciMap.values()].sort((a, b) => Number(a.date || 0) - Number(b.date || 0)),
     sessions: mergedSessions,
     prs,
