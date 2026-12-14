@@ -52,7 +52,6 @@ import {
   difficultyScalePctToEffortId,
   estimateAthleteCapacityState,
 } from "../science.mjs";
-import { getStoredOrchestratedPlan } from "./sztabOrchestrator.mjs";
 import {
   sanitizeSessionPatch,
   sanitizeCheckInPatch,
@@ -487,57 +486,9 @@ export const COACH_TOOL_DEFINITIONS = [
   {
     type: "function",
     function: {
-      name: "acknowledge_peer_coach_note",
-      description:
-        "Mark an active peer coach note from BiegaTak as acknowledged after factoring it into today's Fieldwork plan.",
-      parameters: {
-        type: "object",
-        properties: {
-          noteId: { type: "string" },
-        },
-        required: ["noteId"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "leave_peer_coach_note",
-      description:
-        "Leave a prioritized handoff note for the BiegaTak Running Coach or CruxLab Climbing Coach (e.g. heavy lower-body strength, fingerboard fatigue, or joint caution).",
-      parameters: {
-        type: "object",
-        properties: {
-          toApp: {
-            type: "string",
-            enum: ["biegatak", "cruxlab"],
-            description: "Target coaching lab (defaults to biegatak).",
-          },
-          category: {
-            type: "string",
-            enum: [
-              "fatigue_warning",
-              "volume_adjustment",
-              "injury_caution",
-              "schedule_conflict",
-              "recovery_clear",
-              "goal_alignment",
-            ],
-          },
-          priority: { type: "string", enum: ["low", "medium", "high"] },
-          message: { type: "string" },
-          ttlHours: { type: "number" },
-        },
-        required: ["category", "priority", "message"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
       name: "get_planned_training",
       description:
-        "Inspect the materialized upcoming microcycle, 5-week mesocycle overview, muscle MEV/MAV/MRV volume status, difficulty curve, Sztab directive status, and active scientific methods/citations.",
+        "Inspect the materialized upcoming microcycle, 5-week mesocycle overview, muscle MEV/MAV/MRV volume status, difficulty curve, active coach plan status, and active scientific methods/citations.",
       parameters: {
         type: "object",
         properties: {
@@ -689,7 +640,7 @@ export function executeCoachTool(name, args = {}, ctx) {
     const difficultyScalePct = clampDifficultyScalePct(
       ctx.sessionConfig.difficultyScalePct ?? ctx.state.profile.difficultyScalePct ?? 0,
     );
-    const orchestratedPlan = getStoredOrchestratedPlan(ctx.state);
+    const orchestratedPlan = ctx.state?.orchestratedPlan || null;
     return {
       profile: {
         goal: ctx.state.profile.goal,
@@ -1402,37 +1353,6 @@ export function executeCoachTool(name, args = {}, ctx) {
     return summarizePeerLoadForFieldwork(ctx.crossAppContext, ctx.now);
   }
 
-  if (name === "acknowledge_peer_coach_note") {
-    const noteId = String(safeArgs.noteId || "").trim();
-    if (!noteId) return { ok: false, error: "noteId is required." };
-    ctx.peerNoteActions = ctx.peerNoteActions || [];
-    ctx.peerNoteActions.push({ type: "ack", noteId });
-    if (ctx.crossAppContext && Array.isArray(ctx.crossAppContext.activePeerNotes)) {
-      ctx.crossAppContext = {
-        ...ctx.crossAppContext,
-        activePeerNotes: ctx.crossAppContext.activePeerNotes.filter((n) => n.id !== noteId),
-      };
-    }
-    return { ok: true, acknowledgedNoteId: noteId };
-  }
-
-  if (name === "leave_peer_coach_note") {
-    const message = String(safeArgs.message || "").trim();
-    if (!message) return { ok: false, error: "message is required." };
-    const toApp = safeArgs.toApp === "cruxlab" ? "cruxlab" : "biegatak";
-    const note = {
-      fromApp: "fieldwork",
-      toApp,
-      category: String(safeArgs.category || "fatigue_warning"),
-      priority: String(safeArgs.priority || "medium"),
-      message: message.slice(0, 600),
-      ttlHours: Number(safeArgs.ttlHours) || 48,
-    };
-    ctx.peerNoteActions = ctx.peerNoteActions || [];
-    ctx.peerNoteActions.push({ type: "create", note });
-    return { ok: true, queuedForPeer: true, note };
-  }
-
   if (name === "get_planned_training") {
     const mesocycle = ctx.state.mesocycle || generateMesocycle(ctx.state.profile, ctx.state.sessions, ctx.now);
     const activeWeek = resolveMesocycleCurrentWeek(mesocycle, ctx.now);
@@ -1452,7 +1372,7 @@ export function executeCoachTool(name, args = {}, ctx) {
         now: ctx.now,
       },
     );
-    const orchestratedPlan = getStoredOrchestratedPlan(ctx.state);
+    const orchestratedPlan = ctx.state?.orchestratedPlan || null;
     const difficultyCurve = (mesocycle.weeks || []).map((w) => ({
       week: w.week,
       phase: w.phase,

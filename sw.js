@@ -1,5 +1,5 @@
 const PREFIX = `fieldwork:${self.registration.scope}:`,
-  CACHE = PREFIX + "56";
+  CACHE = PREFIX + "57";
 const shell = [
   "./",
   "index.html",
@@ -33,9 +33,6 @@ const shell = [
   "coach/tools.mjs",
   "coach/harness.mjs",
   "coach/crossApp.mjs",
-  "coach/intervalsSync.mjs",
-  "coach/sztabOrchestrator.mjs",
-  "coach/orchestrator.mjs",
   "art/beastmaker-1000.svg",
   "art/beastmaker-2000.svg",
   "art/board-art-license.txt",

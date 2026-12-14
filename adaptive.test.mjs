@@ -1930,30 +1930,27 @@ test('recordCompletedSession tracks pinch weight PRs when loadKg > 0 and falls b
   assert.ok(r3.newPRs.some(p => p.exerciseId === 'pinch-lift' && p.value === 17.5));
 });
 
-test('EXERCISE_PROFILES carries full metadata and migrateState/backup preserve difficultyScalePct, orchestratedPlan, and sztabDossier', () => {
+test('EXERCISE_PROFILES carries full metadata and migrateState/backup preserve difficultyScalePct and orchestratedPlan', () => {
   for (const [id, prof] of Object.entries(EXERCISE_PROFILES)) {
     assert.ok(Number.isInteger(prof.difficulty) && prof.difficulty >= 1 && prof.difficulty <= 10, `${id} difficulty`);
     assert.ok(Array.isArray(prof.primaryMuscles) && prof.primaryMuscles.length > 0, `${id} primaryMuscles`);
     assert.ok(prof.doseEnvelope && typeof prof.doseEnvelope === 'object', `${id} doseEnvelope`);
   }
 
-  const stateWithSztab = migrateState({
+  const stateWithPlan = migrateState({
     adaptiveState: {
       profile: { primaryPlan: 'climb', difficultyScalePct: 23, equipment: ['bm1000', 'bar'] },
-      orchestratedPlan: { id: 'sztab-plan-1', weeks: [{ week: 1, days: [{ dayIndex: 0, dayLabel: 'Mon', isRest: false, planId: 'cali', minutes: 40, variantId: 'variety' }] }] },
-      sztabDossier: { athleteNote: 'Protect left shoulder', updatedAt: 1700000000000 },
+      orchestratedPlan: { id: 'mcp-plan-1', origin: 'coach', orchestratedBy: 'mcp', weeks: [{ week: 1, days: [{ dayIndex: 0, dayLabel: 'Mon', isRest: false, planId: 'cali', minutes: 40, variantId: 'variety' }] }] },
     },
   });
-  assert.equal(stateWithSztab.profile.difficultyScalePct, 25); // clamped & stepped to 5
-  assert.equal(stateWithSztab.orchestratedPlan?.id, 'sztab-plan-1');
-  assert.equal(stateWithSztab.sztabDossier?.athleteNote, 'Protect left shoulder');
+  assert.equal(stateWithPlan.profile.difficultyScalePct, 25); // clamped & stepped to 5
+  assert.equal(stateWithPlan.orchestratedPlan?.id, 'mcp-plan-1');
 
-  const backupJson = exportBackup(stateWithSztab);
+  const backupJson = exportBackup(stateWithPlan);
   const imported = importBackup(backupJson);
   assert.equal(imported.ok, true);
   assert.equal(imported.state.profile.difficultyScalePct, 25);
-  assert.equal(imported.state.orchestratedPlan?.id, 'sztab-plan-1');
-  assert.equal(imported.state.sztabDossier?.athleteNote, 'Protect left shoulder');
+  assert.equal(imported.state.orchestratedPlan?.id, 'mcp-plan-1');
 });
 
 test('buildAdaptiveSession supports difficultyScalePct (-50..+50), progression stepping, doseEnvelope clamping, and planIntelligence', () => {

@@ -40,8 +40,6 @@ import {
   applySwappedExerciseMeta,
   buildAlternatives,
   getOrchestratedSessionForDate,
-  applySztabProposalDecision,
-  getSztabProposalSessionKey,
   resolveMesocycleCurrentWeek,
 } from "./adaptive.mjs";
 import {
@@ -86,24 +84,9 @@ import {
   renderVitruvianMuscleOverlaySVG,
 } from "./anatomy.mjs";
 import {
-  ORCHESTRATED_PLAN_EVENT,
-  getStoredOrchestratedPlan,
-  setStoredOrchestratedPlan,
-  buildFieldworkAthleteDossier,
-} from "./coach/sztabOrchestrator.mjs";
-import {
   normalizeFieldworkSessionToLoadEvent,
-  evaluateFieldworkHandoffNotes,
   summarizePeerLoadForFieldwork,
 } from "./coach/crossApp.mjs";
-import {
-  normalizeIntervalsRun,
-  extractBiegatakCalendarRuns,
-  reconcileIntervalsWithBiegatak,
-  buildResolvedRunningCalendar,
-  mergeResolvedRunsIntoSharedCalendar,
-  mergeResolvedRunsIntoBiegatakStore,
-} from "./coach/intervalsSync.mjs";
 import { mountDemo3D } from "./viewer3d.mjs";
 import { demoSVG, boardGuideSVG, getBoardHoldSpec } from "./demos.mjs";
 import {
@@ -128,7 +111,6 @@ const equipPromptDialog = document.querySelector("#equip-prompt");
 const viewerDialog = document.querySelector("#viewer");
 const cmdkDialog = document.querySelector("#cmdk");
 const coachSettingsDialog = document.querySelector("#coach-settings");
-const calendarDrawerDialog = document.querySelector("#calendar-drawer");
 const $ = (sel, root = document) => root.querySelector(sel);
 
 const titleFor = {
@@ -361,39 +343,10 @@ function todayIsoKey() {
   return new Date().toISOString().slice(0, 10);
 }
 
-function readSharedJson(key, fallback) {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeSharedJson(key, value) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // ignore
-  }
-}
-
 function getEffectiveMemories() {
   const deleted = Array.isArray(state.deletedMemoryIds) ? state.deletedMemoryIds : [];
   const localMem = Array.isArray(state.coachMemories) ? state.coachMemories : [];
-  const sharedRaw = readSharedJson("paweldos.sharedMemories.v1", []);
-  const sharedMem = Array.isArray(sharedRaw) ? sharedRaw : [];
-  return filterEffectiveMemories(localMem, sharedMem, deleted);
-}
-
-function syncCoachMemoriesToShared(memories = [], deletedIds = []) {
-  const deletedSet = new Set(Array.isArray(deletedIds) ? deletedIds : []);
-  const existing = readSharedJson("paweldos.sharedMemories.v1", []);
-  const others = (Array.isArray(existing) ? existing : []).filter(
-    (m) => m && m.id && m.source !== "fieldwork" && !deletedSet.has(m.id),
-  );
-  const fw = (Array.isArray(memories) ? memories : []).filter((m) => m && m.id && !deletedSet.has(m.id));
-  writeSharedJson("paweldos.sharedMemories.v1", [...others, ...fw]);
+  return filterEffectiveMemories(localMem, deleted);
 }
 
 function confirmMemoryCandidate(candidate, editedFact = null) {
@@ -419,7 +372,6 @@ function confirmMemoryCandidate(candidate, editedFact = null) {
   state = { ...state, coachMemories: nextMemories, deletedMemoryIds: nextDeleted };
   pendingMemoryCandidates = pendingMemoryCandidates.filter((c) => c.id !== candidate.id);
   writeStorage("adaptive.v2", state);
-  syncCoachMemoriesToShared(nextMemories, nextDeleted);
   syncBridge?.schedulePush?.();
 }
 
@@ -429,59 +381,55 @@ function deleteCoachMemory(memId) {
   const nextDeleted = [...new Set([...(Array.isArray(state.deletedMemoryIds) ? state.deletedMemoryIds : []), memId])];
   state = { ...state, coachMemories: nextMemories, deletedMemoryIds: nextDeleted };
   writeStorage("adaptive.v2", state);
-  syncCoachMemoriesToShared(nextMemories, nextDeleted);
   syncBridge?.schedulePush?.();
 }
 
 let activeOrchestratedDate = null;
 
-function getPendingSztabProposal() {
-  if (state.pendingSztabProposal && Array.isArray(state.pendingSztabProposal.sessions) && state.pendingSztabProposal.sessions.length > 0) {
-    return state.pendingSztabProposal;
+function isActiveScheduleEntry(entry) {
+  return Boolean(entry && typeof entry === "object" && entry.status !== "cancelled" && entry.isRest !== true);
+}
+
+function hasActiveCoachSchedule(targetState = state) {
+  const sched = targetState?.orchestratedSchedule;
+  if (sched && typeof sched === "object") {
+    for (const entry of Object.values(sched)) {
+      if (isActiveScheduleEntry(entry) && entry.origin === "coach") return true;
+    }
   }
-  if (state.pendingSztabProposal && Array.isArray(state.pendingSztabProposal.scheduleSessions) && state.pendingSztabProposal.scheduleSessions.length > 0) {
-    return {
-      ...state.pendingSztabProposal,
-      sessions: state.pendingSztabProposal.scheduleSessions,
+  if (targetState?.orchestratedPlan?.origin === "coach") return true;
+  return false;
+}
+
+function stampLocalAthleteScheduleEntries(targetState = state) {
+  const sched = targetState?.orchestratedSchedule;
+  if (!sched || typeof sched !== "object") return sched || {};
+  const nowIso = new Date().toISOString();
+  const next = {};
+  for (const [dateKey, entry] of Object.entries(sched)) {
+    if (!entry || typeof entry !== "object") continue;
+    next[dateKey] = {
+      ...entry,
+      origin: "athlete",
+      orchestratedBy: "athlete",
+      updatedAt: nowIso,
     };
   }
-  const mirror = readSharedJson("fieldwork_orchestrated_schedule_v1", null);
-  const mirrorPending = mirror && typeof mirror === "object" && (mirror.acceptanceStatus === "pending" || mirror.status === "pending");
-  const mirrorSessions = mirrorPending
-    ? Array.isArray(mirror.sessions) && mirror.sessions.length > 0
-      ? mirror.sessions
-      : Array.isArray(mirror.scheduleSessions) && mirror.scheduleSessions.length > 0
-        ? mirror.scheduleSessions
-        : Array.isArray(mirror.schedule)
-          ? mirror.schedule
-          : mirror.schedule && typeof mirror.schedule === "object"
-            ? Object.values(mirror.schedule)
-            : []
-    : [];
-  if (mirrorSessions.length > 0) {
-    return {
-      proposalId: mirror.proposalId || `sztab-prop-${mirrorSessions[0]?.date || todayIsoKey()}`,
-      weekStartIso: mirror.weekStartIso || mirrorSessions[0]?.date || todayIsoKey(),
-      generatedAt: mirror.generatedAt || new Date().toISOString(),
-      rationale: mirror.rationale || "",
-      sessions: mirrorSessions,
-    };
-  }
-  return null;
+  return next;
 }
 
 function getActiveOrchestratedSession() {
   const today = todayIsoKey();
   if (activeOrchestratedDate) {
     const picked = getOrchestratedSessionForDate(state, activeOrchestratedDate);
-    if (picked) return picked;
+    if (isActiveScheduleEntry(picked)) return picked;
   }
   const todaySess = getOrchestratedSessionForDate(state, today);
-  if (todaySess) return todaySess;
+  if (isActiveScheduleEntry(todaySess)) return todaySess;
   const sched = state.orchestratedSchedule;
   if (sched && typeof sched === "object") {
     const upcomingDates = Object.keys(sched)
-      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= today)
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= today && isActiveScheduleEntry(sched[d]))
       .sort();
     if (upcomingDates.length > 0) {
       return sched[upcomingDates[0]] || null;
@@ -536,188 +484,14 @@ function applyOrchestratedSessionToCockpit(planned, { persist = true } = {}) {
   if (draft && Number(draft.loggedCount || 0) === 0) {
     clearPlayerDraft();
   }
-  if (state.orchestratedPlan?.orchestratedBy === "sztab") {
-    setStoredOrchestratedPlan(state.orchestratedPlan, state);
-  }
   if (persist) persistState();
   return true;
-}
-
-function buildSztabAcceptanceNotePayload(activeProp, acceptedSessions, rejectedSessions, decidedAt) {
-  const acceptedDates = acceptedSessions.map((s) => s.date);
-  const rejectedDates = rejectedSessions.map((s) => s.date);
-  const dateCounts = new Map();
-  for (const s of [...acceptedSessions, ...rejectedSessions]) {
-    if (s?.date) dateCounts.set(s.date, (dateCounts.get(s.date) || 0) + 1);
-  }
-  const decisions = {};
-  for (const s of acceptedSessions) {
-    if (s?.id) decisions[s.id] = "accepted";
-    if (s?.trackId && s?.date) decisions[`${s.date}|${s.trackId}`] = "accepted";
-    if (s?.date && dateCounts.get(s.date) === 1 && !decisions[s.date]) {
-      decisions[s.date] = "accepted";
-    }
-  }
-  for (const s of rejectedSessions) {
-    if (s?.id) decisions[s.id] = "rejected";
-    if (s?.trackId && s?.date) decisions[`${s.date}|${s.trackId}`] = "rejected";
-    if (s?.date && dateCounts.get(s.date) === 1 && !decisions[s.date]) {
-      decisions[s.date] = "rejected";
-    }
-  }
-  return {
-    toApp: "sztab",
-    category: "plan_acceptance",
-    priority: "low",
-    message: `Fieldwork ${acceptedDates.length > 0 ? `accepted ${acceptedDates.length} session(s)` : "rejected proposal"}${rejectedDates.length > 0 && acceptedDates.length > 0 ? `, skipped ${rejectedDates.length}` : ""}.`,
-    context: {
-      kind: "plan_acceptance",
-      proposalId: activeProp.proposalId,
-      decisions,
-      acceptedDates,
-      rejectedDates,
-      decidedAt,
-    },
-  };
-}
-
-function commitSztabProposalDecision({ proposal = null, selectedDates = null, decision = "accept" } = {}) {
-  const activeProp = proposal || getPendingSztabProposal();
-  if (!activeProp) return null;
-  const decidedAt = new Date().toISOString();
-  const { nextState, acceptedSessions, rejectedSessions, ledgerEntries } = applySztabProposalDecision(state, {
-    proposal: activeProp,
-    selectedDates,
-    decision,
-    decidedAt,
-  });
-  state = nextState;
-  pendingSztabSelectedDates = null;
-  pendingSztabProposalId = null;
-  writeStorage("adaptive.v2", state);
-
-  // Update sztab_acceptance_ledger_v1
-  const prevLedger = readSharedJson("sztab_acceptance_ledger_v1", {});
-  const nextLedger = { ...(prevLedger && typeof prevLedger === "object" ? prevLedger : {}), ...ledgerEntries };
-  writeSharedJson("sztab_acceptance_ledger_v1", nextLedger);
-
-  // Update paweldos.sharedCalendar.v1
-  const prevCal = readSharedJson("paweldos.sharedCalendar.v1", {
-    updatedAt: decidedAt,
-    weekStartIso: activeProp.weekStartIso,
-    proposalId: activeProp.proposalId,
-    sessions: [],
-  });
-  const existingSessions = Array.isArray(prevCal?.sessions) ? prevCal.sessions : [];
-  const statusById = new Map();
-  const statusByDate = new Map();
-  const remainingUnmatched = new Map();
-  for (const s of acceptedSessions) {
-    const item = { status: "accepted", session: s };
-    const sid = s.id || `sztab-fw-${s.date}`;
-    statusById.set(sid, item);
-    remainingUnmatched.set(sid, item);
-    if (!statusByDate.has(s.date)) statusByDate.set(s.date, item);
-  }
-  for (const s of rejectedSessions) {
-    const item = { status: "rejected", session: s };
-    const sid = s.id || `sztab-fw-${s.date}`;
-    statusById.set(sid, item);
-    remainingUnmatched.set(sid, item);
-    if (!statusByDate.has(s.date)) statusByDate.set(s.date, item);
-  }
-
-  const updatedCalSessions = existingSessions.map((cs) => {
-    if (!cs || cs.sport !== "fieldwork") return cs;
-    let match = cs.id ? statusById.get(cs.id) : null;
-    if (match) {
-      statusById.delete(cs.id);
-      remainingUnmatched.delete(cs.id);
-    } else if (cs.date) {
-      match = statusByDate.get(cs.date) || null;
-      if (match) {
-        statusByDate.delete(cs.date);
-        const matchedSid = match.session.id || `sztab-fw-${match.session.date}`;
-        remainingUnmatched.delete(matchedSid);
-      }
-    }
-    if (!match) return cs;
-    return {
-      ...cs,
-      status: match.status,
-      acceptanceStatus: match.status,
-      ...(match.session?.equipmentLabel ? { specSummary: `${match.session.minutes || 30}m · ${match.session.equipmentLabel}` } : {}),
-      decidedAt,
-    };
-  });
-  for (const [sid, info] of remainingUnmatched.entries()) {
-    const date = info.session.date;
-    updatedCalSessions.push({
-      id: sid,
-      sport: "fieldwork",
-      date,
-      title: info.session.title || "Fieldwork",
-      planId: info.session.planId,
-      climbFocus: info.session.climbFocus,
-      ...(info.session.slot ? { slot: info.session.slot } : {}),
-      ...(info.session.trackId ? { trackId: info.session.trackId } : {}),
-      minutes: info.session.minutes,
-      ...(info.session.equipmentLabel ? { specSummary: `${info.session.minutes || 30}m · ${info.session.equipmentLabel}` } : {}),
-      orchestratedBy: "sztab",
-      proposalId: activeProp.proposalId,
-      status: info.status,
-      acceptanceStatus: info.status,
-      decidedAt,
-    });
-  }
-  writeSharedJson("paweldos.sharedCalendar.v1", {
-    ...(prevCal && typeof prevCal === "object" ? prevCal : {}),
-    updatedAt: decidedAt,
-    weekStartIso: activeProp.weekStartIso || prevCal?.weekStartIso,
-    proposalId: activeProp.proposalId,
-    sessions: updatedCalSessions,
-  });
-
-  // Clear pending flag on fieldwork_orchestrated_schedule_v1 mirror if present
-  const mirror = readSharedJson("fieldwork_orchestrated_schedule_v1", null);
-  if (mirror && typeof mirror === "object" && (mirror.status === "pending" || mirror.acceptanceStatus === "pending")) {
-    const nextMirrorStatus = acceptedSessions.length > 0 ? "accepted" : "rejected";
-    writeSharedJson("fieldwork_orchestrated_schedule_v1", {
-      ...mirror,
-      status: nextMirrorStatus,
-      acceptanceStatus: nextMirrorStatus,
-      decidedAt,
-    });
-  }
-
-  if (acceptedSessions.length > 0) {
-    const today = todayIsoKey();
-    const sorted = [...acceptedSessions].sort((a, b) => String(a.date).localeCompare(String(b.date)));
-    const target =
-      sorted.find((s) => s.date === today) ||
-      sorted.find((s) => s.date >= today) ||
-      sorted[0];
-    if (target) {
-      applyOrchestratedSessionToCockpit(target, { persist: true });
-    }
-  }
-  syncBridge?.schedulePush?.();
-
-  void syncBridge?.leavePeerNote?.(
-    buildSztabAcceptanceNotePayload(activeProp, acceptedSessions, rejectedSessions, decidedAt),
-  );
-
-  return { acceptedSessions, rejectedSessions };
 }
 
 function applyOrchestratedTodayIfAvailable() {
   const planned = getActiveOrchestratedSession();
   if (!planned) return false;
   return applyOrchestratedSessionToCockpit(planned, { persist: false });
-}
-
-if (!readStorage("activeDraft", null)) {
-  applyOrchestratedTodayIfAvailable();
 }
 
 function renderBlockSelectorStrip(compact = false) {
@@ -890,13 +664,6 @@ function persistCoachSettingsAndKeys(nextSettings) {
 // AI Coach state
 let coachSettings = loadCoachSettingsWithKeys();
 let pendingMemoryCandidates = [];
-let pendingSztabSelectedDates = null;
-let pendingSztabProposalId = null;
-let calendarDrawerHorizon = 7;
-let intervalsSyncBusy = false;
-let intervalsSyncError = null;
-let intervalsReconciliation = null;
-let intervalsResolutions = {};
 let coachHistory = Array.isArray(readStorage("coach.history", []))
   ? readStorage("coach.history", []).slice(-16)
   : [];
@@ -1243,12 +1010,27 @@ function getAdaptiveSession() {
   if (canAnchorOrch && Array.isArray(session.blocks) && session.blocks[1]) {
     const anchored = [];
     const seenIds = new Set();
+    const boardName =
+      effectiveGear.includes("bm2000") && !effectiveGear.includes("bm1000")
+        ? "Beastmaker 2000"
+        : "Beastmaker 1000";
+    const bw = state.profile.benchmarks?.bodyweightKg || 70;
+    const slotSeconds = Math.max(
+      120,
+      Math.round((session.blocks[1].seconds || sessionMinutes * 45) / Math.max(1, activeOrch.exerciseIds.length)),
+    );
     for (const exId of activeOrch.exerciseIds) {
       if (!exId || seenIds.has(exId)) continue;
       const meta = getExerciseById(exId);
       if (!meta || !hasEquipmentFor(meta.id, effectiveGear)) continue;
       seenIds.add(meta.id);
-      const rx = getExercisePrescription(meta, sessionMinutes, sessionEffort, state.profile.climbingGrade);
+      const rx = getExercisePrescription(
+        meta.id,
+        slotSeconds,
+        boardName,
+        state.profile.climbingGrade,
+        bw,
+      );
       let hydrated = { ...meta, ...(rx || {}) };
       if (typeof decorateExerciseWithLoad === "function" && hydrated.loadEquipment) {
         hydrated = decorateExerciseWithLoad(hydrated, hydrated.loadEquipment, hydrated.loadKg ?? null, [], {}, false) || hydrated;
@@ -1433,8 +1215,23 @@ async function handleCoachMessage(text, surface = "home", { explicitConfig = nul
       }
     }
     if (res.mesocycleChanged && res.mesocycle) {
-      state = { ...state, mesocycle: res.mesocycle };
-      selectedWeek = res.mesocycle.currentWeek || selectedWeek;
+      const usedAdjustMicrocycle = Boolean(res.trace?.toolCalls?.some((t) => t.name === "adjust_planned_microcycle"));
+      let allowMeso = true;
+      if (usedAdjustMicrocycle && hasActiveCoachSchedule(state)) {
+        allowMeso = typeof window.confirm === "function"
+          ? window.confirm("An active MCP Coach Plan schedule exists. Apply this local AI coach microcycle adjustment?")
+          : true;
+      }
+      if (allowMeso) {
+        state = {
+          ...state,
+          mesocycle: res.mesocycle,
+          ...(usedAdjustMicrocycle && state.orchestratedSchedule && Object.keys(state.orchestratedSchedule).length > 0
+            ? { orchestratedSchedule: stampLocalAthleteScheduleEntries(state) }
+            : {}),
+        };
+        selectedWeek = res.mesocycle.currentWeek || selectedWeek;
+      }
     }
     if (res.stationOverrides) {
       coachStationOverrides = res.stationOverrides;
@@ -1830,29 +1627,13 @@ function renderCoachHomeCard(session) {
 
   const crossSummary = summarizePeerLoadForFieldwork(syncBridge?.getCachedCrossApp?.() || null);
   const peerNotesHtml =
-    crossSummary.available && (crossSummary.activePeerNotes.length > 0 || crossSummary.hardRunWithin48h || crossSummary.heavyClimbWithin48h)
-      ? `<div class="peer-coach-banner" role="region" aria-label="Cross-Lab Coach Handoff">
+    crossSummary.available && (crossSummary.hardRunWithin48h || crossSummary.heavyClimbWithin48h)
+      ? `<div class="peer-coach-banner" role="region" aria-label="Cross-App Recovery Context">
           <div class="peer-coach-head">
-            <b>Cross-Lab Coach Handoff</b>
-            <span>${crossSummary.heavyClimbWithin48h ? "Heavy climbing/finger load (48h)" : crossSummary.hardRunWithin48h ? "Heavy running load (48h)" : "Active note"}</span>
+            <b>Cross-App Recovery Context</b>
+            <span>${crossSummary.heavyClimbWithin48h ? "Heavy climbing/finger load (48h)" : "Heavy running load (48h)"}</span>
           </div>
-          ${
-            crossSummary.activePeerNotes.length > 0
-              ? crossSummary.activePeerNotes
-                  .slice(0, 2)
-                  .map(
-                    (n) => `
-                  <div class="peer-note-item" data-priority="${escapeHtml(n.priority || "medium")}">
-                    <p>${escapeHtml(n.message)}</p>
-                    <div class="peer-note-actions">
-                      <button type="button" class="tiny-btn" data-action="ack-peer-note" data-note-id="${escapeHtml(n.id)}">Acknowledge</button>
-                      <button type="button" class="tiny-btn" data-coach-prompt="Factor the BiegaTak coach note into today's session and trim lower-body strain if needed.">Tailor around this</button>
-                    </div>
-                  </div>`,
-                  )
-                  .join("")
-              : `<div class="peer-note-item"><p>${escapeHtml(crossSummary.summaryLine)}</p></div>`
-          }
+          <div class="peer-note-item"><p>${escapeHtml(crossSummary.summaryLine)}</p></div>
         </div>`
       : "";
 
@@ -2005,50 +1786,73 @@ function renderExerciseMetaChips(ex) {
   </div>`;
 }
 
-function renderSztabOrchestratedBanner() {
-  const plan =
-    state.orchestratedPlan?.orchestratedBy === "sztab"
-      ? state.orchestratedPlan
-      : getStoredOrchestratedPlan(state);
-  if (!plan || plan.orchestratedBy !== "sztab") return "";
-  const tierLabels = {
-    primary_peak: "Primary Peak",
-    secondary_build: "Secondary Build",
-    maintenance: "Maintenance",
-    excluded: "Excluded",
-  };
-  const tierLabel = tierLabels[plan.priorityTier] || plan.priorityTier || "Orchestrated";
-  const sessions =
-    Array.isArray(plan.sessions) && plan.sessions.length
+function getCoachPlanEntries() {
+  const today = todayIsoKey();
+  const sched = state.orchestratedSchedule;
+  if (sched && typeof sched === "object") {
+    const activeDates = Object.keys(sched)
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= today && isActiveScheduleEntry(sched[d]))
+      .sort();
+    if (activeDates.length > 0) {
+      return activeDates.map((d) => sched[d]);
+    }
+  }
+  const plan = state.orchestratedPlan;
+  if (plan && typeof plan === "object") {
+    const list = Array.isArray(plan.sessions) && plan.sessions.length
       ? plan.sessions
-      : (plan.days || []).filter((d) => !d.isRest);
-  return `<section class="sztab-orchestrated-banner" aria-label="Orchestrated by SZTAB">
+      : Array.isArray(plan.days)
+        ? plan.days
+        : [];
+    return list.filter((s) => isActiveScheduleEntry(s));
+  }
+  return [];
+}
+
+function renderCoachPlanBanner() {
+  const plan = state.orchestratedPlan;
+  const sessions = getCoachPlanEntries();
+  if (!plan && sessions.length === 0) return "";
+  const first = sessions[0] || {};
+  const isLocalOrigin =
+    (first.origin === "athlete" || first.orchestratedBy === "athlete") ||
+    (!first.origin && !first.orchestratedBy && (plan?.origin === "athlete" || plan?.orchestratedBy === "athlete"));
+  const originBadge = isLocalOrigin ? "Local Plan" : "MCP Coach Plan";
+  const focusText = first.focus || plan?.focus || "";
+  const rationaleText = first.rationale || plan?.rationale || "";
+  const targetRpe = first.targetRpe ?? plan?.targetRpe ?? null;
+
+  return `<section class="coach-plan-banner" aria-label="${escapeHtml(originBadge)}">
     <div class="sztab-banner-head">
       <div class="sztab-banner-title-wrap">
-        <span class="sztab-badge">Orchestrated by SZTAB</span>
-        <span class="sztab-tier-pill" data-tier="${escapeHtml(plan.priorityTier || "secondary_build")}">${escapeHtml(tierLabel)}</span>
-        ${plan.weekStart && plan.weekEnd ? `<span class="micro">${escapeHtml(plan.weekStart)} – ${escapeHtml(plan.weekEnd)}</span>` : ""}
+        <span class="coach-plan-badge sztab-badge">${escapeHtml(originBadge)}</span>
+        ${targetRpe != null ? `<span class="rationale-badge" data-kind="target">Target RPE ${escapeHtml(String(targetRpe))}</span>` : ""}
+        ${plan?.weekStart && plan?.weekEnd ? `<span class="micro">${escapeHtml(plan.weekStart)} – ${escapeHtml(plan.weekEnd)}</span>` : ""}
       </div>
-      <a href="/sztab/" class="neutral sztab-open-link">Open SZTAB ${icon("arrow", 13)}</a>
     </div>
-    ${plan.rationale ? `<p class="help sztab-banner-rationale">${escapeHtml(plan.rationale)}</p>` : ""}
+    ${focusText ? `<p class="help sztab-banner-rationale"><b>Focus:</b> ${escapeHtml(focusText)}</p>` : ""}
+    ${rationaleText ? `<p class="help sztab-banner-rationale">${escapeHtml(rationaleText)}</p>` : ""}
     ${
-      sessions.length
+      sessions.length > 0
         ? `<div class="sztab-session-list">
             ${sessions
               .slice(0, 4)
               .map((s, idx) => {
-                const muscles = (s.targetMuscles || plan.targetMuscles || []).slice(0, 3);
+                const muscles = (s.targetMuscles || plan?.targetMuscles || []).slice(0, 3);
                 const avgDiff = s.averageDifficulty ?? s.difficulty;
+                const sOrigin = s.origin === "athlete" || s.orchestratedBy === "athlete" ? "Local Plan" : "MCP Coach Plan";
                 return `<div class="sztab-session-chip">
                   <div class="sztab-session-info">
                     <b>${escapeHtml(s.title || titleFor[s.planId] || s.planId || `Session ${idx + 1}`)}</b>
                     <div class="sztab-session-tags">
+                      ${s.date ? `<span class="spec-badge">${escapeHtml(s.date)}</span>` : ""}
+                      <span class="spec-badge">${escapeHtml(sOrigin)}</span>
+                      ${s.targetRpe != null ? `<span class="rationale-badge" data-kind="target">RPE ${escapeHtml(String(s.targetRpe))}</span>` : ""}
                       ${avgDiff != null ? `<span class="meta-diff-pill">Diff ${avgDiff}/10</span>` : ""}
                       ${muscles.map((m) => `<span class="muscle-chip primary">${escapeHtml(formatMuscleLabel(m))}</span>`).join("")}
                     </div>
                   </div>
-                  <button type="button" class="tiny-btn" data-action="load-sztab-session" data-sztab-session-idx="${idx}">Load in Today</button>
+                  <button type="button" class="tiny-btn" data-action="load-coach-plan-session" data-coach-plan-idx="${idx}" ${s.date ? `data-coach-plan-date="${escapeHtml(s.date)}"` : ""}>Load in Today</button>
                 </div>`;
               })
               .join("")}
@@ -2170,99 +1974,17 @@ function renderTodayView() {
   );
   const isWarmupOnly = includedBlocks[0] && !includedBlocks[1] && !includedBlocks[2];
 
-  const pendingProposal = getPendingSztabProposal();
-  const pendingInboxHtml = (() => {
-    if (!pendingProposal || !Array.isArray(pendingProposal.sessions) || pendingProposal.sessions.length === 0) {
-      return "";
-    }
-    if (!pendingSztabSelectedDates || pendingSztabProposalId !== (pendingProposal.proposalId || null)) {
-      pendingSztabProposalId = pendingProposal.proposalId || null;
-      pendingSztabSelectedDates = new Set(
-        pendingProposal.sessions.map((s) => getSztabProposalSessionKey(s)).filter(Boolean),
-      );
-    }
-    const rowsHtml = pendingProposal.sessions
-      .map((s) => {
-        const sessionKey = getSztabProposalSessionKey(s);
-        const checked = pendingSztabSelectedDates.has(sessionKey);
-        const focusLabel =
-          s.planId === "climb" && s.climbFocus === "fingers"
-            ? "Climbing · Fingers"
-            : titleFor[s.planId] || s.planId || "Strength";
-        const exList = Array.isArray(s.exercises) && s.exercises.length > 0
-          ? s.exercises
-          : Array.isArray(s.exerciseIds)
-            ? s.exerciseIds
-            : [];
-        return `<label class="sztab-inbox-row">
-          <input type="checkbox" data-action="toggle-sztab-pending-date" data-session-key="${escapeHtml(sessionKey)}" data-date="${escapeHtml(s.date)}" ${checked ? "checked" : ""} />
-          <div class="sztab-inbox-row-body">
-            <div class="sztab-inbox-row-top">
-              <strong>${escapeHtml(s.date)}</strong>
-              ${s.slot ? `<span class="spec-badge">${escapeHtml(String(s.slot).toUpperCase())}</span>` : ""}
-              <span class="spec-badge">${escapeHtml(focusLabel)}</span>
-              <span class="spec-badge">${Math.round(Number(s.minutes || 30))} min</span>
-              ${s.equipmentLabel ? `<span class="spec-badge">${escapeHtml(s.equipmentLabel)}</span>` : ""}
-            </div>
-            <div class="help">${escapeHtml(s.title || s.focus || "SZTAB session")}</div>
-            ${exList.length > 0 ? `<div class="help" style="font-size:0.76rem;margin-top:2px;">${exList.slice(0, 5).map((x) => escapeHtml(String(x))).join(" · ")}</div>` : ""}
-          </div>
-        </label>`;
-      })
-      .join("");
-
-    return `<section class="sztab-pending-inbox" role="region" aria-label="Pending SZTAB Plan">
-      <div class="sztab-inbox-head">
-        <div>
-          <span class="spec-badge sztab-badge">SZTAB</span>
-          <strong style="margin-left:6px;">Pending SZTAB Plan</strong>
-          ${pendingProposal.weekStartIso ? `<span class="help" style="margin-left:6px;">Week of ${escapeHtml(pendingProposal.weekStartIso)}</span>` : ""}
-        </div>
-        <div class="sztab-inbox-actions">
-          <button type="button" class="tiny-btn primary" data-action="sztab-accept-all">Accept All</button>
-          <button type="button" class="tiny-btn" data-action="sztab-accept-selected">Accept Selected</button>
-          <button type="button" class="tiny-btn" data-action="sztab-reject-all">Reject All</button>
-        </div>
-      </div>
-      ${pendingProposal.rationale ? `<p class="help" style="margin:6px 0 8px;">${escapeHtml(pendingProposal.rationale)}</p>` : ""}
-      <div class="sztab-inbox-list">${rowsHtml}</div>
-    </section>`;
-  })();
-
   const orchestratedToday = getActiveOrchestratedSession();
-  const isScheduledOtherDay = Boolean(orchestratedToday?.date && orchestratedToday.date !== todayIsoKey());
-  const orchestratedExercisesList =
-    Array.isArray(orchestratedToday?.exercises) && orchestratedToday.exercises.length > 0
-      ? orchestratedToday.exercises
-      : Array.isArray(orchestratedToday?.exerciseIds)
-        ? orchestratedToday.exerciseIds
-        : [];
-  const orchestratedExercisesHtml =
-    orchestratedExercisesList.length > 0
-      ? `<div class="help" style="margin-top:4px;font-size:0.78rem;"><b>SZTAB Protocol:</b> ${orchestratedExercisesList.slice(0, 5).map((ex) => escapeHtml(String(ex))).join(" · ")}</div>`
-      : "";
-  const sztabBannerHtml = orchestratedToday
-    ? `<div class="sztab-sync-banner" role="status" aria-label="Synced from SZTAB">
-        <div class="sztab-sync-main">
-          <span class="spec-badge sztab-badge">SZTAB</span>
-          <div>
-            ${isScheduledOtherDay ? `<div class="micro" style="margin-bottom:2px;">Active SZTAB Plan · Scheduled ${escapeHtml(orchestratedToday.date)}</div>` : ""}
-            <strong>${escapeHtml(orchestratedToday.title || "SZTAB Planned Session")}</strong>
-            ${orchestratedToday.equipmentLabel ? ` <span class="spec-badge">${escapeHtml(orchestratedToday.equipmentLabel)}</span>` : ""}
-            <div class="help" style="margin-top:2px;">${orchestratedToday.minutes ? `${Math.round(Number(orchestratedToday.minutes))} min · ` : ""}${orchestratedToday.effortId ? `${escapeHtml(String(orchestratedToday.effortId))} effort · ` : ""}${escapeHtml(orchestratedToday.focus || orchestratedToday.rationale || "Orchestrated multi-sport session")}${orchestratedToday.priorityTier ? ` · ${escapeHtml(orchestratedToday.priorityTier.replace(/_/g, " "))}` : ""}</div>
-            ${orchestratedExercisesHtml}
-          </div>
-        </div>
-        <a class="tiny-btn" href="/sztab/">Open SZTAB ${icon("arrow", 12)}</a>
-      </div>`
+  const orchestratedOriginBadge = orchestratedToday
+    ? (orchestratedToday.origin === "athlete" || orchestratedToday.orchestratedBy === "athlete"
+        ? "Local Plan"
+        : "MCP Coach Plan")
     : "";
 
   return `<div class="coach-home">
     <h1 id="view-heading" class="sr" tabindex="-1">Coach Home</h1>
 
     ${draftBannerHtml}
-    ${pendingInboxHtml}
-    ${sztabBannerHtml}
 
     ${(() => {
       const calRuns = Array.isArray(state.runningCalendar?.sessions) ? state.runningCalendar.sessions : [];
@@ -2284,7 +2006,7 @@ function renderTodayView() {
       </div>`;
     })()}
 
-    ${renderSztabOrchestratedBanner()}
+    ${renderCoachPlanBanner()}
 
     ${state.sessions.length === 0 && !quickstartDismissed ? renderQuickStartCard() : ""}
 
@@ -2295,11 +2017,11 @@ function renderTodayView() {
         <div>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <span class="kicker">Today's Tailored Session</span>
-            ${orchestratedToday ? '<span class="spec-badge sztab-badge">SZTAB</span>' : ""}
+            ${orchestratedToday ? `<span class="spec-badge coach-plan-badge">${escapeHtml(orchestratedOriginBadge)}</span>` : ""}
           </div>
           <h2 class="session-hero-title">${escapeHtml(titleFor[session.planId] || session.planName)} · ${isWarmupOnly ? `Warm-up only (${fmtDuration(enabledSeconds)})` : `${Math.max(1, Math.round(enabledSeconds / 60))} min`}</h2>
           <div class="session-hero-meta">
-            ${orchestratedToday ? '<span class="spec-badge sztab-badge">SZTAB</span>' : ""}
+            ${orchestratedToday ? `<span class="spec-badge coach-plan-badge">${escapeHtml(orchestratedOriginBadge)}</span>` : ""}
             <span class="spec-badge">${escapeHtml(gearSummary)}</span>
             <span class="spec-badge">${currentStations.length} exercises</span>
             <span class="spec-badge">Readiness ${session.readiness.score}/100</span>
@@ -2838,7 +2560,7 @@ function renderProgramView() {
       "Click any week on the mountain profile to inspect its load wave, Beastmaker tendon spacing, and daily schedule.",
       `<button type="button" class="ghost-btn" data-action="regen-wave">${icon("refresh", 14)} New wave</button>`,
     ) +
-    renderSztabOrchestratedBanner() +
+    renderCoachPlanBanner() +
     `<section class="panel wave-stage-panel">
       <div class="panel-head">
         <span class="micro">${icon("mountain", 14)} 5-Week Load & Intensity Profile</span>
@@ -2876,16 +2598,17 @@ function renderProgramView() {
             const isToday = weekNum === meso.currentWeek && dayIdxNum === todayDayIdx;
             const isDone = Boolean(d.completedSessionId);
             const schedEntry = d.date ? state.orchestratedSchedule?.[d.date] : null;
-            const isSztab = d.orchestratedBy === "sztab" || Boolean(schedEntry);
+            const isCoachPlanned = (schedEntry && isActiveScheduleEntry(schedEntry)) || Boolean(d.origin || d.orchestratedBy);
+            const isLocalPlanned = (schedEntry?.origin || d.origin) === "athlete" || (schedEntry?.orchestratedBy || d.orchestratedBy) === "athlete";
             const minsRaw = d.minutes != null && d.minutes !== "" ? Number(d.minutes) : NaN;
             const minsVal = Number.isFinite(minsRaw) && minsRaw > 0 ? Math.round(minsRaw) : null;
             const schedExercises = Array.isArray(schedEntry?.exercises) && schedEntry.exercises.length > 0
               ? schedEntry.exercises.slice(0, 3).map((ex) => escapeHtml(String(ex))).join(" · ")
               : "";
             const effortLabel = schedEntry?.effortId ? ` · ${escapeHtml(String(schedEntry.effortId))}` : "";
-            return `<div class="sched-day ${d.isRest ? "is-rest" : ""} ${isToday ? "is-today" : ""} ${isDone ? "is-done" : ""} ${isSztab ? "is-sztab" : ""}">
+            return `<div class="sched-day ${d.isRest ? "is-rest" : ""} ${isToday ? "is-today" : ""} ${isDone ? "is-done" : ""} ${isCoachPlanned ? "is-sztab" : ""}">
               <div class="sched-day-head">
-                <span>${escapeHtml(d.dayLabel)}${isToday ? " · Today" : ""}${isSztab ? ' <span class="spec-badge sztab-badge">SZTAB</span>' : ""}</span>
+                <span>${escapeHtml(d.dayLabel)}${isToday ? " · Today" : ""}${isCoachPlanned ? ` <span class="spec-badge coach-plan-badge">${isLocalPlanned ? "Local" : "MCP"}</span>` : ""}</span>
                 ${isDone ? icon("checkCircle", 14) : d.isRest ? icon("leaf", 13) : icon(d.planId, 14)}
               </div>
               <h4>${escapeHtml(d.title)}</h4>
@@ -6992,8 +6715,23 @@ playerDialog.addEventListener("click", async (ev) => {
           }
         }
         if (res.mesocycleChanged && res.mesocycle) {
-          state = { ...state, mesocycle: res.mesocycle };
-          selectedWeek = res.mesocycle.currentWeek || selectedWeek;
+          const usedAdjustMicrocycle = Boolean(res.trace?.toolCalls?.some((t) => t.name === "adjust_planned_microcycle"));
+          let allowMeso = true;
+          if (usedAdjustMicrocycle && hasActiveCoachSchedule(state)) {
+            allowMeso = typeof window.confirm === "function"
+              ? window.confirm("An active MCP Coach Plan schedule exists. Apply this local AI coach microcycle adjustment?")
+              : true;
+          }
+          if (allowMeso) {
+            state = {
+              ...state,
+              mesocycle: res.mesocycle,
+              ...(usedAdjustMicrocycle && state.orchestratedSchedule && Object.keys(state.orchestratedSchedule).length > 0
+                ? { orchestratedSchedule: stampLocalAthleteScheduleEntries(state) }
+                : {}),
+            };
+            selectedWeek = res.mesocycle.currentWeek || selectedWeek;
+          }
         }
         if (res.stationOverrides) coachStationOverrides = res.stationOverrides;
         const rebuiltSession = Boolean(res.trace?.toolCalls?.some((t) => t.name === "build_tailored_session"));
@@ -7863,8 +7601,7 @@ playerDialog.addEventListener("click", async (ev) => {
       render();
       try {
         const loadEv = normalizeFieldworkSessionToLoadEvent(result.session, result);
-        const handoffNotes = evaluateFieldworkHandoffNotes(result.session, result, loadEv);
-        void syncBridge?.pushLoadAndNotes?.([loadEv], handoffNotes);
+        void syncBridge?.pushLoadAndNotes?.([loadEv], []);
       } catch {
         // non-blocking cross-app sync
       }
@@ -8224,8 +7961,6 @@ document.querySelector(".header")?.addEventListener("click", (ev) => {
     openCmdk();
   } else if (action === "open-coach-settings") {
     openCoachSettingsModal();
-  } else if (action === "open-calendar-drawer") {
-    openCalendarDrawer();
   } else if (action === "focus-readiness") {
     readinessDrawerOpen = true;
     if (currentRoute() !== "today") location.hash = "today";
@@ -8234,22 +7969,6 @@ document.querySelector(".header")?.addEventListener("click", (ev) => {
       $("#readiness-studio")?.scrollIntoView({ behavior: "smooth", block: "start" });
     }, 40);
   }
-});
-
-main.addEventListener("change", (ev) => {
-  const cb = ev.target?.closest?.('input[data-action="toggle-sztab-pending-date"]');
-  if (!cb) return;
-  const key = cb.dataset.sessionKey || cb.dataset.date;
-  if (!key) return;
-  const prop = getPendingSztabProposal();
-  if (!pendingSztabSelectedDates || pendingSztabProposalId !== (prop?.proposalId || null)) {
-    pendingSztabProposalId = prop?.proposalId || null;
-    pendingSztabSelectedDates = new Set(
-      (prop?.sessions || []).map((s) => getSztabProposalSessionKey(s)).filter(Boolean),
-    );
-  }
-  if (cb.checked) pendingSztabSelectedDates.add(key);
-  else pendingSztabSelectedDates.delete(key);
 });
 
 // Readiness & Customize drawer toggle persistence
@@ -8456,27 +8175,6 @@ main.addEventListener("click", (ev) => {
     showProfileModal();
   } else if (d.action === "open-coach-settings") {
     openCoachSettingsModal();
-  } else if (d.action === "ack-peer-note" && d.noteId) {
-    void syncBridge?.ackPeerNote?.(d.noteId).then(() => {
-      render();
-      notice("Peer coach note acknowledged.");
-    });
-  } else if (d.action === "sztab-accept-all") {
-    const res = commitSztabProposalDecision({ decision: "accept" });
-    render();
-    if (res) notice(`Accepted ${res.acceptedSessions.length} SZTAB session(s).`);
-  } else if (d.action === "sztab-accept-selected") {
-    const prop = getPendingSztabProposal();
-    const chosen = pendingSztabSelectedDates
-      ? [...pendingSztabSelectedDates]
-      : (prop?.sessions || []).map((s) => getSztabProposalSessionKey(s)).filter(Boolean);
-    const res = commitSztabProposalDecision({ proposal: prop, selectedDates: chosen, decision: "accept" });
-    render();
-    if (res) notice(`Accepted ${res.acceptedSessions.length} selected session(s).`);
-  } else if (d.action === "sztab-reject-all") {
-    commitSztabProposalDecision({ decision: "reject" });
-    render();
-    notice("Rejected pending SZTAB proposal.");
   } else if (d.action === "memorize-candidate" && d.memoryId) {
     const cand = pendingMemoryCandidates.find((c) => c.id === d.memoryId);
     if (cand) {
@@ -8879,27 +8577,33 @@ main.addEventListener("click", (ev) => {
       render();
       notice(`Active mesocycle moved to Week ${clampedWk}.`);
     }
-  } else if (d.action === "load-sztab-session") {
-    const plan =
-      state.orchestratedPlan?.orchestratedBy === "sztab"
-        ? state.orchestratedPlan
-        : getStoredOrchestratedPlan(state);
-    const sessions =
-      Array.isArray(plan?.sessions) && plan.sessions.length
-        ? plan.sessions
-        : (plan?.days || []).filter((day) => !day.isRest);
-    const idx = Number(d.sztabSessionIdx || 0);
-    const target = sessions[idx] || sessions[0];
+  } else if (d.action === "load-coach-plan-session") {
+    const sessions = getCoachPlanEntries();
+    const targetDate = d.coachPlanDate;
+    const idx = Number(d.coachPlanIdx || 0);
+    const target =
+      (targetDate ? sessions.find((s) => s.date === targetDate) : null) ||
+      sessions[idx] ||
+      sessions[0];
     if (target) {
       applyOrchestratedSessionToCockpit(target, { persist: true });
       if (currentRoute() !== "today") location.hash = "#today";
       else render();
-      notice("Loaded SZTAB orchestrated session into Today.");
+      notice("Loaded planned session into Today.");
     }
   } else if (d.action === "regen-wave") {
+    if (hasActiveCoachSchedule(state)) {
+      const ok = typeof window.confirm === "function"
+        ? window.confirm("An active MCP Coach Plan schedule exists. Replace it with a new local 5-week wave?")
+        : true;
+      if (!ok) return;
+    }
     state = {
       ...state,
       mesocycle: generateMesocycle(state.profile, state.sessions, Date.now()),
+      ...(state.orchestratedSchedule && Object.keys(state.orchestratedSchedule).length > 0
+        ? { orchestratedSchedule: stampLocalAthleteScheduleEntries(state) }
+        : {}),
     };
     selectedWeek = 1;
     persistState();
@@ -9233,14 +8937,6 @@ main.addEventListener("submit", (ev) => {
 let coachSettingsDraft = null;
 let coachKeyVisible = false;
 let coachTestStatus = null;
-window.addEventListener(ORCHESTRATED_PLAN_EVENT, (ev) => {
-  const nextPlan = ev?.detail || getStoredOrchestratedPlan(state);
-  if (nextPlan && nextPlan.orchestratedBy === "sztab") {
-    state = { ...state, orchestratedPlan: nextPlan };
-    const r = currentRoute();
-    if (r === "today" || r === "program") render();
-  }
-});
 
 let cloudAuthNotice = null;
 let cloudCallbackMode = null;
@@ -9254,12 +8950,7 @@ export function readFullFieldworkSyncSnapshot() {
   const safeCoachSettings = stripSecretsFromCoachSettings(readStorage("coach.settings", coachSettings));
   const history = readStorage("coach.history", coachHistory);
   const activeDraft = readStorage("activeDraft", null);
-  const orchestratedPlan =
-    adaptive?.orchestratedPlan?.orchestratedBy === "sztab"
-      ? adaptive.orchestratedPlan
-      : getStoredOrchestratedPlan(adaptive);
-  const crossAppCtx = syncBridge?.getCachedCrossApp?.() || null;
-  const sztabDossier = buildFieldworkAthleteDossier(adaptive, checkin, crossAppCtx);
+  const orchestratedPlan = adaptive?.orchestratedPlan || null;
   return {
     app: "fieldwork",
     updatedAt: Date.now(),
@@ -9272,7 +8963,6 @@ export function readFullFieldworkSyncSnapshot() {
         ),
       },
       ...(orchestratedPlan ? { orchestratedPlan } : {}),
-      sztabDossier,
     },
     legacySessions: adaptive?.sessions || [],
     setup: setup
@@ -9297,7 +8987,6 @@ export function readFullFieldworkSyncSnapshot() {
     ...(adaptive?.runningCalendar || state.runningCalendar
       ? { runningCalendar: adaptive?.runningCalendar || state.runningCalendar }
       : {}),
-    sztabDossier,
   };
 }
 
@@ -9305,12 +8994,7 @@ export function writeFullFieldworkSyncSnapshot(snap) {
   if (!snap || typeof snap !== "object") return;
   suppressSyncSchedule = true;
   try {
-    const incomingPlan =
-      snap.orchestratedPlan?.orchestratedBy === "sztab"
-        ? snap.orchestratedPlan
-        : snap.adaptive?.orchestratedPlan?.orchestratedBy === "sztab"
-          ? snap.adaptive.orchestratedPlan
-          : null;
+    const incomingPlan = snap.orchestratedPlan || snap.adaptive?.orchestratedPlan || null;
     if (snap.adaptive) {
       const migrated = migrateState({ adaptiveState: snap.adaptive });
       if (incomingPlan) migrated.orchestratedPlan = incomingPlan;
@@ -9324,10 +9008,6 @@ export function writeFullFieldworkSyncSnapshot(snap) {
       if (Number.isFinite(Number(migrated.profile?.difficultyScalePct))) {
         setDifficultyScalePct(migrated.profile.difficultyScalePct);
       }
-      syncCoachMemoriesToShared(migrated.coachMemories || [], migrated.deletedMemoryIds || []);
-    }
-    if (incomingPlan) {
-      setStoredOrchestratedPlan(incomingPlan, state);
     }
     if (snap.setup && typeof snap.setup === "object") {
       writeStorage("setup", snap.setup);
@@ -9448,11 +9128,26 @@ export function mergeFieldworkLocalAndRemote(local, remote) {
     mergedOrchestratedPlan = localPlan || remotePlan || null;
   }
 
+  const parseSchedTs = (e) => {
+    if (!e || typeof e !== "object") return -Infinity;
+    const raw = e.updatedAt || e.cancelledAt || e.syncedAt || e.decidedAt || "";
+    const ms = Date.parse(raw);
+    return Number.isFinite(ms) ? ms : 0;
+  };
+  const isTombstone = (e) => Boolean(e && (e.status === "cancelled" || e.isRest === true));
   const mergedSchedule = { ...(remote.adaptive?.orchestratedSchedule || {}) };
   for (const [dk, entry] of Object.entries(local.adaptive?.orchestratedSchedule || {})) {
     const prev = mergedSchedule[dk];
-    if (!prev || String(entry?.syncedAt || "") >= String(prev?.syncedAt || "")) {
+    if (!prev) {
       mergedSchedule[dk] = entry;
+      continue;
+    }
+    const entryTs = parseSchedTs(entry);
+    const prevTs = parseSchedTs(prev);
+    if (entryTs > prevTs) {
+      mergedSchedule[dk] = entry;
+    } else if (entryTs === prevTs) {
+      mergedSchedule[dk] = isTombstone(prev) && !isTombstone(entry) ? prev : entry;
     }
   }
 
@@ -9493,15 +9188,11 @@ export function mergeFieldworkLocalAndRemote(local, remote) {
     prs,
     exerciseState,
     orchestratedSchedule: mergedSchedule,
-    pendingSztabProposal: base.adaptive?.pendingSztabProposal ?? local.adaptive?.pendingSztabProposal ?? remote.adaptive?.pendingSztabProposal ?? null,
     coachMemories: [...memMap.values()],
     deletedMemoryIds: [...deletedMemSet],
     ...(mergedOrchestratedPlan ? { orchestratedPlan: mergedOrchestratedPlan } : {}),
     ...(mergedRunningCalendar ? { runningCalendar: mergedRunningCalendar } : {}),
   };
-  const mergedCheckin = base.checkin || local.checkin || remote.checkin || DEFAULT_CHECKIN;
-  const sztabDossier = buildFieldworkAthleteDossier(mergedAdaptive, mergedCheckin, null);
-  mergedAdaptive.sztabDossier = sztabDossier;
 
   return {
     ...base,
@@ -9512,7 +9203,6 @@ export function mergeFieldworkLocalAndRemote(local, remote) {
     coachHistory: [...msgMap.values()].slice(-60),
     ...(mergedOrchestratedPlan ? { orchestratedPlan: mergedOrchestratedPlan } : {}),
     ...(mergedRunningCalendar ? { runningCalendar: mergedRunningCalendar } : {}),
-    sztabDossier,
   };
 }
 
@@ -10006,388 +9696,6 @@ coachSettingsDialog?.addEventListener("submit", async (ev) => {
   }
 });
 
-async function commitResolvedRunningCalendar({ pushToIntervals = false } = {}) {
-  if (!intervalsReconciliation) return;
-  const updatedAt = new Date().toISOString();
-  const resolved = buildResolvedRunningCalendar({
-    reconciliation: intervalsReconciliation,
-    resolutions: intervalsResolutions,
-    updatedAt,
-  });
-  if (pushToIntervals && resolved.needsIntervalsPush) {
-    intervalsSyncBusy = true;
-    intervalsSyncError = null;
-    renderCalendarDrawer();
-    try {
-      await syncBridge.pushIntervalsWorkouts({
-        workouts: resolved.workoutsToUpsert,
-        deleteEventIds: resolved.deleteEventIds,
-      });
-    } catch (err) {
-      intervalsSyncBusy = false;
-      intervalsSyncError = err?.message || "Failed to push resolved workouts to Intervals.icu.";
-      renderCalendarDrawer();
-      return;
-    }
-    intervalsSyncBusy = false;
-  }
-
-  const nextRunningCal = {
-    updatedAt,
-    oldest: intervalsReconciliation.oldest,
-    newest: intervalsReconciliation.newest,
-    source: "intervals",
-    sessions: resolved.activeRuns,
-  };
-  state = { ...state, runningCalendar: nextRunningCal };
-  writeStorage("adaptive.v2", state);
-  syncBridge?.schedulePush?.();
-
-  const prevShared = readSharedJson("paweldos.sharedCalendar.v1", null);
-  writeSharedJson(
-    "paweldos.sharedCalendar.v1",
-    mergeResolvedRunsIntoSharedCalendar(prevShared, {
-      activeRuns: resolved.activeRuns,
-      oldest: intervalsReconciliation.oldest,
-      newest: intervalsReconciliation.newest,
-      updatedAt,
-    }),
-  );
-
-  const prevBt = readSharedJson("biegatak.snapshotCoachStore.v1", null);
-  if (prevBt && typeof prevBt === "object") {
-    writeSharedJson(
-      "biegatak.snapshotCoachStore.v1",
-      mergeResolvedRunsIntoBiegatakStore(prevBt, {
-        activeRuns: resolved.activeRuns,
-        oldest: intervalsReconciliation.oldest,
-        newest: intervalsReconciliation.newest,
-        updatedAt,
-      }),
-    );
-  }
-
-  writeSharedJson("biegatak.intervalsEventsCache.v1", {
-    updatedAt,
-    oldest: intervalsReconciliation.oldest,
-    newest: intervalsReconciliation.newest,
-    events: resolved.activeRuns,
-  });
-
-  intervalsReconciliation = null;
-  intervalsResolutions = {};
-  intervalsSyncError = null;
-  renderCalendarDrawer();
-  render();
-  notice(
-    pushToIntervals && resolved.needsIntervalsPush
-      ? "Running calendar synced & pushed to Intervals.icu."
-      : "Running calendar updated.",
-  );
-}
-
-async function handleSyncIntervalsCalendar() {
-  if (intervalsSyncBusy) return;
-  const horizon = calendarDrawerHorizon === 14 ? 14 : 7;
-  const oldest = todayIsoKey();
-  const startMs = Date.parse(`${oldest}T12:00:00Z`) || Date.now();
-  const newest = new Date(startMs + (horizon - 1) * 86400000).toISOString().slice(0, 10);
-
-  intervalsSyncBusy = true;
-  intervalsSyncError = null;
-  renderCalendarDrawer();
-
-  try {
-    const res = await syncBridge.fetchIntervalsWorkouts({ oldest, newest });
-    const intervalsRuns = (Array.isArray(res?.events) ? res.events : []).map(normalizeIntervalsRun);
-    const localBt = readSharedJson("biegatak.snapshotCoachStore.v1", null);
-    const biegatakStore = localBt || res?.biegatakCloudState || null;
-    const sharedCalendar = readSharedJson("paweldos.sharedCalendar.v1", null);
-    const biegatakRuns = extractBiegatakCalendarRuns({
-      biegatakStore,
-      sharedCalendar,
-      oldest,
-      newest,
-    });
-    const rec = reconcileIntervalsWithBiegatak({
-      intervalsRuns,
-      biegatakRuns,
-      oldest,
-      newest,
-    });
-    intervalsReconciliation = rec;
-    intervalsResolutions = Object.fromEntries(
-      rec.conflicts.map((c) => [c.date, c.defaultResolution]),
-    );
-    intervalsSyncBusy = false;
-
-    if (rec.conflictCount === 0) {
-      await commitResolvedRunningCalendar({ pushToIntervals: false });
-      return;
-    }
-    renderCalendarDrawer();
-  } catch (err) {
-    intervalsSyncBusy = false;
-    intervalsSyncError = err?.message || "Could not sync Intervals.icu.";
-    renderCalendarDrawer();
-  }
-}
-
-function renderCalendarDrawer() {
-  if (!calendarDrawerDialog) return;
-  const horizon = calendarDrawerHorizon === 14 ? 14 : 7;
-  const sharedCal = readSharedJson("paweldos.sharedCalendar.v1", null);
-  const ledger = readSharedJson("sztab_acceptance_ledger_v1", {});
-  const pendingProp = getPendingSztabProposal();
-  const startIso = todayIsoKey();
-  const startMs = Date.parse(`${startIso}T12:00:00Z`) || Date.now();
-  const dates = Array.from({ length: horizon }, (_, i) =>
-    new Date(startMs + i * 86400000).toISOString().slice(0, 10),
-  );
-  const endIso = dates[dates.length - 1] || startIso;
-  const activeRunCal = state.runningCalendar;
-  const activeRunSessions = Array.isArray(activeRunCal?.sessions) ? activeRunCal.sessions : [];
-
-  const sharedSessions = Array.isArray(sharedCal?.sessions) ? sharedCal.sessions : [];
-  const rowsHtml = dates
-    .map((dateIso) => {
-      const daySessions = sharedSessions.filter((s) => s && s.date === dateIso);
-      const fwAccepted = state.orchestratedSchedule?.[dateIso] || null;
-      const fwPendingList = (pendingProp?.sessions || []).filter((s) => s && s.date === dateIso);
-      const fwPending = fwPendingList[0] || null;
-
-      const calRunsForDay = activeRunSessions.filter((r) => r && r.date === dateIso);
-      const runEntries =
-        calRunsForDay.length > 0 && (!activeRunCal?.oldest || dateIso >= activeRunCal.oldest) && (!activeRunCal?.newest || dateIso <= activeRunCal.newest)
-          ? calRunsForDay
-          : daySessions.filter((s) => s.sport === "biegatak");
-      const climbEntries = daySessions.filter((s) => s.sport === "cruxlab");
-      const fwSharedEntries = daySessions.filter((s) => s.sport === "fieldwork");
-      const fwList = fwPendingList.length > 0
-        ? fwPendingList
-        : fwAccepted
-          ? Array.isArray(fwAccepted.sessions) && fwAccepted.sessions.length > 0
-            ? fwAccepted.sessions
-            : [fwAccepted]
-          : fwSharedEntries;
-
-      const fwHasPending = fwPendingList.some((p) => {
-        const st = ledger?.[p.id || `sztab-fw-${dateIso}`]?.status || "pending";
-        return st === "pending";
-      });
-
-      const fwCellsHtml = fwList.length > 0
-        ? fwList
-            .map((item) => {
-              const fwStatus = fwAccepted && !fwPendingList.length
-                ? "accepted"
-                : fwPendingList.length > 0
-                  ? ledger?.[item.id || `sztab-fw-${dateIso}`]?.status || "pending"
-                  : item?.acceptanceStatus || item?.status || "planned";
-              const fwFocus = `${item.planId === "climb" && item.climbFocus === "fingers" ? "climb · fingers" : item.planId || "cali"}`;
-              return `<span>${item.slot ? `<span class="spec-badge">${escapeHtml(String(item.slot).toUpperCase())}</span> ` : ""}${escapeHtml(item.title || fwFocus)} (${escapeHtml(fwFocus)})</span>
-                ${item.equipmentLabel ? `<span class="spec-badge">${escapeHtml(item.equipmentLabel)}</span>` : ""}
-                <span class="spec-badge sztab-badge">SZTAB</span>
-                <span class="spec-badge">${escapeHtml(fwStatus)}</span>`;
-            })
-            .join("<br />")
-        : "—";
-
-      const renderRunList = (entries) =>
-        entries.length > 0
-          ? entries
-              .map((entry) => {
-                const metrics = [
-                  entry.distanceKm ? `${entry.distanceKm} km` : null,
-                  entry.durationMin ? `${entry.durationMin}m` : null,
-                ]
-                  .filter(Boolean)
-                  .join(" · ");
-                const srcLabel =
-                  entry.source === "intervals"
-                    ? "Intervals.icu"
-                    : entry.source === "biegatak"
-                      ? "BiegaTak"
-                      : entry.orchestratedBy === "sztab"
-                        ? "SZTAB"
-                        : entry.acceptanceStatus || entry.status || "planned";
-                return `${escapeHtml(entry.title || "Run")}${metrics ? ` <span class="help">(${escapeHtml(metrics)})</span>` : ""} <span class="spec-badge">${escapeHtml(srcLabel)}</span>`;
-              })
-              .join("<br />")
-          : "—";
-
-      const renderSportList = (entries, fallbackLabel) =>
-        entries.length > 0
-          ? entries
-              .map(
-                (entry) =>
-                  `${escapeHtml(entry.title || fallbackLabel)} <span class="spec-badge">${escapeHtml(entry.acceptanceStatus || entry.status || "planned")}</span>`,
-              )
-              .join("<br />")
-          : "—";
-
-      return `<div class="calendar-day-row">
-        <div class="calendar-day-date">
-          <strong>${escapeHtml(dateIso)}</strong>
-          ${dateIso === startIso ? '<span class="spec-badge">Today</span>' : ""}
-        </div>
-        <div class="calendar-day-sports">
-          <div class="calendar-sport-cell">
-            <span class="micro">Running</span>
-            <span>${renderRunList(runEntries)}</span>
-          </div>
-          <div class="calendar-sport-cell">
-            <span class="micro">Fieldwork</span>
-            <div>
-              ${fwCellsHtml}
-              ${
-                fwPending && fwHasPending
-                  ? `<span style="margin-left:6px;display:inline-flex;gap:4px;">
-                      <button type="button" class="tiny-btn primary" data-action="cal-accept-fw" data-date="${escapeHtml(dateIso)}">Accept</button>
-                      <button type="button" class="tiny-btn" data-action="cal-skip-fw" data-date="${escapeHtml(dateIso)}">Skip</button>
-                    </span>`
-                  : ""
-              }
-            </div>
-          </div>
-          <div class="calendar-sport-cell">
-            <span class="micro">CruxLab</span>
-            <span>${renderSportList(climbEntries, "Climb")}</span>
-          </div>
-        </div>
-      </div>`;
-    })
-    .join("");
-
-  const runCalStatusHtml = activeRunCal
-    ? `<div class="intervals-status-bar">
-        <span><b>Running Calendar:</b> ${activeRunSessions.length} run(s) (${escapeHtml(activeRunCal.oldest || startIso)} → ${escapeHtml(activeRunCal.newest || endIso)})</span>
-        <span class="help">${activeRunCal.updatedAt ? `Synced ${escapeHtml(String(activeRunCal.updatedAt).slice(0, 16).replace("T", " "))}` : ""}</span>
-      </div>`
-    : "";
-
-  const conflictResolverHtml =
-    intervalsReconciliation && intervalsReconciliation.conflictCount > 0
-      ? `<section class="intervals-conflict-panel" role="region" aria-label="Intervals.icu Conflict Resolver">
-          <div class="intervals-conflict-head">
-            <div>
-              <strong>${intervalsReconciliation.conflictCount} Running Calendar Conflict${intervalsReconciliation.conflictCount === 1 ? "" : "s"}</strong>
-              <div class="help">Choose which schedule to keep for each date (${intervalsReconciliation.matchedCount} matched).</div>
-            </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button type="button" class="tiny-btn" data-action="resolve-all-intervals">Use All Intervals.icu</button>
-              <button type="button" class="tiny-btn" data-action="resolve-all-biegatak">Use All BiegaTak</button>
-            </div>
-          </div>
-          <div class="intervals-conflict-list">
-            ${intervalsReconciliation.conflicts
-              .map((c) => {
-                const choice = intervalsResolutions[c.date] || c.defaultResolution;
-                const ivDesc = (c.intervals || []).map((r) => `${r.title}${r.distanceKm ? ` (${r.distanceKm} km)` : ""}`).join(", ") || "None";
-                const btDesc = (c.biegatak || []).map((r) => `${r.title}${r.distanceKm ? ` (${r.distanceKm} km)` : ""}`).join(", ") || "None";
-                return `<div class="intervals-conflict-row">
-                  <div class="intervals-conflict-meta">
-                    <strong>${escapeHtml(c.date)}</strong>
-                    <span class="spec-badge">${escapeHtml(c.status.replace(/_/g, " "))}</span>
-                  </div>
-                  <div class="help"><b>Intervals.icu:</b> ${escapeHtml(ivDesc)} · <b>BiegaTak:</b> ${escapeHtml(btDesc)}</div>
-                  <div class="pill-group" style="margin-top:4px;">
-                    <button type="button" class="hw-pill ${choice === "intervals" ? "on" : ""}" data-resolve-date="${escapeHtml(c.date)}" data-resolve-choice="intervals">Use Intervals.icu</button>
-                    <button type="button" class="hw-pill ${choice === "biegatak" ? "on" : ""}" data-resolve-date="${escapeHtml(c.date)}" data-resolve-choice="biegatak">Use BiegaTak</button>
-                    <button type="button" class="hw-pill ${choice === "keep_both" ? "on" : ""}" data-resolve-date="${escapeHtml(c.date)}" data-resolve-choice="keep_both">Keep Both</button>
-                  </div>
-                </div>`;
-              })
-              .join("")}
-          </div>
-          <div class="dialog-actions" style="justify-content:flex-start;flex-wrap:wrap;gap:8px;margin-top:10px;">
-            <button type="button" class="tiny-btn primary" data-action="apply-intervals-push" ${intervalsSyncBusy ? "disabled" : ""}>Apply &amp; Push to Intervals.icu</button>
-            <button type="button" class="tiny-btn" data-action="apply-intervals-local" ${intervalsSyncBusy ? "disabled" : ""}>Apply Locally Only</button>
-            <button type="button" class="tiny-btn" data-action="cancel-intervals-reconcile">Cancel</button>
-          </div>
-        </section>`
-      : "";
-
-  calendarDrawerDialog.innerHTML = `
-    <div class="viewer-body">
-      ${dialogHead("Multi-Sport Calendar", "calendar-drawer-close")}
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-        <h2 id="calendar-drawer-title" tabindex="-1" style="margin:0;">${horizon}-Day Schedule</h2>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <button type="button" class="tiny-btn" data-action="sync-intervals-calendar" ${intervalsSyncBusy ? "disabled" : ""}>${intervalsSyncBusy ? "Syncing…" : "Sync Intervals.icu"}</button>
-          <div class="pill-group">
-            <button type="button" class="hw-pill ${horizon === 7 ? "on" : ""}" data-cal-horizon="7">7 Days</button>
-            <button type="button" class="hw-pill ${horizon === 14 ? "on" : ""}" data-cal-horizon="14">14 Days</button>
-          </div>
-        </div>
-      </div>
-      ${runCalStatusHtml}
-      ${intervalsSyncError ? `<div class="autoreg-alert" data-status="stop_pain" role="alert" style="margin-bottom:10px;"><div><b>Intervals.icu Sync</b><div class="help">${escapeHtml(intervalsSyncError)}</div></div></div>` : ""}
-      ${conflictResolverHtml}
-      <div class="calendar-drawer-list">${rowsHtml}</div>
-      <div class="dialog-actions" style="justify-content:flex-start;flex-wrap:wrap;gap:8px;margin-top:14px;">
-        <a class="tiny-btn" href="/biegatak/dist/index.html">Open BiegaTak</a>
-        <a class="tiny-btn" href="/cruxlab/dist/index.html">Open CruxLab</a>
-        <a class="tiny-btn" href="/sztab/">Open SZTAB</a>
-      </div>
-    </div>`;
-}
-
-function openCalendarDrawer() {
-  if (!calendarDrawerDialog) return;
-  renderCalendarDrawer();
-  if (!calendarDrawerDialog.open) calendarDrawerDialog.showModal();
-  calendarDrawerDialog.querySelector("#calendar-drawer-title")?.focus({ preventScroll: true });
-}
-
-calendarDrawerDialog?.addEventListener("click", (ev) => {
-  const btn = ev.target.closest("button");
-  if (!btn) return;
-  const action = btn.dataset.action;
-  if (action === "calendar-drawer-close") {
-    calendarDrawerDialog.close();
-  } else if (btn.dataset.calHorizon) {
-    calendarDrawerHorizon = Number(btn.dataset.calHorizon) === 14 ? 14 : 7;
-    renderCalendarDrawer();
-  } else if (action === "sync-intervals-calendar") {
-    void handleSyncIntervalsCalendar();
-  } else if (action === "resolve-all-intervals" && intervalsReconciliation) {
-    for (const c of intervalsReconciliation.conflicts) intervalsResolutions[c.date] = "intervals";
-    renderCalendarDrawer();
-  } else if (action === "resolve-all-biegatak" && intervalsReconciliation) {
-    for (const c of intervalsReconciliation.conflicts) intervalsResolutions[c.date] = "biegatak";
-    renderCalendarDrawer();
-  } else if (btn.dataset.resolveDate && btn.dataset.resolveChoice) {
-    intervalsResolutions[btn.dataset.resolveDate] = btn.dataset.resolveChoice;
-    renderCalendarDrawer();
-  } else if (action === "apply-intervals-push") {
-    void commitResolvedRunningCalendar({ pushToIntervals: true });
-  } else if (action === "apply-intervals-local") {
-    void commitResolvedRunningCalendar({ pushToIntervals: false });
-  } else if (action === "cancel-intervals-reconcile") {
-    intervalsReconciliation = null;
-    intervalsResolutions = {};
-    intervalsSyncError = null;
-    renderCalendarDrawer();
-  } else if (action === "cal-accept-fw" && btn.dataset.date) {
-    const prop = getPendingSztabProposal();
-    if (prop) {
-      commitSztabProposalDecision({ proposal: prop, selectedDates: [btn.dataset.date], decision: "accept" });
-      renderCalendarDrawer();
-      render();
-      notice(`Accepted Fieldwork session for ${btn.dataset.date}.`);
-    }
-  } else if (action === "cal-skip-fw" && btn.dataset.date) {
-    const prop = getPendingSztabProposal();
-    if (prop) {
-      commitSztabProposalDecision({ proposal: prop, selectedDates: [btn.dataset.date], decision: "reject" });
-      renderCalendarDrawer();
-      render();
-      notice(`Skipped Fieldwork session for ${btn.dataset.date}.`);
-    }
-  }
-});
-
 window.addEventListener("beforeunload", (e) => {
   if (activePlayer && activePlayer.mode !== "summary") {
     e.preventDefault();
@@ -10404,7 +9712,6 @@ window.addEventListener("hashchange", () => {
   if (cmdkDialog?.open) cmdkDialog.close();
   if (equipPromptDialog?.open) equipPromptDialog.close();
   if (coachSettingsDialog?.open) coachSettingsDialog.close();
-  if (calendarDrawerDialog?.open) calendarDrawerDialog.close();
   navigateRender();
   scrollTo(0, 0);
 });
@@ -10417,11 +9724,12 @@ window.addEventListener("storage", (ev) => {
       applyOrchestratedTodayIfAvailable();
       render();
     }
-  } else if (ev.key === "fieldwork_orchestrated_schedule_v1") {
-    render();
   }
 });
 
+if (!readStorage("activeDraft", null)) {
+  applyOrchestratedTodayIfAvailable();
+}
 render();
 void syncBridge.init();
 void refreshFieldworkAppMeta().then((nextMeta) => {
@@ -10440,4 +9748,4 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("./sw.js").catch(() => {});
 }
 
-export { PREP_SECONDS, buildIntervalQueue, getIntervalHudState, buildSztabAcceptanceNotePayload };
+export { PREP_SECONDS, buildIntervalQueue, getIntervalHudState };

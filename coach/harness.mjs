@@ -248,7 +248,7 @@ function parseLocalIntent(userMessage = "", surface = "home", ctx, explicitConfi
   }
 
   // 1d. Planned training / muscle overview query (e.g., "what muscles am I training this week?")
-  if (/\b(what\s+muscles|which\s+muscles|planned\s+training|this\s+week['’]?s?\s+plan|upcoming\s+week|mesocycle|microcycle|sztab\s+plan|mev|mav|mrv)\b/i.test(msg)) {
+  if (/\b(what\s+muscles|which\s+muscles|planned\s+training|this\s+week['’]?s?\s+plan|upcoming\s+week|mesocycle|microcycle|coach\s+plan|mev|mav|mrv)\b/i.test(msg)) {
     calls.push({ name: "get_planned_training", args: {} });
     return calls;
   }
@@ -523,8 +523,7 @@ export function runLocalCoachFallback({
       .sort((a, b) => b[1] - a[1])
       .slice(0, 6)
       .map(([m, sets]) => `${m} (${sets} sets)`);
-    const sztabTag = r.orchestratedPlanStatus ? ` [Sztab: ${r.orchestratedPlanStatus.priorityTier}]` : "";
-    reply = `Week ${r.weekNumber} (${mc?.phaseName || "Accumulation"}${sztabTag}, scale ${mc?.difficultyScalePct >= 0 ? "+" : ""}${mc?.difficultyScalePct ?? 0}%): targeting ${activeMuscles.join(", ") || "full-body balance"}. Tracked via fractional set landmarks & Banister/EWMA load (Schoenfeld et al. 2017; Williams et al. 2017).`;
+    reply = `Week ${r.weekNumber} (${mc?.phaseName || "Accumulation"}, scale ${mc?.difficultyScalePct >= 0 ? "+" : ""}${mc?.difficultyScalePct ?? 0}%): targeting ${activeMuscles.join(", ") || "full-body balance"}. Tracked via fractional set landmarks & Banister/EWMA load (Schoenfeld et al. 2017; Williams et al. 2017).`;
   } else if (surface === "player") {
     const addCall = toolCalls.find((t) => t.name === "add_session_exercise" && t.result?.ok);
     const swapCall = toolCalls.find((t) => t.name === "swap_station_exercise" && t.result?.ok);

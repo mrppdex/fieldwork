@@ -2,7 +2,6 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  applySztabProposalDecision,
   buildAdaptiveSession,
   computeReadiness,
   createDefaultProfile,
@@ -24,7 +23,6 @@ import {
   parseNoteContext,
   summarizePeerLoadForFieldwork,
 } from "./coach/crossApp.mjs";
-import { proposeFieldworkMicrocycle } from "./coach/orchestrator.mjs";
 import {
   FIELDWORK_APP_META,
   formatFieldworkVersionLabel,
@@ -117,29 +115,16 @@ describe("Fieldwork cross-app coordination & PWA bypass", () => {
     });
     assert.ok(skills.some((s) => s.id === "cross_app_coordination"));
     assert.ok(COACH_TOOL_DEFINITIONS.some((t) => t.function.name === "get_cross_app_context"));
-    assert.ok(COACH_TOOL_DEFINITIONS.some((t) => t.function.name === "acknowledge_peer_coach_note"));
-    assert.ok(COACH_TOOL_DEFINITIONS.some((t) => t.function.name === "leave_peer_coach_note"));
+    assert.equal(COACH_TOOL_DEFINITIONS.some((t) => t.function.name === "acknowledge_peer_coach_note"), false);
+    assert.equal(COACH_TOOL_DEFINITIONS.some((t) => t.function.name === "leave_peer_coach_note"), false);
 
     const ctx = {
       now,
       crossAppContext: structuredClone(hardRunContext),
-      peerNoteActions: [],
     };
     const summary = executeCoachTool("get_cross_app_context", {}, ctx);
     assert.equal(summary.hardRunWithin48h, true);
     assert.equal(summary.activePeerNotes.length, 1);
-
-    const ack = executeCoachTool("acknowledge_peer_coach_note", { noteId: "note-bt-1" }, ctx);
-    assert.equal(ack.ok, true);
-    assert.equal(ctx.crossAppContext.activePeerNotes.length, 0);
-
-    const leave = executeCoachTool(
-      "leave_peer_coach_note",
-      { category: "fatigue_warning", priority: "high", message: "Heavy legs done." },
-      ctx,
-    );
-    assert.equal(leave.ok, true);
-    assert.equal(ctx.peerNoteActions.length, 2);
 
     const turn = await runCoachTurn({
       userMessage: "What should I do today?",
@@ -170,10 +155,10 @@ describe("Fieldwork cross-app coordination & PWA bypass", () => {
   });
   it("enriches load events and handoff notes with fractional muscleSets, eccentric/cns/tendon load, caution hours, and citations", async () => {
     const syncMod = await import("./sync.mjs");
-    assert.equal(typeof syncMod.buildFieldworkAthleteDossier, "function");
-    assert.equal(typeof syncMod.proposeStrengthMicrocycle, "function");
-    assert.equal(typeof syncMod.getStoredOrchestratedPlan, "function");
-    assert.equal(typeof syncMod.setStoredOrchestratedPlan, "function");
+    assert.equal(syncMod.buildFieldworkAthleteDossier, undefined);
+    assert.equal(syncMod.proposeStrengthMicrocycle, undefined);
+    assert.equal(syncMod.getStoredOrchestratedPlan, undefined);
+    assert.equal(syncMod.setStoredOrchestratedPlan, undefined);
 
     const ev = normalizeFieldworkSessionToLoadEvent(
       {
@@ -283,21 +268,6 @@ describe("Fieldwork cross-app coordination & PWA bypass", () => {
     assert.equal(camelSummary.heavyClimbWithin48h, true);
     assert.ok(camelSummary.fingerFatigueScore >= 70);
 
-    const multi = await proposeFieldworkMicrocycle(
-      {
-        weekStart: "2026-12-14",
-        slotAssignments: [
-          { date: "2026-12-14", slot: "am", trackId: "fingerboard", planId: "climb", climbFocus: "fingers", minutes: 30 },
-          { date: "2026-12-14", slot: "pm", trackId: "handstands", planId: "hands", minutes: 20 },
-        ],
-      },
-      { adaptive: { profile: createDefaultProfile({ equipment: ["bm2000"] }), sessions: [] } },
-    );
-    assert.equal(multi.sessions.length, 2);
-    assert.equal(multi.scheduleSessions.length, 2);
-    assert.notEqual(multi.sessions[0].id, multi.sessions[1].id);
-    assert.ok(multi.orchestratedSchedule["2026-12-14"]);
-
     assert.equal(FIELDWORK_APP_META.id, "strength");
     assert.equal(formatFieldworkVersionLabel({ version: "1.0.0", gitUpdatedAt: "2026-12-11" }), "v1.0.0 · updated 2026-12-11");
     assert.equal(formatFieldworkVersionLabel({ version: "1.0.0", gitUpdatedAt: null }), "v1.0.0 · git date unavailable");
@@ -320,81 +290,69 @@ describe("Fieldwork cross-app coordination & PWA bypass", () => {
     assert.ok(serve.includes('"meta.mjs"'));
   });
 
-  it("handles multi-session-per-day SZTAB proposal acceptance by session id / trackId without collapsing same-day sessions", () => {
+  it("preserves MCP coach orchestratedSchedule metadata and multi-session entries through migrateState without clobbering orchestratedBy", () => {
     const base = migrateState({
       adaptiveState: {
         profile: createDefaultProfile({}),
-        pendingSztabProposal: {
-          proposalId: "sztab-prop-multi-day",
-          weekStartIso: "2026-12-14",
-          sessions: [
-            {
-              id: "sz-fw-strength-2026-12-14",
-              date: "2026-12-14",
-              slot: "am",
-              trackId: "strength",
-              planId: "cali",
-              minutes: 35,
-              title: "Upper Strength AM",
-            },
-            {
-              id: "sz-fw-hands-2026-12-14",
-              date: "2026-12-14",
-              slot: "pm",
-              trackId: "handstands",
-              planId: "hands",
-              minutes: 25,
-              title: "Handstand Balance PM",
-            },
-          ],
+        orchestratedSchedule: {
+          "2026-12-14": {
+            id: "mcp-fw-2026-12-14",
+            date: "2026-12-14",
+            planId: "cali",
+            minutes: 35,
+            origin: "coach",
+            orchestratedBy: "mcp",
+            ownership: "coach",
+            targetRpe: 7.5,
+            status: "planned",
+            sessions: [
+              {
+                id: "mcp-fw-strength-2026-12-14",
+                date: "2026-12-14",
+                slot: "am",
+                trackId: "strength",
+                planId: "cali",
+                minutes: 35,
+                origin: "coach",
+                orchestratedBy: "mcp",
+                title: "Upper Strength AM",
+              },
+              {
+                id: "mcp-fw-hands-2026-12-14",
+                date: "2026-12-14",
+                slot: "pm",
+                trackId: "handstands",
+                planId: "hands",
+                minutes: 25,
+                origin: "coach",
+                orchestratedBy: "mcp",
+                title: "Handstand Balance PM",
+              },
+            ],
+          },
         },
       },
     });
 
-    // Partial accept by session ID: accept only strength, reject handstands
-    const partialById = applySztabProposalDecision(base, {
-      selectedDates: ["sz-fw-strength-2026-12-14"],
-      decision: "accept",
-      decidedAt: "2026-12-14T08:00:00Z",
-    });
-    assert.equal(partialById.acceptedSessions.length, 1);
-    assert.equal(partialById.rejectedSessions.length, 1);
-    assert.equal(partialById.acceptedSessions[0].id, "sz-fw-strength-2026-12-14");
-    assert.equal(partialById.rejectedSessions[0].id, "sz-fw-hands-2026-12-14");
-    assert.equal(partialById.ledgerEntries["sz-fw-strength-2026-12-14"].status, "accepted");
-    assert.equal(partialById.ledgerEntries["sz-fw-hands-2026-12-14"].status, "rejected");
-
-    // Partial accept by composite `${date}|${trackId}`: accept only handstands
-    const partialByTrack = applySztabProposalDecision(base, {
-      selectedDates: ["2026-12-14|handstands"],
-      decision: "accept",
-      decidedAt: "2026-12-14T08:05:00Z",
-    });
-    assert.equal(partialByTrack.acceptedSessions.length, 1);
-    assert.equal(partialByTrack.rejectedSessions.length, 1);
-    assert.equal(partialByTrack.acceptedSessions[0].id, "sz-fw-hands-2026-12-14");
-    assert.equal(partialByTrack.rejectedSessions[0].id, "sz-fw-strength-2026-12-14");
-
-    // Accept all preserves both sessions in orchestratedSchedule['2026-12-14'].sessions without losing cali
-    const acceptAll = applySztabProposalDecision(base, {
-      decision: "accept",
-      decidedAt: "2026-12-14T08:10:00Z",
-    });
-    assert.equal(acceptAll.acceptedSessions.length, 2);
-    assert.equal(acceptAll.rejectedSessions.length, 0);
-    const schedDay = acceptAll.nextState.orchestratedSchedule["2026-12-14"];
-    assert.equal(schedDay.planId, "cali");
+    const schedDay = base.orchestratedSchedule["2026-12-14"];
+    assert.equal(schedDay.origin, "coach");
+    assert.equal(schedDay.orchestratedBy, "mcp");
+    assert.equal(schedDay.ownership, "coach");
+    assert.equal(schedDay.targetRpe, 7.5);
+    assert.equal(schedDay.status, "planned");
     assert.equal(schedDay.sessions.length, 2);
     assert.deepEqual(
       schedDay.sessions.map((s) => s.planId),
       ["cali", "hands"],
     );
+    assert.equal(schedDay.sessions[0].orchestratedBy, "mcp");
 
     // Round-trips cleanly through migrateState
-    const roundtrip = migrateState({ adaptiveState: acceptAll.nextState });
+    const roundtrip = migrateState({ adaptiveState: base });
     assert.equal(roundtrip.orchestratedSchedule["2026-12-14"].sessions.length, 2);
     assert.equal(roundtrip.orchestratedSchedule["2026-12-14"].sessions[0].planId, "cali");
     assert.equal(roundtrip.orchestratedSchedule["2026-12-14"].sessions[1].planId, "hands");
+    assert.equal(roundtrip.orchestratedSchedule["2026-12-14"].orchestratedBy, "mcp");
   });
 
   it("derives mesocycle currentWeek from startDate (epoch ms or ISO) and clamps 1..weekCount (#82)", () => {

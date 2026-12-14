@@ -5070,15 +5070,16 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
     }
   });
 
-  it('renders SZTAB orchestrated banner, listens for updates, and loads SZTAB session into #today', async () => {
-    const sztabPlan = {
-      id: 'sztab-fw-2026-12-07',
-      orchestratedBy: 'sztab',
-      priorityTier: 'primary_peak',
+  it('renders .coach-plan-banner for MCP coach plan and loads planned session into #today', async () => {
+    const coachPlan = {
+      id: 'mcp-fw-2026-12-07',
+      origin: 'coach',
+      orchestratedBy: 'mcp',
       weekStart: '2026-12-07',
       weekEnd: '2026-12-13',
       difficultyScalePct: 15,
       targetMuscles: ['finger_flexors', 'lats'],
+      targetRpe: 8,
       rationale: 'Peak climbing strength microcycle.',
       updatedAt: '2026-12-09T12:00:00.000Z',
       sessions: [
@@ -5086,6 +5087,9 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
           title: 'Climb Peak A',
           planId: 'climb',
           minutes: 50,
+          origin: 'coach',
+          orchestratedBy: 'mcp',
+          targetRpe: 8,
           difficultyScalePct: 20,
           averageDifficulty: 7.5,
           targetMuscles: ['finger_flexors', 'lats'],
@@ -5094,33 +5098,23 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
     };
     const app = await bootAppHarness({
       hash: '#program',
-      adaptiveState: { orchestratedPlan: sztabPlan },
+      adaptiveState: { orchestratedPlan: coachPlan },
     });
     try {
-      const banner = app.main.querySelector('.sztab-orchestrated-banner');
-      assert.ok(banner, 'expected .sztab-orchestrated-banner on #program');
-      assert.match(banner.textContent, /Orchestrated by SZTAB/);
-      assert.match(banner.textContent, /Primary Peak/);
+      const banner = app.main.querySelector('.coach-plan-banner');
+      assert.ok(banner, 'expected .coach-plan-banner on #program');
+      assert.match(banner.textContent, /MCP Coach Plan/);
+      assert.match(banner.textContent, /Target RPE 8/);
       assert.match(banner.textContent, /2026-12-07/);
-      assert.ok(banner.querySelector('a[href="/sztab/"]'), 'expected Open SZTAB link');
+      assert.equal(banner.querySelector('a[href="/sztab/"]'), null, 'must not render Open SZTAB link');
 
       // 1-tap load into #today
-      banner.querySelector('[data-action="load-sztab-session"]').click();
-      assert.ok(app.main.querySelector('.sztab-orchestrated-banner'), 'expected .sztab-orchestrated-banner on #today');
+      banner.querySelector('[data-action="load-coach-plan-session"]').click();
+      assert.ok(app.main.querySelector('.coach-plan-banner'), 'expected .coach-plan-banner on #today');
       const setupAfter = JSON.parse(app.store.get('fieldwork.setup') || '{}');
       assert.equal(setupAfter.plan, 'climb');
       assert.equal(setupAfter.minutes, 50);
       assert.equal(setupAfter.difficultyScalePct, 20);
-
-      // Event update listener
-      const updatedPlan = {
-        ...sztabPlan,
-        priorityTier: 'maintenance',
-        rationale: 'Updated by SZTAB event.',
-        updatedAt: '2026-12-09T14:00:00.000Z',
-      };
-      app.dispatchWindow('fieldwork:orchestrated-plan-updated', { detail: updatedPlan });
-      assert.match(app.main.querySelector('.sztab-orchestrated-banner')?.textContent || '', /Maintenance/);
     } finally {
       app.cleanup();
     }
@@ -5189,22 +5183,20 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       const { readFullFieldworkSyncSnapshot, writeFullFieldworkSyncSnapshot, mergeFieldworkLocalAndRemote } =
         app.appMod;
       const snap = readFullFieldworkSyncSnapshot();
-      assert.ok(snap.sztabDossier, 'sync snapshot must attach sztabDossier');
       assert.equal(typeof snap.setup.difficultyScalePct, 'number');
 
       const older = {
         ...snap,
         updatedAt: 1000,
-        orchestratedPlan: { orchestratedBy: 'sztab', priorityTier: 'maintenance', updatedAt: '2026-12-08T10:00:00.000Z' },
+        orchestratedPlan: { origin: 'coach', priorityTier: 'maintenance', updatedAt: '2026-12-08T10:00:00.000Z' },
       };
       const newer = {
         ...snap,
         updatedAt: 900,
-        orchestratedPlan: { orchestratedBy: 'sztab', priorityTier: 'primary_peak', updatedAt: '2026-12-09T10:00:00.000Z' },
+        orchestratedPlan: { origin: 'coach', priorityTier: 'primary_peak', updatedAt: '2026-12-09T10:00:00.000Z' },
       };
       const merged = mergeFieldworkLocalAndRemote(older, newer);
       assert.equal(merged.orchestratedPlan.priorityTier, 'primary_peak', 'newer orchestratedPlan timestamp must win');
-      assert.ok(merged.sztabDossier, 'merged snapshot must include sztabDossier');
 
       writeFullFieldworkSyncSnapshot({
         ...merged,
@@ -5291,21 +5283,9 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
     }
   });
 
-  it('renders [data-testid="app-version-meta"] in .footline across views and preserves multi-session scheduleSessions in SZTAB inbox/calendar', async () => {
+  it('renders [data-testid="app-version-meta"] in .footline across views and honors cancelled/isRest tombstones on orchestratedSchedule merge', async () => {
     const app = await bootAppHarness({
       hash: '#today',
-      extraStorage: {
-        fieldwork_orchestrated_schedule_v1: {
-          proposalId: 'sztab-prop-multi-1',
-          weekStartIso: '2026-12-14',
-          status: 'pending',
-          acceptanceStatus: 'pending',
-          scheduleSessions: [
-            { id: 'sztab-fw-2026-12-14-am', date: '2026-12-14', slot: 'am', trackId: 'fingerboard', planId: 'climb', climbFocus: 'fingers', minutes: 30, title: 'Fingerboard AM' },
-            { id: 'sztab-fw-2026-12-14-pm', date: '2026-12-14', slot: 'pm', trackId: 'handstands', planId: 'hands', minutes: 20, title: 'Handstands PM' },
-          ],
-        },
-      },
     });
     try {
       for (const h of ['#today', '#program', '#progress', '#library']) {
@@ -5315,78 +5295,99 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
         assert.match(badge.textContent, /^v1\.0\.0 · updated \d{4}-\d{2}-\d{2}$/);
       }
 
-      app.setHash('#today');
-      const rows = app.main.querySelectorAll('.sztab-inbox-row');
-      assert.equal(rows.length, 2, 'expected both same-day scheduleSessions rendered in SZTAB inbox');
-      app.main.querySelector('[data-action="sztab-accept-all"]')?.click();
-      const sharedCal = JSON.parse(app.store.get('paweldos.sharedCalendar.v1') || '{}');
-      const fwCal = (sharedCal.sessions || []).filter((s) => s.sport === 'fieldwork');
-      assert.equal(fwCal.length, 2, 'expected both same-day Fieldwork sessions preserved in sharedCalendar');
-      const adaptiveSaved = JSON.parse(app.store.get('fieldwork.adaptive.v2') || '{}');
-      assert.equal(adaptiveSaved.orchestratedSchedule?.['2026-12-14']?.sessions?.length, 2);
+      const { mergeFieldworkLocalAndRemote, readFullFieldworkSyncSnapshot } = app.appMod;
+      const baseSnap = readFullFieldworkSyncSnapshot();
+      const withActive = {
+        ...baseSnap,
+        adaptive: {
+          ...baseSnap.adaptive,
+          orchestratedSchedule: {
+            '2026-12-14': {
+              date: '2026-12-14',
+              planId: 'cali',
+              origin: 'coach',
+              status: 'planned',
+              updatedAt: '2026-12-13T10:00:00.000Z',
+            },
+          },
+        },
+      };
+      const withTombstone = {
+        ...baseSnap,
+        adaptive: {
+          ...baseSnap.adaptive,
+          orchestratedSchedule: {
+            '2026-12-14': {
+              date: '2026-12-14',
+              planId: 'cali',
+              origin: 'coach',
+              status: 'cancelled',
+              isRest: true,
+              updatedAt: '2026-12-14T08:00:00.000Z',
+            },
+          },
+        },
+      };
+      const merged = mergeFieldworkLocalAndRemote(withActive, withTombstone);
+      assert.equal(merged.adaptive.orchestratedSchedule['2026-12-14'].status, 'cancelled');
+      assert.equal(merged.adaptive.orchestratedSchedule['2026-12-14'].isRest, true);
     } finally {
       app.cleanup();
     }
   });
 
-  it('toggles individual same-day SZTAB inbox sessions independently and omits ambiguous date key in plan_acceptance decisions', async () => {
+  it('hydrates scheduled exerciseIds with full prescriptions and protects origin=coach schedule on regen-wave', async () => {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    let confirmCalls = 0;
+    const origConfirm = globalThis.window?.confirm;
     const app = await bootAppHarness({
       hash: '#today',
-      extraStorage: {
-        fieldwork_orchestrated_schedule_v1: {
-          proposalId: 'sztab-prop-multi-partial',
-          weekStartIso: '2026-12-14',
-          status: 'pending',
-          acceptanceStatus: 'pending',
-          scheduleSessions: [
-            { id: 'sz-fw-strength-2026-12-14', date: '2026-12-14', slot: 'am', trackId: 'strength', planId: 'cali', minutes: 35, title: 'Strength AM' },
-            { id: 'sz-fw-hands-2026-12-14', date: '2026-12-14', slot: 'pm', trackId: 'handstands', planId: 'hands', minutes: 20, title: 'Handstands PM' },
-            { id: 'sz-fw-climb-2026-12-15', date: '2026-12-15', slot: 'am', trackId: 'climb', planId: 'climb', minutes: 30, title: 'Climb AM' },
-          ],
+      setup: { plan: 'climb', climbFocus: 'full', minutes: 45, gear: ['bar', 'bm1000'] },
+      adaptiveState: {
+        profile: { equipment: ['bar', 'bm1000'], climbingGrade: '7a' },
+        orchestratedSchedule: {
+          [todayIso]: {
+            date: todayIso,
+            planId: 'climb',
+            climbFocus: 'full',
+            minutes: 45,
+            origin: 'coach',
+            orchestratedBy: 'mcp',
+            title: 'MCP Climb Anchored',
+            exerciseIds: ['bm-repeaters', 'pullup-weighted'],
+          },
         },
       },
     });
     try {
-      const checkboxes = app.main.querySelectorAll('input[data-action="toggle-sztab-pending-date"]');
-      assert.equal(checkboxes.length, 3);
-      assert.equal(checkboxes[0].dataset.sessionKey, 'sz-fw-strength-2026-12-14');
-      assert.equal(checkboxes[1].dataset.sessionKey, 'sz-fw-hands-2026-12-14');
+      const stationsText = app.main.textContent || '';
+      assert.match(stationsText, /Repeaters/i);
+      assert.match(stationsText, /Weighted Pull-up|Pull-up/i);
+      // Prescription dose should be hydrated (not empty) for bm-repeaters
+      assert.match(stationsText, /7:3|7s hang|sets/i, 'expected hydrated prescription doses for scheduled exerciseIds');
 
-      // Uncheck ONLY Handstands PM on 2026-12-14
-      checkboxes[1].checked = false;
-      app.main.dispatchEvent({ type: 'change', target: checkboxes[1] });
-      assert.equal(checkboxes[0].checked, true, 'toggling PM session must not uncheck AM session on same day');
+      // Switch to #program and test regen-wave confirmation + origin: 'athlete' stamping
+      app.setHash('#program');
+      globalThis.window.confirm = () => {
+        confirmCalls += 1;
+        return false; // cancel first
+      };
+      app.main.querySelector('[data-action="regen-wave"]')?.click();
+      assert.equal(confirmCalls, 1, 'expected confirmation prompt when active origin=coach schedule exists');
+      let saved = JSON.parse(app.store.get('fieldwork.adaptive.v2') || '{}');
+      assert.equal(saved.orchestratedSchedule?.[todayIso]?.origin, 'coach', 'cancelling regen-wave must keep origin=coach');
 
-      app.main.querySelector('[data-action="sztab-accept-selected"]')?.click();
-
-      const ledger = JSON.parse(app.store.get('sztab_acceptance_ledger_v1') || '{}');
-      assert.equal(ledger['sz-fw-strength-2026-12-14']?.status, 'accepted');
-      assert.equal(ledger['sz-fw-hands-2026-12-14']?.status, 'rejected');
-      assert.equal(ledger['sz-fw-climb-2026-12-15']?.status, 'accepted');
-
-      const sharedCal = JSON.parse(app.store.get('paweldos.sharedCalendar.v1') || '{}');
-      const strengthCal = (sharedCal.sessions || []).find((s) => s.id === 'sz-fw-strength-2026-12-14');
-      const handsCal = (sharedCal.sessions || []).find((s) => s.id === 'sz-fw-hands-2026-12-14');
-      assert.equal(strengthCal?.status, 'accepted');
-      assert.equal(handsCal?.status, 'rejected');
-
-      const notePayload = app.appMod.buildSztabAcceptanceNotePayload(
-        { proposalId: 'sztab-prop-multi-partial' },
-        [
-          { id: 'sz-fw-strength-2026-12-14', date: '2026-12-14', trackId: 'strength' },
-          { id: 'sz-fw-climb-2026-12-15', date: '2026-12-15', trackId: 'climb' },
-        ],
-        [{ id: 'sz-fw-hands-2026-12-14', date: '2026-12-14', trackId: 'handstands' }],
-        '2026-12-14T08:00:00Z',
-      );
-      assert.equal(notePayload.context.kind, 'plan_acceptance');
-      assert.equal(notePayload.context.decisions['sz-fw-strength-2026-12-14'], 'accepted');
-      assert.equal(notePayload.context.decisions['sz-fw-hands-2026-12-14'], 'rejected');
-      assert.equal(notePayload.context.decisions['2026-12-14|strength'], 'accepted');
-      assert.equal(notePayload.context.decisions['2026-12-14|handstands'], 'rejected');
-      assert.equal(Object.hasOwn(notePayload.context.decisions, '2026-12-14'), false, 'must omit ambiguous date key on multi-session day');
-      assert.equal(notePayload.context.decisions['2026-12-15'], 'accepted', 'single-session day preserves date fallback key');
+      globalThis.window.confirm = () => {
+        confirmCalls += 1;
+        return true; // confirm replacement
+      };
+      app.main.querySelector('[data-action="regen-wave"]')?.click();
+      assert.equal(confirmCalls, 2);
+      saved = JSON.parse(app.store.get('fieldwork.adaptive.v2') || '{}');
+      assert.equal(saved.orchestratedSchedule?.[todayIso]?.origin, 'athlete');
+      assert.equal(saved.orchestratedSchedule?.[todayIso]?.orchestratedBy, 'athlete');
     } finally {
+      if (globalThis.window) globalThis.window.confirm = origConfirm;
       app.cleanup();
     }
   });

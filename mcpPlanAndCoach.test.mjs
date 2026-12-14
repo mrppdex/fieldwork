@@ -1,0 +1,240 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  normalizeCoachSettings,
+  resolveActiveModel,
+  formatToolsForGemini,
+  serializeMessagesForGemini,
+  parseGeminiResponse,
+  callDeepSeekChat,
+} from "./coach/deepseek.mjs";
+import { COACH_TOOL_DEFINITIONS } from "./coach/tools.mjs";
+import { runCoachTurn } from "./coach/harness.mjs";
+import {
+  migrateState,
+  createDefaultProfile,
+  materializePlannedMicrocycle,
+  filterEffectiveMemories,
+} from "./adaptive.mjs";
+import { getExercisePrescription } from "./engine.mjs";
+
+test("Gemini provider normalization, tool-call formatting, and generateContent roundtrip", async () => {
+  const norm = normalizeCoachSettings({
+    provider: "gemini",
+    geminiApiKey: "AIza-test-123",
+    deepseekApiKey: "sk-ds-456",
+    model: "gemini-2.5-pro",
+  });
+  assert.equal(norm.provider, "gemini");
+  assert.equal(norm.apiKey, "AIza-test-123");
+  assert.equal(norm.geminiApiKey, "AIza-test-123");
+  assert.equal(norm.deepseekApiKey, "sk-ds-456");
+  assert.equal(resolveActiveModel(norm), "gemini-2.5-pro");
+
+  const geminiTools = formatToolsForGemini(COACH_TOOL_DEFINITIONS);
+  assert.equal(geminiTools.length, 1);
+  assert.ok(Array.isArray(geminiTools[0].functionDeclarations));
+  assert.ok(geminiTools[0].functionDeclarations.some((d) => d.name === "build_tailored_session"));
+  assert.equal(geminiTools[0].functionDeclarations.some((d) => d.name === "leave_peer_coach_note"), false);
+  assert.equal(geminiTools[0].functionDeclarations.some((d) => d.name === "acknowledge_peer_coach_note"), false);
+
+  const serialized = serializeMessagesForGemini([
+    { role: "system", content: "You are a coach." },
+    { role: "user", content: "Build a 20 min cali session" },
+    {
+      role: "assistant",
+      content: "",
+      tool_calls: [
+        { id: "call_1", type: "function", function: { name: "build_tailored_session", arguments: '{"planId":"cali","minutes":20}' } },
+      ],
+    },
+    { role: "tool", tool_call_id: "call_1", content: '{"ok":true}' },
+  ]);
+  assert.equal(serialized.systemInstruction.parts[0].text, "You are a coach.");
+  assert.equal(serialized.contents[1].role, "model");
+  assert.equal(serialized.contents[1].parts[0].functionCall.name, "build_tailored_session");
+  assert.equal(serialized.contents[2].role, "user");
+  assert.equal(serialized.contents[2].parts[0].functionResponse.name, "build_tailored_session");
+
+  const parsed = parseGeminiResponse(
+    {
+      candidates: [
+        {
+          content: {
+            parts: [{ functionCall: { name: "get_athlete_context", args: {} } }],
+          },
+        },
+      ],
+    },
+    "gemini-2.5-flash",
+  );
+  assert.equal(parsed.message.tool_calls.length, 1);
+  assert.equal(parsed.message.tool_calls[0].function.name, "get_athlete_context");
+
+  let callCount = 0;
+  const mockFetch = async (url, init) => {
+    callCount++;
+    assert.ok(String(url).includes("gemini-2.5-pro:generateContent"));
+    assert.equal(init.headers["x-goog-api-key"], "AIza-test-123");
+    if (callCount === 1) {
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ functionCall: { name: "build_tailored_session", args: { planId: "cali", minutes: 20 } } }],
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [{ text: "Built your 20-minute calisthenics session via Gemini." }],
+            },
+          },
+        ],
+      }),
+      { status: 200 },
+    );
+  };
+
+  const turn = await runCoachTurn({
+    userMessage: "20 min calisthenics",
+    settings: norm,
+    fetchImpl: mockFetch,
+    runtimeCtx: {
+      state: { profile: createDefaultProfile({}), sessions: [], prs: {}, exerciseState: {} },
+      checkIn: { sleep: 4, energy: 4, motivation: 4, soreness: {} },
+      sessionConfig: { planId: "cali", minutes: 30, variantId: "classic", effortId: "moderate" },
+      gearMode: "bodyweight",
+      equipmentIds: [],
+    },
+  });
+  assert.equal(turn.mode, "gemini");
+  assert.equal(turn.trace.toolCalls[0].name, "build_tailored_session");
+  assert.ok(turn.reply.includes("Gemini"));
+
+  const direct = await callDeepSeekChat({
+    settings: norm,
+    messages: [{ role: "user", content: "Hi" }],
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "OK" }] } }] }), { status: 200 }),
+  });
+  assert.equal(direct.message.content, "OK");
+});
+
+test("sanitizeScheduleEntry preserves MCP coach metadata without 'sztab' clobber and materializePlannedMicrocycle works without sztab gate", () => {
+  const migrated = migrateState({
+    adaptiveState: {
+      profile: createDefaultProfile({ primaryPlan: "climb", equipment: ["bar", "bm1000"] }),
+      orchestratedPlan: {
+        id: "mcp-plan-2026-12-14",
+        origin: "coach",
+        orchestratedBy: "mcp",
+        targetRpe: 8,
+        weeks: [
+          {
+            week: 1,
+            days: [
+              { dayIndex: 0, dayLabel: "Mon", isRest: false, planId: "climb", climbFocus: "fingers", minutes: 40, variantId: "classic" },
+              { dayIndex: 1, dayLabel: "Tue", isRest: true },
+              { dayIndex: 2, dayLabel: "Wed", isRest: false, planId: "cali", minutes: 35, variantId: "classic" },
+            ],
+          },
+        ],
+      },
+      orchestratedSchedule: {
+        "2026-12-14": {
+          date: "2026-12-14",
+          planId: "climb",
+          climbFocus: "fingers",
+          minutes: 40,
+          origin: "coach",
+          orchestratedBy: "mcp",
+          ownership: "coach",
+          targetRpe: 8.5,
+          status: "planned",
+          exerciseIds: ["bm-max-20mm", "pullup-weighted"],
+        },
+        "2026-12-15": {
+          date: "2026-12-15",
+          planId: "cali",
+          status: "cancelled",
+          isRest: true,
+          origin: "coach",
+          orchestratedBy: "mcp",
+        },
+      },
+    },
+  });
+
+  const entry = migrated.orchestratedSchedule["2026-12-14"];
+  assert.equal(entry.origin, "coach");
+  assert.equal(entry.orchestratedBy, "mcp");
+  assert.equal(entry.ownership, "coach");
+  assert.equal(entry.targetRpe, 8.5);
+  assert.equal(entry.status, "planned");
+  assert.equal(entry.title, "CLIMB Session");
+  assert.equal(entry.title.includes("SZTAB"), false);
+
+  const cancelled = migrated.orchestratedSchedule["2026-12-15"];
+  assert.equal(cancelled.status, "cancelled");
+  assert.equal(cancelled.isRest, true);
+
+  const micro = materializePlannedMicrocycle(migrated, {
+    weekNumber: 1,
+    now: Date.parse("2026-12-14T12:00:00Z"),
+  });
+  assert.equal(micro.days[0].planId, "climb");
+  assert.equal(micro.days[0].climbFocus, "fingers");
+  assert.equal(micro.days[1].isRest, true);
+  assert.equal(micro.days[2].planId, "cali");
+});
+
+test("getExercisePrescription returns full prescription when passed exercise ID string", () => {
+  const rx = getExercisePrescription("bm-repeaters", 540, "Beastmaker 1000", "7a", 70);
+  assert.ok(rx, "expected prescription object for bm-repeaters");
+  assert.ok(rx.dose && typeof rx.dose === "string", "expected dose string");
+  assert.ok(rx.intervals && rx.intervals.workSec > 0, "expected hang intervals");
+});
+
+test("filterEffectiveMemories keeps local coachMemories and deletedMemoryIds tombstones without shared memory merge", () => {
+  const effective = filterEffectiveMemories(
+    [
+      { id: "m1", fact: "Keep left shoulder warm-up extra long", source: "fieldwork" },
+      { id: "m2", fact: "Old deleted note", source: "fieldwork" },
+    ],
+    ["m2"],
+  );
+  assert.equal(effective.length, 1);
+  assert.equal(effective[0].id, "m1");
+});
+
+test("DeepSeek BYOK and local deterministic fallback work in runCoachTurn without SZTAB tag", async () => {
+  const localTurn = await runCoachTurn({
+    userMessage: "What is my coach plan for this week?",
+    surface: "plan",
+    runtimeCtx: {
+      state: {
+        profile: createDefaultProfile({ primaryPlan: "climb" }),
+        sessions: [],
+        prs: {},
+        exerciseState: {},
+        orchestratedPlan: { origin: "coach", orchestratedBy: "mcp", priorityTier: "primary_peak" },
+      },
+      checkIn: { sleep: 4, energy: 4, motivation: 4, soreness: {} },
+      sessionConfig: { planId: "climb", minutes: 35, variantId: "classic", effortId: "moderate" },
+      gearMode: "bodyweight",
+      equipmentIds: [],
+    },
+  });
+  assert.equal(localTurn.mode, "local");
+  assert.equal(localTurn.reply.includes("[Sztab:"), false);
+  assert.ok(localTurn.reply.includes("Week"));
+});

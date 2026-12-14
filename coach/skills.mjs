@@ -68,9 +68,9 @@ export const COACH_SKILLS = [
     id: "periodization_planner",
     name: "Periodization, Muscle Volume & Difficulty Scaling",
     shortName: "Periodization",
-    description: "Manages 5-week mesocycles, fractional-set muscle MEV/MAV/MRV budgets, difficulty scaling (-50..+50%), and Sztab directives.",
+    description: "Manages 5-week mesocycles, fractional-set muscle MEV/MAV/MRV budgets, difficulty scaling (-50..+50%), and active coach plans.",
     instructions: [
-      "Use `get_planned_training` when the athlete asks what muscles they are training this week, their upcoming microcycle, MEV/MAV/MRV status, or Sztab plan.",
+      "Use `get_planned_training` when the athlete asks what muscles they are training this week, their upcoming microcycle, MEV/MAV/MRV status, or active coach plan.",
       "Use `scale_training_difficulty` when the athlete asks to make today or the plan easier/harder by a percentage (-50% to +50%), and explain RIR, load, sets, rest, progression swaps, and Stimulus/Fatigue changes.",
       "Use `adjust_planned_microcycle` when the athlete wants to bias target muscles (e.g. more lats/hamstrings, less shoulders), shift heavy legs away from BiegaTak quality runs, or trim high-ACWR volume.",
       "Cite the active scientific methods concisely (e.g. Schoenfeld et al. 2017 fractional sets, Zourdos et al. 2016 RIR autoregulation, Williams et al. 2017 EWMA ACWR, Schumann et al. 2022 concurrent interference).",
@@ -91,11 +91,10 @@ export const COACH_SKILLS = [
     id: "cross_app_coordination",
     name: "Cross-App Running & Strength Coordination",
     shortName: "Cross-App Sync",
-    description: "Coordinates Fieldwork strength/climbing with BiegaTak running load and peer coach notes.",
+    description: "Coordinates Fieldwork strength/climbing with read-only cross-app running and climbing load.",
     instructions: [
-      "Call `get_cross_app_context` to inspect recent BiegaTak runs (last 7–14 days) and active peer notes left by the BiegaTak coach.",
-      "If BiegaTak logged a hard/long run (e.g. >=16 km, >=400 m climb, or high lower-body load) within 48h or left a high-priority fatigue warning, reduce heavy lower-body volume (or shift to upper-body, core, or mobility) and acknowledge the note with `acknowledge_peer_coach_note` once addressed.",
-      "When prescribing heavy lower-body strength or high systemic fatigue in Fieldwork, leave a concise handoff warning for BiegaTak via `leave_peer_coach_note`.",
+      "Call `get_cross_app_context` to inspect recent cross-app running and climbing load (last 7–14 days).",
+      "If recent cross-app data shows a hard/long run (e.g. >=16 km, >=400 m climb, or high lower-body load) within 48h, reduce heavy lower-body volume (or shift to upper-body, core, or mobility).",
     ].join("\n"),
   },
 ];
@@ -172,7 +171,7 @@ export function routeSkills({ userMessage = "", context = {}, surface = "home" }
   if (
     surface === "plan" ||
     surface === "mesocycle" ||
-    /\b(this week|next week|mesocycle|microcycle|planned|schedule|muscle|muscles|lats|hamstrings|quads|glutes|shoulders|chest|biceps|triceps|calves|forearms|mev|mav|mrv|acwr|sztab|scale\s+(?:up|down)|(?:\d+\s*%)\s*(?:harder|easier|lighter|heavier)|(?:harder|easier)\s*(?:by\s*)?\d+\s*%)\b/.test(
+    /\b(this week|next week|mesocycle|microcycle|planned|schedule|muscle|muscles|lats|hamstrings|quads|glutes|shoulders|chest|biceps|triceps|calves|forearms|mev|mav|mrv|acwr|coach plan|scale\s+(?:up|down)|(?:\d+\s*%)\s*(?:harder|easier|lighter|heavier)|(?:harder|easier)\s*(?:by\s*)?\d+\s*%)\b/.test(
       msg,
     )
   ) {
@@ -181,7 +180,7 @@ export function routeSkills({ userMessage = "", context = {}, surface = "home" }
 
   if (
     context.hasCrossAppAlerts ||
-    /\b(run|running|biegatak|legs|fatigue|cross-?training|peer|coach note|long run|intervals|sztab)\b/.test(msg)
+    /\b(run|running|biegatak|legs|fatigue|cross-?training|long run|intervals)\b/.test(msg)
   ) {
     selected.add("cross_app_coordination");
   }
