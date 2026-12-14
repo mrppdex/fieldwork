@@ -714,6 +714,9 @@ function normalizeSessionEntry(entry, index = 0) {
   if (fs != null && fs > 0) {
     normalized.finishSeconds = Math.round(fs);
   }
+  if (typeof entry.origin === 'string' && entry.origin.trim()) {
+    normalized.origin = entry.origin.trim();
+  }
   const ss = finiteNum(entry.sweatScore, null);
   if (ss != null) {
     normalized.sweatScore = clamp(Math.round(ss), 0, 100);
@@ -3801,6 +3804,7 @@ export function recordCompletedSession(stateInput, sessionPayload) {
       ...sessionPayload,
       id: sessionPayload?.id || `sess-${now}-${state.sessions.length}`,
       date: now,
+      origin: sessionPayload?.origin || 'athlete',
     },
     state.sessions.length,
   );
