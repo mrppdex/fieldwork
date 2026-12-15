@@ -1,4 +1,4 @@
-// Biomechanical & sports-science metadata for all 149 Fieldwork exercises.
+// Biomechanical & sports-science metadata for all 149 built-in Fieldwork exercises plus the mocap overlay exercises.
 // Zero-dependency browser + Node ES module.
 
 export const CANONICAL_MUSCLES = Object.freeze([
@@ -510,6 +510,18 @@ const RAW_METADATA = {
   'box-lateral-step-over': [6, 3, 'lower', ['quads', 'glutes'], ['calves_achilles', 'core_obliques'], 4, 3, 3, 36, 1.4, 'power_rfd', 'seconds', 20, 35, 2, 3, 60, 4],
   'box-depth-drop': [6, 3, 'lower', ['quads', 'calves_achilles'], ['glutes', 'hamstrings', 'tibialis_foot'], 4, 5, 5, 48, 1.2, 'plyometric_reactive', 'reps', 4, 8, 2, 4, 120, 4],
   'box-jump': [7, 3, 'lower', ['quads', 'glutes'], ['calves_achilles', 'hamstrings'], 5, 3, 4, 48, 1.3, 'power_rfd', 'reps', 4, 8, 2, 4, 120, 5],
+
+  // === MOCAP BATCH 1 (overlay exercises) ===
+  'tibialis-raise': [3, 1, 'lower', ['tibialis_foot'], ['calves_achilles'], 1, 1, 2, 24, 1.8, 'strength_endurance', 'reps', 12, 25, 1, 3, 45, 3],
+  'single-leg-calf-hold': [5, 1, 'lower', ['calves_achilles'], ['tibialis_foot'], 2, 1, 3, 24, 1.7, 'strength_endurance', 'seconds', 20, 45, 1, 3, 45, 3],
+  'bent-knee-soleus-hold': [4, 1, 'lower', ['calves_achilles'], ['quads'], 2, 1, 3, 24, 1.7, 'strength_endurance', 'seconds', 30, 45, 1, 3, 45, 3],
+  'pallof-press': [3, 2, 'core', ['core_obliques', 'core_anterior'], ['anterior_delts', 'glutes'], 2, 1, 1, 24, 1.8, 'strength_endurance', 'reps', 8, 12, 2, 4, 45, 4],
+  'banded-glute-bridge': [2, 1, 'lower', ['glutes'], ['hamstrings', 'hip_flexors_adductors'], 1, 1, 1, 24, 1.9, 'hypertrophy', 'reps', 10, 20, 2, 4, 45, 4],
+  'prone-y-raise': [2, 2, 'upper', ['upper_back_scapular', 'lateral_posterior_delts'], ['lower_back_erectors'], 1, 2, 1, 24, 1.9, 'hypertrophy', 'reps', 8, 15, 2, 4, 45, 4],
+  'band-external-rotation': [2, 1, 'upper', ['lateral_posterior_delts'], ['upper_back_scapular'], 1, 1, 2, 24, 1.9, 'strength_endurance', 'reps', 10, 15, 2, 4, 45, 4],
+  'banded-monster-walk': [3, 1, 'lower', ['glutes'], ['hip_flexors_adductors', 'quads'], 2, 1, 1, 24, 1.8, 'strength_endurance', 'reps', 10, 20, 2, 3, 45, 4],
+  'alternate-leg-bound': [6, 3, 'lower', ['glutes', 'quads'], ['calves_achilles', 'hamstrings', 'hip_flexors_adductors'], 4, 4, 4, 48, 1.3, 'plyometric_reactive', 'reps', 4, 8, 2, 4, 90, 4],
+  'wrist-extensor-curl': [3, 1, 'upper', ['forearm_extensors_pronators'], [], 1, 1, 2, 24, 1.8, 'hypertrophy', 'reps', 10, 20, 1, 3, 45, 4],
 };
 
 const BUILT_METADATA = {};

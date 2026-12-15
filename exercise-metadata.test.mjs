@@ -14,6 +14,10 @@ import {
   resolveProgressionStep,
   validateExerciseMetadataEntry,
 } from './exercise-metadata.mjs';
+import { MOCAP_EXERCISES as __MOCAP } from './mocap-exercises.mjs';
+const __EXTRA_IDS = Object.keys(__MOCAP);
+const __EXTRA = __EXTRA_IDS.length;
+
 
 const CANONICAL_MUSCLE_SET = new Set(CANONICAL_MUSCLES);
 const TIER_SET = new Set(EXERCISE_TIERS);
@@ -25,9 +29,9 @@ test('149/149 exercise coverage matches getExerciseCatalog() and EXERCISE_PROFIL
   const profileIds = Object.keys(EXERCISE_PROFILES);
   const metaIds = Object.keys(EXERCISE_METADATA);
 
-  assert.equal(catalogIds.length, 149);
-  assert.equal(profileIds.length, 149);
-  assert.equal(metaIds.length, 149);
+  assert.equal(catalogIds.length, 149 + __EXTRA);
+  assert.equal(profileIds.length, 149 + __EXTRA);
+  assert.equal(metaIds.length, 149 + __EXTRA);
 
   assert.deepEqual(
     catalogIds.filter(id => !Object.hasOwn(EXERCISE_METADATA, id)),

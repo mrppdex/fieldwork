@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { buildSession, climbingGrades, DEFAULT_EQUIPMENT_INVENTORY, effortLevels, equipment, fingerWorkouts, getAvailableLoads, getExerciseById, getExerciseCatalog, getExercisePrescription, getFingerHoldMeta, plans, sessionVariants } from "./engine.mjs";
+import { MOCAP_EXERCISES as __MOCAP } from './mocap-exercises.mjs';
+const __EXTRA_IDS = Object.keys(__MOCAP);
+const __EXTRA = __EXTRA_IDS.length;
+
 
 const variantIds = sessionVariants.map(({ id }) => id);
 const settings = variantIds.flatMap(variant => effortLevels.map(({ id }) => [variant, id]));
@@ -393,10 +397,11 @@ test("getExerciseCatalog and getExerciseById expose every movement in motion-ids
     .trim()
     .split("\n")
     .map((line) => line.split(" — ")[0])
+    .concat(__EXTRA_IDS)
     .sort();
   const catalog = getExerciseCatalog();
   assert.deepEqual(catalog.map((e) => e.id).sort(), expected);
-  assert.equal(catalog.length, 149);
+  assert.equal(catalog.length, 149 + __EXTRA);
   for (const item of catalog) {
     assert.ok(item.name && item.cue && item.gear);
     const lookedUp = getExerciseById(item.id);
@@ -729,7 +734,7 @@ test("all pinch training exercises mark bothSides: true and intervals.perSide: t
 
 test("catalog and built session exercises carry full exercise metadata without clobbering existing fields", () => {
   const catalog = getExerciseCatalog();
-  assert.equal(catalog.length, 149);
+  assert.equal(catalog.length, 149 + __EXTRA);
   const requiredFields = [
     "difficulty",
     "skillComplexity",

@@ -25,6 +25,10 @@ import {
   recordCompletedSession,
 } from './adaptive.mjs';
 import { getExerciseById, getExerciseCatalog } from './engine.mjs';
+import { MOCAP_EXERCISES as __MOCAP } from './mocap-exercises.mjs';
+const __EXTRA_IDS = Object.keys(__MOCAP);
+const __EXTRA = __EXTRA_IDS.length;
+
 
 const motionIds = readFileSync(new URL('./motion-ids.txt', import.meta.url), 'utf8')
   .trim()
@@ -33,13 +37,13 @@ const motionIds = readFileSync(new URL('./motion-ids.txt', import.meta.url), 'ut
 
 test('every motion-ids.txt exercise is profiled and all swap/regression/progression targets are valid and non-aggravating', () => {
   const catalogIds = getExerciseCatalog().map(e => e.id).sort();
-  assert.deepEqual(catalogIds, [...motionIds].sort());
-  assert.equal(catalogIds.length, 149);
+  assert.deepEqual(catalogIds, [...motionIds, ...__EXTRA_IDS].sort());
+  assert.equal(catalogIds.length, 149 + __EXTRA);
 
   const profileIds = Object.keys(EXERCISE_PROFILES).sort();
-  assert.deepEqual(profileIds, [...motionIds].sort());
+  assert.deepEqual(profileIds, [...motionIds, ...__EXTRA_IDS].sort());
 
-  const validSet = new Set(motionIds);
+  const validSet = new Set([...motionIds, ...__EXTRA_IDS]);
   const validPatterns = new Set(MOVEMENT_PATTERNS.map(p => p.id));
   const validZones = new Set(BODY_ZONES.map(z => z.id));
 
