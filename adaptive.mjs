@@ -1078,17 +1078,35 @@ export function materializePlannedMicrocycle(
       });
     }
   }
+  let resolvedWeekMonMs = toUtcMondayMs(refNow);
   if (state.orchestratedSchedule && typeof state.orchestratedSchedule === 'object') {
     const startMon = toUtcMondayMs(mesocycle.startDate);
-    const weekMonMs = Number.isFinite(startMon)
+    const currentMonMs = toUtcMondayMs(refNow);
+    const baseWeekMonMs = Number.isFinite(startMon)
       ? startMon + (targetWeek - 1) * MS_PER_WEEK
-      : toUtcMondayMs(refNow);
+      : currentMonMs;
+    let weekMonMs = baseWeekMonMs;
+    if (
+      targetWeek === derivedCurrentWeek &&
+      Number.isFinite(currentMonMs) &&
+      baseWeekMonMs < currentMonMs
+    ) {
+      const currentMonIso = new Date(currentMonMs).toISOString().slice(0, 10);
+      const currentSunIso = new Date(currentMonMs + 6 * MS_PER_DAY).toISOString().slice(0, 10);
+      const hasCurrentWeekOrch = Object.keys(state.orchestratedSchedule).some(
+        (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= currentMonIso && d <= currentSunIso,
+      );
+      if (hasCurrentWeekOrch) {
+        weekMonMs = currentMonMs;
+      }
+    }
     if (Number.isFinite(weekMonMs)) {
+      resolvedWeekMonMs = weekMonMs;
       sourceDays = sourceDays.map((day, idx) => {
         const dayIdx = Number.isInteger(day?.dayIndex) ? day.dayIndex : idx;
         const dateIso = new Date(weekMonMs + dayIdx * MS_PER_DAY).toISOString().slice(0, 10);
         const sched = state.orchestratedSchedule[dateIso];
-        if (!sched || typeof sched !== 'object') return day;
+        if (!sched || typeof sched !== 'object') return { ...day, date: dateIso, dayIndex: dayIdx };
         if (sched.status === 'cancelled' || sched.isRest === true) {
           return { ...day, ...sched, date: dateIso, dayIndex: dayIdx, isRest: true };
         }
@@ -1099,6 +1117,19 @@ export function materializePlannedMicrocycle(
           dayIndex: dayIdx,
           isRest: false,
         };
+      });
+    }
+  } else {
+    const startMon = toUtcMondayMs(mesocycle.startDate);
+    const weekMonMs = Number.isFinite(startMon)
+      ? startMon + (targetWeek - 1) * MS_PER_WEEK
+      : toUtcMondayMs(refNow);
+    if (Number.isFinite(weekMonMs)) {
+      resolvedWeekMonMs = weekMonMs;
+      sourceDays = sourceDays.map((day, idx) => {
+        const dayIdx = Number.isInteger(day?.dayIndex) ? day.dayIndex : idx;
+        const dateIso = new Date(weekMonMs + dayIdx * MS_PER_DAY).toISOString().slice(0, 10);
+        return { ...day, date: day.date || dateIso, dayIndex: dayIdx };
       });
     }
   }
@@ -1138,12 +1169,70 @@ export function materializePlannedMicrocycle(
       crossAppContext,
     });
 
-    const mainExercises = Array.isArray(built.blocks?.[1]?.exercises) ? built.blocks[1].exercises : [];
+    const hasExplicitExIds = Array.isArray(day.exerciseIds) && day.exerciseIds.length > 0;
+    let mainExercises;
+    if (hasExplicitExIds) {
+      const rxById = new Map();
+      if (Array.isArray(day.exercisePrescriptions)) {
+        for (const item of day.exercisePrescriptions) {
+          if (item && typeof item.exerciseId === 'string' && !rxById.has(item.exerciseId)) {
+            rxById.set(item.exerciseId, item);
+          }
+        }
+      }
+      mainExercises = [];
+      for (const exId of day.exerciseIds) {
+        if (!exId) continue;
+        const catalogEx = getExerciseById(exId);
+        if (!catalogEx) continue;
+        const exMeta = getExerciseMetadata(exId) || {};
+        const rxOverride = rxById.get(exId);
+        const rx = getExercisePrescription(
+          exId,
+          180,
+          'Beastmaker 1000',
+          state.profile.climbingGrade,
+          state.profile.benchmarks?.bodyweightKg || 70,
+        );
+        const sets = rxOverride?.sets ?? rx?.intervals?.sets ?? 3;
+        const reps = rxOverride?.reps ?? rx?.targetReps ?? null;
+        const holdSec = rxOverride?.holdSec ?? rx?.intervals?.workSec ?? null;
+        const loadKg = rxOverride?.loadKg ?? rx?.recommendedLoadKg ?? null;
+        const rirTarget = rxOverride?.rirTarget ?? day.targetRpe != null ? null : (rx?.targetRir ?? 2);
+        const doseParts = [];
+        if (sets != null && reps != null) doseParts.push(`${sets}×${reps}`);
+        else if (sets != null && holdSec != null) doseParts.push(`${sets}×${holdSec}s`);
+        else if (sets != null) doseParts.push(`${sets} sets`);
+        if (loadKg != null) doseParts.push(`@ ${loadKg > 0 ? `+${loadKg}` : loadKg} kg`);
+        mainExercises.push({
+          ...catalogEx,
+          ...exMeta,
+          ...(rx || {}),
+          targetSets: sets,
+          targetReps: reps,
+          targetHoldSec: holdSec,
+          targetLoadKg: loadKg,
+          targetRir: rxOverride?.rirTarget ?? rirTarget,
+          targetRpe: day.targetRpe ?? rx?.targetRpe ?? null,
+          dose: doseParts.join(' ') || rx?.dose || '',
+          ...(rxOverride?.notes ? { coachNote: rxOverride.notes } : {}),
+        });
+      }
+    } else {
+      mainExercises = Array.isArray(built.blocks?.[1]?.exercises) ? built.blocks[1].exercises : [];
+    }
+
     const stationMap = new Map();
     const regionSet = new Set();
+    const primMusclesSet = new Set();
+    const secMusclesSet = new Set();
+    const diffs = [];
     for (const ex of mainExercises) {
       if (!ex || typeof ex !== 'object') continue;
       if (ex.bodyRegion) regionSet.add(ex.bodyRegion);
+      if (Number.isFinite(Number(ex.difficulty))) diffs.push(Number(ex.difficulty));
+      for (const m of ex.primaryMuscles || []) primMusclesSet.add(m);
+      for (const m of ex.secondaryMuscles || []) secMusclesSet.add(m);
       const existing = stationMap.get(ex.id);
       if (existing) {
         existing.targetSets += 1;
@@ -1170,17 +1259,29 @@ export function materializePlannedMicrocycle(
     const plannedStations = [...stationMap.values()];
     plannedSessionsForWeek.push({ exercises: mainExercises });
 
+    const avgDiff = hasExplicitExIds && diffs.length
+      ? Number((diffs.reduce((a, b) => a + b, 0) / diffs.length).toFixed(1))
+      : built.planIntelligence.averageDifficulty;
+    const pkDiff = hasExplicitExIds && diffs.length
+      ? Math.max(...diffs)
+      : built.planIntelligence.peakDifficulty;
+
     return {
       ...day,
       isRest: false,
       plannedStations,
-      targetMuscles: {
-        primary: built.planIntelligence.primaryMuscles,
-        secondary: built.planIntelligence.secondaryMuscles,
-      },
+      targetMuscles: hasExplicitExIds
+        ? {
+            primary: [...primMusclesSet],
+            secondary: [...secMusclesSet].filter((m) => !primMusclesSet.has(m)),
+          }
+        : {
+            primary: built.planIntelligence.primaryMuscles,
+            secondary: built.planIntelligence.secondaryMuscles,
+          },
       bodyRegions: [...regionSet],
-      averageDifficulty: built.planIntelligence.averageDifficulty,
-      peakDifficulty: built.planIntelligence.peakDifficulty,
+      averageDifficulty: avgDiff,
+      peakDifficulty: pkDiff,
       fractionalMuscleSets: built.planIntelligence.fractionalMuscleSets,
       planIntelligence: built.planIntelligence,
     };
@@ -1207,8 +1308,17 @@ export function materializePlannedMicrocycle(
     ? Math.max(...activeDaysList.map(d => d.peakDifficulty || 0))
     : 0;
 
+  const weekStartIso = Number.isFinite(resolvedWeekMonMs)
+    ? new Date(resolvedWeekMonMs).toISOString().slice(0, 10)
+    : null;
+  const weekEndIso = Number.isFinite(resolvedWeekMonMs)
+    ? new Date(resolvedWeekMonMs + 6 * MS_PER_DAY).toISOString().slice(0, 10)
+    : null;
+
   return {
     weekNumber: targetWeek,
+    weekStartIso,
+    weekEndIso,
     phase: baseWeek?.phase || 'accumulation',
     phaseName: baseWeek?.phaseName || 'Accumulation',
     difficultyScalePct: effectiveScalePct,

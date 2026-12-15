@@ -294,3 +294,59 @@ test("migrateState preserves description, exercises, exerciseIds, and exercisePr
   assert.equal(entry.exercisePrescriptions[0].notes, "Full deadhang start");
   assert.equal(entry.exercisePrescriptions[1].holdSec, 10);
 });
+
+test("materializePlannedMicrocycle aligns expired wave to current week MCP schedule and resolves MCP exerciseIds", () => {
+  const nowMs = Date.parse("2026-12-15T12:00:00Z"); // Tue of week 2026-12-14..2026-12-20
+  const expiredStartMs = Date.parse("2026-10-05T00:00:00Z");
+  const state = migrateState({
+    now: nowMs,
+    adaptiveState: {
+      profile: createDefaultProfile({ primaryPlan: "cali", equipment: ["bar", "kettlebells"] }),
+      mesocycle: {
+        id: "old-wave",
+        name: "Old Wave",
+        startDate: expiredStartMs,
+        currentWeek: 5,
+        weeks: [1, 2, 3, 4, 5].map((w) => ({
+          week: w,
+          phase: "accumulation",
+          phaseName: "Accumulation",
+          volumeFactor: 1.0,
+          focusNote: "Base",
+          days: [0, 1, 2, 3, 4, 5, 6].map((d) => ({
+            dayIndex: d,
+            dayLabel: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][d],
+            isRest: d % 2 === 1,
+            planId: "cali",
+            minutes: 30,
+          })),
+        })),
+      },
+      orchestratedSchedule: {
+        "2026-12-15": {
+          date: "2026-12-15",
+          planId: "cali",
+          minutes: 45,
+          origin: "coach",
+          orchestratedBy: "strength",
+          title: "MCP Tue Pull & Hinge",
+          exerciseIds: ["strict-pull-up", "kb-goblet-squat"],
+          exercisePrescriptions: [
+            { exerciseId: "strict-pull-up", sets: 4, reps: 6, loadKg: 10 },
+            { exerciseId: "kb-goblet-squat", sets: 3, reps: 10, loadKg: 16 },
+          ],
+        },
+      },
+    },
+  });
+
+  const micro = materializePlannedMicrocycle(state, { weekNumber: 5, now: nowMs });
+  assert.equal(micro.weekStartIso, "2026-12-14");
+  assert.equal(micro.weekEndIso, "2026-12-20");
+  const tue = micro.days[1];
+  assert.equal(tue.date, "2026-12-15");
+  assert.equal(tue.isRest, false);
+  assert.equal(tue.title, "MCP Tue Pull & Hinge");
+  assert.deepEqual(tue.plannedStations.map((s) => s.id), ["strict-pull-up", "kb-goblet-squat"]);
+  assert.equal(tue.plannedStations[0].targetLoadKg, 10);
+});

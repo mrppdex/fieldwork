@@ -342,7 +342,11 @@ function normalizeIncludedBlocks(arr) {
 let includedBlocks = normalizeIncludedBlocks(legacySetup.includedBlocks);
 
 function todayIsoKey() {
-  return new Date().toISOString().slice(0, 10);
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
 
 function getEffectiveMemories() {
@@ -387,9 +391,44 @@ function deleteCoachMemory(memId) {
 }
 
 let activeOrchestratedDate = null;
+let userPickedOrchestratedDate = false;
+let coachPanelOpen = false;
 
 function isActiveScheduleEntry(entry) {
   return Boolean(entry && typeof entry === "object" && entry.status !== "cancelled" && entry.isRest !== true);
+}
+
+function getTodayOrchestratedRestEntry() {
+  const entry = getOrchestratedSessionForDate(state, todayIsoKey());
+  if (entry && (entry.status === "cancelled" || entry.isRest === true)) {
+    return entry;
+  }
+  return null;
+}
+
+function inferEquipmentIdsForExercises(exerciseIds) {
+  if (!Array.isArray(exerciseIds) || exerciseIds.length === 0) return [];
+  const owned = Array.isArray(state.profile?.equipment) ? state.profile.equipment : [];
+  const needed = new Set();
+  for (const exId of exerciseIds) {
+    const meta = getExerciseById(exId);
+    if (!meta) continue;
+    const g = String(meta.gear || "");
+    if (g === "Pull-up bar") needed.add("bar");
+    else if (g === "Resistance band") needed.add("band");
+    else if (g === "Pinch block") needed.add("pinch");
+    else if (g === "Weight plates") needed.add("plates");
+    else if (g === "Dumbbells") needed.add("dumbbells");
+    else if (g === "Kettlebells") needed.add("kettlebells");
+    else if (g === "Weighted vest") needed.add("vest");
+    else if (g === "Pulley + bar") needed.add("pulley");
+    else if (g === "Training bench") needed.add("bench");
+    else if (g.startsWith("Plyo box")) needed.add("box");
+    else if (g.startsWith("Beastmaker")) {
+      needed.add(owned.includes("bm2000") && !owned.includes("bm1000") ? "bm2000" : "bm1000");
+    }
+  }
+  return [...needed];
 }
 
 function hasActiveCoachSchedule(targetState = state) {
@@ -422,12 +461,16 @@ function stampLocalAthleteScheduleEntries(targetState = state) {
 
 function getActiveOrchestratedSession() {
   const today = todayIsoKey();
-  if (activeOrchestratedDate) {
+  if (userPickedOrchestratedDate && activeOrchestratedDate) {
     const picked = getOrchestratedSessionForDate(state, activeOrchestratedDate);
     if (isActiveScheduleEntry(picked)) return picked;
   }
   const todaySess = getOrchestratedSessionForDate(state, today);
   if (isActiveScheduleEntry(todaySess)) return todaySess;
+  if (activeOrchestratedDate) {
+    const picked = getOrchestratedSessionForDate(state, activeOrchestratedDate);
+    if (isActiveScheduleEntry(picked)) return picked;
+  }
   const sched = state.orchestratedSchedule;
   if (sched && typeof sched === "object") {
     const upcomingDates = Object.keys(sched)
@@ -440,9 +483,10 @@ function getActiveOrchestratedSession() {
   return null;
 }
 
-function applyOrchestratedSessionToCockpit(planned, { persist = true } = {}) {
+function applyOrchestratedSessionToCockpit(planned, { persist = true, userPicked = false } = {}) {
   if (!planned || typeof planned !== "object") return false;
   activeOrchestratedDate = planned.date || todayIsoKey();
+  userPickedOrchestratedDate = Boolean(userPicked);
   sessionPlanId = planById(planned.planId === "fingers" ? "climb" : planned.planId).id;
   sessionMinutes = Number.isFinite(Number(planned.minutes))
     ? Math.max(15, Math.min(90, Math.round(Number(planned.minutes))))
@@ -476,6 +520,18 @@ function applyOrchestratedSessionToCockpit(planned, { persist = true } = {}) {
       sessionGearMode = "bodyweight";
       sessionEquipment = [];
     }
+  } else if (Array.isArray(planned.exerciseIds) && planned.exerciseIds.length > 0) {
+    const neededGear = inferEquipmentIdsForExercises(planned.exerciseIds);
+    if (neededGear.length > 0) {
+      const baseGear = sessionEquipment.length > 0
+        ? sessionEquipment
+        : (Array.isArray(state.profile?.equipment) ? state.profile.equipment : []);
+      sessionGearMode = "equipment";
+      sessionEquipment = [...new Set([...baseGear, ...neededGear])];
+    }
+  }
+  if (planned.origin === "coach") {
+    includedBlocks = [true, true, true];
   }
   manualSwaps = {};
   coachStationOverrides = {};
@@ -1001,16 +1057,20 @@ function getAdaptiveSession() {
   const activeOrch = getActiveOrchestratedSession();
   const orchPlan = activeOrch?.planId === "fingers" ? "climb" : activeOrch?.planId;
   const orchFocus = activeOrch?.climbFocus || "full";
-  const canAnchorOrch =
+  const orchMatchesCockpit =
     activeOrch &&
     orchPlan === sessionPlanId &&
-    (orchPlan !== "climb" || orchFocus === sessionClimbFocus) &&
+    (orchPlan !== "climb" || orchFocus === sessionClimbFocus);
+  const canAnchorOrch =
+    orchMatchesCockpit &&
     Array.isArray(activeOrch.exerciseIds) &&
     activeOrch.exerciseIds.length > 0 &&
     Object.keys(manualSwaps).length === 0 &&
     Object.keys(coachStationOverrides).length === 0;
   if (canAnchorOrch && Array.isArray(session.blocks) && session.blocks[1]) {
-    const anchored = [];
+    const warmAnchored = [];
+    const mainAnchored = [];
+    const coolAnchored = [];
     const seenIds = new Set();
     const boardName =
       effectiveGear.includes("bm2000") && !effectiveGear.includes("bm1000")
@@ -1033,7 +1093,7 @@ function getAdaptiveSession() {
     for (const exId of activeOrch.exerciseIds) {
       if (!exId || seenIds.has(exId)) continue;
       const meta = getExerciseById(exId);
-      if (!meta || !hasEquipmentFor(meta.id, effectiveGear)) continue;
+      if (!meta) continue;
       seenIds.add(meta.id);
       const rx = getExercisePrescription(
         meta.id,
@@ -1043,6 +1103,9 @@ function getAdaptiveSession() {
         bw,
       );
       let hydrated = { ...meta, ...(rx || {}) };
+      if (activeOrch.targetRpe != null && hydrated.targetRpe == null) {
+        hydrated.targetRpe = activeOrch.targetRpe;
+      }
       const rxOverride = rxById.get(meta.id);
       if (rxOverride) {
         const volParts = [];
@@ -1065,6 +1128,7 @@ function getAdaptiveSession() {
           customDose = customDose ? `${customDose} @ ${loadStr}` : loadStr;
         }
         if (rxOverride.rirTarget != null) {
+          hydrated.targetRir = rxOverride.rirTarget;
           customDose = customDose ? `${customDose} · RIR ${rxOverride.rirTarget}` : `RIR ${rxOverride.rirTarget}`;
         }
         if (customDose) {
@@ -1101,14 +1165,29 @@ function getAdaptiveSession() {
           hydrated.loadEquipment === "vest",
         ) || hydrated;
       }
-      anchored.push(hydrated);
+      const blkLabel = String(rxOverride?.blockName || "").trim();
+      if (/warm|prep|mobil/i.test(blkLabel)) {
+        warmAnchored.push(hydrated);
+      } else if (/cool|stretch|down|recover/i.test(blkLabel)) {
+        coolAnchored.push(hydrated);
+      } else {
+        mainAnchored.push(hydrated);
+      }
     }
-    if (anchored.length > 0) {
-      const nextBlocks = session.blocks.map((b, idx) =>
-        idx === 1 ? { ...b, exercises: anchored } : b,
-      );
-      session = { ...session, blocks: nextBlocks };
-    }
+    const nextBlocks = session.blocks.map((b, idx) => {
+      if (idx === 0 && warmAnchored.length > 0) return { ...b, exercises: warmAnchored };
+      if (idx === 1 && mainAnchored.length > 0) return { ...b, exercises: mainAnchored };
+      if (idx === 2 && coolAnchored.length > 0) return { ...b, exercises: coolAnchored };
+      return b;
+    });
+    session = { ...session, blocks: nextBlocks };
+  }
+  if (orchMatchesCockpit) {
+    session = {
+      ...session,
+      orchestratedSession: activeOrch,
+      planName: activeOrch.title || session.planName,
+    };
   }
   let hasCoachExtras = false;
   if (coachAddedExercises.length > 0) {
@@ -1742,48 +1821,56 @@ function renderCoachHomeCard(session) {
         </details>`
       : "";
 
-  return `<section class="coach-panel" aria-label="AI Strength Coach">
+  const cachedCrossApp = syncBridge?.getCachedCrossApp?.() || null;
+  const unreadNotesCount = Array.isArray(cachedCrossApp?.activePeerNotes)
+    ? cachedCrossApp.activePeerNotes.filter((n) => !n.acknowledgedAt).length
+    : 0;
+
+  return `<section class="coach-panel ${coachPanelOpen ? "" : "is-collapsed"}" data-coach-panel="home" aria-label="AI Strength Coach">
     <div class="coach-panel-head">
-      <div class="coach-title-wrap">
+      <button type="button" class="coach-panel-toggle" data-action="toggle-coach-panel" aria-expanded="${coachPanelOpen}">
         <span class="coach-avatar">${icon("spark", 18)}</span>
-        <div>
-          <h2 style="margin:0;font-size:17px;">AI Coach</h2>
+        <span style="text-align:left;">
+          <strong style="display:block;font-size:17px;line-height:1.2;">AI Coach${unreadNotesCount > 0 && !coachPanelOpen ? ` <span class="spec-badge">${unreadNotesCount} note${unreadNotesCount === 1 ? "" : "s"}</span>` : ""}</strong>
           <span class="help">${connected ? `${providerLabel} ${escapeHtml(activeModelLabel)} connected` : "Local Coach active · Connect Gemini or DeepSeek"}</span>
-        </div>
-      </div>
+        </span>
+        <span class="coach-panel-chevron">${coachPanelOpen ? "Hide" : "Expand"} ${icon("chevronRight", 13)}</span>
+      </button>
       <button type="button" class="tiny-btn" data-action="open-coach-settings">
         ${icon("key", 12)} ${connected ? escapeHtml(activeModelLabel) : "Add API Key"}
       </button>
     </div>
 
-    ${peerNotesHtml}
-    ${threadHtml}
-    ${memoryCandidatesHtml}
-    ${pillsHtml}
-    ${traceHtml}
-    ${memoriesListHtml}
+    <div class="coach-panel-body" ${coachPanelOpen ? "" : "hidden"}>
+      ${peerNotesHtml}
+      ${threadHtml}
+      ${memoryCandidatesHtml}
+      ${pillsHtml}
+      ${traceHtml}
+      ${memoriesListHtml}
 
-    <div class="coach-quick-chips" role="group" aria-label="Quick coach requests">
-      ${quickChips
-        .map(
-          (q) =>
-            `<button type="button" class="coach-chip-btn" data-coach-prompt="${escapeHtml(q.prompt)}" ${coachBusy ? "disabled" : ""}>${escapeHtml(q.label)}</button>`,
-        )
-        .join("")}
+      <div class="coach-quick-chips" role="group" aria-label="Quick coach requests">
+        ${quickChips
+          .map(
+            (q) =>
+              `<button type="button" class="coach-chip-btn" data-coach-prompt="${escapeHtml(q.prompt)}" ${coachBusy ? "disabled" : ""}>${escapeHtml(q.label)}</button>`,
+          )
+          .join("")}
+      </div>
+
+      <form class="coach-composer" data-coach-form="home">
+        <input
+          type="text"
+          id="coach-input"
+          placeholder="${coachBusy ? "Coach is tailoring your session..." : "Ask Coach (e.g. '25 min core, sore right shoulder')..."}"
+          aria-label="Message AI Coach"
+          ${coachBusy ? "disabled" : ""}
+        />
+        <button type="submit" class="primary" ${coachBusy ? "disabled" : ""}>
+          ${icon("send", 14)} ${coachBusy ? "Thinking…" : "Ask"}
+        </button>
+      </form>
     </div>
-
-    <form class="coach-composer" data-coach-form="home">
-      <input
-        type="text"
-        id="coach-input"
-        placeholder="${coachBusy ? "Coach is tailoring your session..." : "Ask Coach (e.g. '25 min core, sore right shoulder')..."}"
-        aria-label="Message AI Coach"
-        ${coachBusy ? "disabled" : ""}
-      />
-      <button type="submit" class="primary" ${coachBusy ? "disabled" : ""}>
-        ${icon("send", 14)} ${coachBusy ? "Thinking…" : "Ask"}
-      </button>
-    </form>
   </section>`;
 }
 
@@ -1907,10 +1994,13 @@ function renderCoachPlanBanner() {
                 const muscles = (s.targetMuscles || plan?.targetMuscles || []).slice(0, 3);
                 const avgDiff = s.averageDifficulty ?? s.difficulty;
                 const sOrigin = s.origin === "athlete" || s.orchestratedBy === "athlete" ? "Local Plan" : "MCP Coach Plan";
+                const activeOrchSess = getActiveOrchestratedSession();
+                const isActiveChip = Boolean(s.date && activeOrchSess?.date === s.date);
                 return `<div class="sztab-session-chip">
                   <div class="sztab-session-info">
                     <b>${escapeHtml(s.title || titleFor[s.planId] || s.planId || `Session ${idx + 1}`)}</b>
                     <div class="sztab-session-tags">
+                      ${isActiveChip ? `<span class="rationale-badge" data-kind="progress">Active</span>` : ""}
                       ${s.date ? `<span class="spec-badge">${escapeHtml(s.date)}</span>` : ""}
                       <span class="spec-badge">${escapeHtml(sOrigin)}</span>
                       ${s.targetRpe != null ? `<span class="rationale-badge" data-kind="target">RPE ${escapeHtml(String(s.targetRpe))}</span>` : ""}
@@ -2041,11 +2131,20 @@ function renderTodayView() {
   const isWarmupOnly = includedBlocks[0] && !includedBlocks[1] && !includedBlocks[2];
 
   const orchestratedToday = getActiveOrchestratedSession();
+  const todayStr = todayIsoKey();
+  const todayRestEntry = getTodayOrchestratedRestEntry();
   const orchestratedOriginBadge = orchestratedToday
     ? (orchestratedToday.origin === "athlete" || orchestratedToday.orchestratedBy === "athlete"
         ? "Local Plan"
         : "MCP Coach Plan")
     : "";
+  const isTodayOrch = Boolean(orchestratedToday && orchestratedToday.date === todayStr);
+  const heroKicker = orchestratedToday
+    ? (isTodayOrch ? "Today's MCP Coach Plan" : `Next MCP Coach Plan · ${orchestratedToday.date}`)
+    : "Today's Tailored Session";
+  const heroTitle = orchestratedToday?.title || titleFor[session.planId] || session.planName;
+  const heroDescription = orchestratedToday?.description || orchestratedToday?.focusLabel || orchestratedToday?.focus || "";
+  const heroRationale = orchestratedToday?.rationale || "";
 
   return `<div class="coach-home">
     <h1 id="view-heading" class="sr" tabindex="-1">Coach Home</h1>
@@ -2072,22 +2171,29 @@ function renderTodayView() {
       </div>`;
     })()}
 
+    ${
+      todayRestEntry && !isTodayOrch
+        ? `<div class="mcp-rest-notice" role="status">
+            <span class="spec-badge coach-plan-badge">Rest Today (${escapeHtml(todayStr)})</span>
+            <span><b>${escapeHtml(todayRestEntry.title || "Scheduled Rest")}</b>${todayRestEntry.rationale ? ` — ${escapeHtml(todayRestEntry.rationale)}` : ""}</span>
+          </div>`
+        : ""
+    }
+
     ${renderCoachPlanBanner()}
-
-    ${state.sessions.length === 0 && !quickstartDismissed ? renderQuickStartCard() : ""}
-
-    ${renderCoachHomeCard(session)}
 
     <section class="session-hero-card" aria-label="Today's tailored workout">
       <div class="session-hero-top">
         <div>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <span class="kicker">Today's Tailored Session</span>
+            <span class="kicker">${escapeHtml(heroKicker)}</span>
             ${orchestratedToday ? `<span class="spec-badge coach-plan-badge">${escapeHtml(orchestratedOriginBadge)}</span>` : ""}
+            ${orchestratedToday?.targetRpe != null ? `<span class="rationale-badge" data-kind="target">Target RPE ${escapeHtml(String(orchestratedToday.targetRpe))}</span>` : ""}
           </div>
-          <h2 class="session-hero-title">${escapeHtml(titleFor[session.planId] || session.planName)} · ${isWarmupOnly ? `Warm-up only (${fmtDuration(enabledSeconds)})` : `${Math.max(1, Math.round(enabledSeconds / 60))} min`}</h2>
+          <h2 class="session-hero-title">${escapeHtml(heroTitle)} · ${isWarmupOnly ? `Warm-up only (${fmtDuration(enabledSeconds)})` : `${Math.max(1, Math.round(enabledSeconds / 60))} min`}</h2>
+          ${heroDescription ? `<p class="help mcp-session-desc">${escapeHtml(heroDescription)}</p>` : ""}
+          ${heroRationale && heroRationale !== heroDescription ? `<p class="help" style="margin:4px 0 0;">${icon("spark", 11)} ${escapeHtml(heroRationale)}</p>` : ""}
           <div class="session-hero-meta">
-            ${orchestratedToday ? `<span class="spec-badge coach-plan-badge">${escapeHtml(orchestratedOriginBadge)}</span>` : ""}
             <span class="spec-badge">${escapeHtml(gearSummary)}</span>
             <span class="spec-badge">${currentStations.length} exercises</span>
             <span class="spec-badge">Readiness ${session.readiness.score}/100</span>
@@ -2189,6 +2295,10 @@ function renderTodayView() {
           : ""
       }
     </section>
+
+    ${state.sessions.length === 0 && !quickstartDismissed && !orchestratedToday ? renderQuickStartCard() : ""}
+
+    ${renderCoachHomeCard(session)}
 
     <section class="customize-drawer" id="customize-drawer" aria-label="Customize training session">
       <div class="customize-ribbon">
@@ -2646,7 +2756,7 @@ function renderProgramView() {
     <section class="panel">
       <div class="panel-head">
         <div>
-          <span class="micro">Week 0${weekNum} · ${escapeHtml(weekObj.phaseName)}</span>
+          <span class="micro">Week 0${weekNum} · ${escapeHtml(weekObj.phaseName)}${weekObj.weekStartIso && weekObj.weekEndIso ? ` · ${escapeHtml(weekObj.weekStartIso)} – ${escapeHtml(weekObj.weekEndIso)}` : ""}</span>
           <h2 style="margin-top:4px;">Weekly training schedule</h2>
           <p class="help" style="margin-top:4px;">${escapeHtml(weekObj.focusNote)}</p>
         </div>
@@ -2693,7 +2803,7 @@ function renderProgramView() {
               })()}
               ${
                 !d.isRest
-                  ? `<button type="button" class="tiny-btn" data-load-day="${weekNum}:${dayIdxNum}">${isDone ? "Repeat" : "Load in Today"} ${icon("chevronRight", 12)}</button>`
+                  ? `<button type="button" class="tiny-btn" data-load-day="${weekNum}:${dayIdxNum}" ${d.date ? `data-load-date="${escapeHtml(d.date)}"` : ""}>${isDone ? "Repeat" : "Load in Today"} ${icon("chevronRight", 12)}</button>`
                   : ""
               }
             </div>`;
@@ -7649,6 +7759,7 @@ playerDialog.addEventListener("click", async (ev) => {
     const payload = {
       id: a.sessionId || String(a.startedAt || Date.now()),
       plan: a.session.planId,
+      ...(a.session.orchestratedSession?.title ? { title: a.session.orchestratedSession.title } : {}),
       climbFocus: a.session.climbFocus || "full",
       variantId: a.session.variantId,
       effortId: a.session.effortId,
@@ -7684,7 +7795,22 @@ playerDialog.addEventListener("click", async (ev) => {
 
     const commit = () => {
       const result = recordCompletedSession(state, payload);
-      state = result.state;
+      let nextState = result.state;
+      const orchDate = a.session.orchestratedSession?.date;
+      if (orchDate && nextState.orchestratedSchedule?.[orchDate]) {
+        nextState = {
+          ...nextState,
+          orchestratedSchedule: {
+            ...nextState.orchestratedSchedule,
+            [orchDate]: {
+              ...nextState.orchestratedSchedule[orchDate],
+              completed: true,
+              completedAt: new Date().toISOString(),
+            },
+          },
+        };
+      }
+      state = nextState;
       persistState();
       return result;
     };
@@ -8096,6 +8222,7 @@ main.addEventListener("submit", (ev) => {
   const input = $("#coach-input", form);
   const text = input?.value?.trim();
   if (!text) return;
+  coachPanelOpen = true;
   input.value = "";
   handleCoachMessage(text, "home");
 });
@@ -8417,7 +8544,11 @@ main.addEventListener("click", (ev) => {
     persistState();
     render();
   } else if (d.coachPrompt) {
+    coachPanelOpen = true;
     handleCoachMessage(d.coachPrompt, "home");
+  } else if (d.action === "toggle-coach-panel") {
+    coachPanelOpen = !coachPanelOpen;
+    render();
   } else if (d.progressTimeframe) {
     progressTimeframe = d.progressTimeframe;
     progressDigest = null;
@@ -8690,7 +8821,7 @@ main.addEventListener("click", (ev) => {
       sessions[idx] ||
       sessions[0];
     if (target) {
-      applyOrchestratedSessionToCockpit(target, { persist: true });
+      applyOrchestratedSessionToCockpit(target, { persist: true, userPicked: true });
       if (currentRoute() !== "today") location.hash = "#today";
       else render();
       notice("Loaded planned session into Today.");
@@ -8714,10 +8845,21 @@ main.addEventListener("click", (ev) => {
     render();
     notice("Generated a fresh 5-week mesocycle wave.");
   } else if (d.loadDay) {
+    const loadDate = d.loadDate || "";
+    const schedEntry = loadDate ? state.orchestratedSchedule?.[loadDate] : null;
+    if (isActiveScheduleEntry(schedEntry)) {
+      applyOrchestratedSessionToCockpit(schedEntry, { persist: true, userPicked: true });
+      location.hash = "today";
+      render();
+      notice(`Loaded ${schedEntry.title || "MCP session"} into Cockpit.`);
+      return;
+    }
     const [wNum, dayIdx] = d.loadDay.split(":").map(Number);
     const wk = state.mesocycle.weeks.find((w) => w.week === wNum);
     const day = wk?.days?.find((x, idx) => (Number.isInteger(Number(x?.dayIndex)) ? Number(x.dayIndex) : idx) === dayIdx) ?? wk?.days?.[dayIdx];
     if (day && !day.isRest) {
+      activeOrchestratedDate = null;
+      userPickedOrchestratedDate = false;
       if (day.planId === "fingers") {
         sessionPlanId = "climb";
         sessionClimbFocus = "fingers";
@@ -9127,6 +9269,9 @@ export function writeFullFieldworkSyncSnapshot(snap) {
         setEffortAndSyncScale(snap.setup.effort);
       }
       sessionFingerWorkout = snap.setup.fingerWorkout || sessionFingerWorkout;
+    }
+    if (!userPickedOrchestratedDate) {
+      activeOrchestratedDate = null;
     }
     applyOrchestratedTodayIfAvailable();
     if (snap.checkin && typeof snap.checkin === "object") {
@@ -9825,7 +9970,10 @@ window.addEventListener("storage", (ev) => {
     const raw = readStorage("adaptive.v2", null);
     if (raw && typeof raw === "object") {
       state = migrateState({ adaptiveState: raw });
-      applyOrchestratedTodayIfAvailable();
+      if (!userPickedOrchestratedDate) {
+      activeOrchestratedDate = null;
+    }
+    applyOrchestratedTodayIfAvailable();
       render();
     }
   }

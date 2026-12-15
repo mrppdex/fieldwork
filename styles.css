@@ -3639,6 +3639,56 @@ dialog[open]::backdrop {
   flex-direction: column;
   gap: 14px;
 }
+.coach-panel.is-collapsed {
+  padding: 12px 18px;
+  gap: 0;
+}
+.coach-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.coach-panel-body[hidden] {
+  display: none;
+}
+.coach-panel-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+.coach-panel-chevron {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+.mcp-session-desc {
+  margin: 6px 0 0;
+  color: var(--ink-soft);
+  max-width: 68ch;
+}
+.mcp-rest-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
 .coach-panel-head {
   display: flex;
   align-items: center;

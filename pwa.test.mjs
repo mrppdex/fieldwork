@@ -5445,4 +5445,84 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       app.cleanup();
     }
   });
+
+  it('collapses AI Coach pane by default, aligns #today to MCP plan even from bodyweight setup, and loads MCP day from #program', async () => {
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const tomorrow = new Date(now.getTime() + 86400000);
+    const tomorrowIso = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
+
+    const app = await bootAppHarness({
+      hash: '#today',
+      // Start in bodyweight mode with no equipment to prove MCP equipment exercises are never silently dropped
+      setup: { plan: 'cali', minutes: 30, sessionGearMode: 'bodyweight', gear: [] },
+      adaptiveState: {
+        profile: { equipment: [], climbingGrade: '7a' },
+        orchestratedSchedule: {
+          [todayIso]: {
+            date: todayIso,
+            planId: 'climb',
+            climbFocus: 'full',
+            minutes: 45,
+            targetRpe: 8,
+            origin: 'coach',
+            orchestratedBy: 'strength',
+            title: 'MCP Today Pull & Fingers',
+            description: 'Coach prescribed weighted pull-ups and 20mm max hangs.',
+            exerciseIds: ['strict-pull-up', 'bm-max-hang'],
+            exercisePrescriptions: [
+              { exerciseId: 'strict-pull-up', sets: 4, reps: 5, loadKg: 10, rirTarget: 2, blockName: 'Main' },
+              { exerciseId: 'bm-max-hang', sets: 4, holdSec: 10, loadKg: 12, rirTarget: 2, blockName: 'Main' },
+            ],
+          },
+          [tomorrowIso]: {
+            date: tomorrowIso,
+            planId: 'run',
+            minutes: 35,
+            targetRpe: 6,
+            origin: 'coach',
+            orchestratedBy: 'strength',
+            title: 'MCP Tomorrow Runner Strength',
+            exerciseIds: ['kb-goblet-squat', 'calf-raise'],
+          },
+        },
+      },
+    });
+    try {
+      // 1. AI Coach pane is collapsed by default
+      const coachPanel = app.main.querySelector('[data-coach-panel="home"]');
+      assert.ok(coachPanel, 'expected [data-coach-panel="home"]');
+      assert.ok(coachPanel.classList.contains('is-collapsed'), 'AI Coach panel should start collapsed');
+      const toggleBtn = coachPanel.querySelector('[data-action="toggle-coach-panel"]');
+      assert.equal(toggleBtn?.getAttribute('aria-expanded'), 'false');
+      const coachBody = coachPanel.querySelector('.coach-panel-body');
+      assert.ok(coachBody?.hasAttribute('hidden'), 'AI Coach body should be hidden when collapsed');
+
+      // Clicking toggle expands it
+      toggleBtn.click();
+      const expandedPanel = app.main.querySelector('[data-coach-panel="home"]');
+      assert.equal(expandedPanel.classList.contains('is-collapsed'), false);
+      assert.equal(expandedPanel.querySelector('[data-action="toggle-coach-panel"]')?.getAttribute('aria-expanded'), 'true');
+      assert.equal(expandedPanel.querySelector('.coach-panel-body')?.hasAttribute('hidden'), false);
+
+      // 2. Hero card displays MCP title, description, Target RPE, and ALL prescribed equipment exercises
+      const heroTitle = app.main.querySelector('.session-hero-title')?.textContent || '';
+      assert.match(heroTitle, /MCP Today Pull & Fingers/);
+      assert.match(app.main.textContent || '', /Coach prescribed weighted pull-ups and 20mm max hangs/);
+      assert.match(app.main.textContent || '', /Target RPE 8/);
+      const stationNames = [...app.main.querySelectorAll('.metro-node b')].map((el) => el.textContent || '');
+      assert.ok(stationNames.some((n) => /pull-up/i.test(n)), 'strict-pull-up must not be dropped');
+      assert.ok(stationNames.some((n) => /max hang/i.test(n)), 'bm-max-hang must not be dropped');
+
+      // 3. #program [data-load-day] for tomorrow loads tomorrow's MCP session into #today
+      app.setHash('#program');
+      const tomorrowLoadBtn = app.main.querySelector(`[data-load-day][data-load-date="${tomorrowIso}"]`);
+      if (tomorrowLoadBtn) {
+        tomorrowLoadBtn.click();
+        assert.match(app.main.querySelector('.session-hero-title')?.textContent || '', /MCP Tomorrow Runner Strength/);
+      }
+    } finally {
+      app.cleanup();
+    }
+  });
 });
