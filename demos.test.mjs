@@ -3,13 +3,17 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { demoSVG, boardGuideSVG, getBoardHoldSpec, getDemoMotion } from './demos.mjs';
 import { MOTIONS_3D } from './motions3d.mjs';
+import { MOCAP_MOTIONS_3D } from './mocap-exercises.mjs';
 
 const ids = readFileSync(new URL('./motion-ids.txt', import.meta.url), 'utf8')
   .trim().split('\n').map(line => line.split(' — ')[0]);
+const mocapIds = Object.keys(MOCAP_MOTIONS_3D);
+const allIds = [...ids, ...mocapIds];
+const ALL_MOTIONS_3D = { ...MOTIONS_3D, ...MOCAP_MOTIONS_3D };
 
 test('all session exercises have distinct animation tracks and an illustrated still pose', () => {
   const tracks = new Set();
-  for (const id of ids) {
+  for (const id of allIds) {
     const svg = demoSVG(id);
     assert.match(svg, /^<svg\b[^>]*viewBox="0 0 \d+ \d+"[^>]*role="img"/, id);
     assert.match(svg, new RegExp(`data-exercise-demo="${id}"`), id);
@@ -181,13 +185,15 @@ test('all Beastmaker and board-hang exercise IDs resolve in getBoardHoldSpec and
   }
 });
 
-test('all 149 2D demos match 3D alternate parity (incl. lateral-lunge) and maintain proportional segment lengths <= 1.65x within viewBox', () => {
+test('all 159 2D demos match 3D alternate parity (incl. lateral-lunge & mocap overlay) and maintain proportional segment lengths <= 1.65x within viewBox', () => {
   assert.equal(ids.length, 149);
+  assert.equal(mocapIds.length, 10);
+  assert.equal(allIds.length, 159);
   assert.ok(!ids.includes('dragon-flag-tuck'));
-  for (const id of ids) {
+  for (const id of allIds) {
     const m2 = getDemoMotion(id);
     assert.ok(m2, `getDemoMotion missing ${id}`);
-    assert.equal(Boolean(m2.alternate), Boolean(MOTIONS_3D[id].alternate), `2D/3D alternate parity mismatch for ${id}`);
+    assert.equal(Boolean(m2.alternate), Boolean(ALL_MOTIONS_3D[id].alternate), `2D/3D alternate parity mismatch for ${id}`);
     if (m2.fingers) continue;
     const allFrames = [...m2.frames, ...(m2.alternate || [])];
     const segs = { upperArm: [], forearm: [], thigh: [], shin: [], foot: [] };
