@@ -5038,3 +5038,61 @@ dialog[open]::backdrop {
   gap: 6px;
   margin-bottom: 4px;
 }
+
+.coach-blocks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+.coach-block-card {
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.22));
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: var(--surface-2, rgba(128, 128, 128, 0.04));
+}
+.coach-block-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.coach-block-exercises {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.coach-block-ex-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.88rem;
+}
+.player-round-ticks {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+.round-tick {
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.25));
+  color: var(--ink-soft);
+}
+.round-tick.active {
+  border-color: var(--accent, #2e8b57);
+  color: var(--ink);
+}
+.round-tick.done {
+  background: color-mix(in srgb, var(--accent, #2e8b57) 14%, transparent);
+  border-color: var(--accent, #2e8b57);
+  color: var(--ink);
+}

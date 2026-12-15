@@ -42,6 +42,7 @@ import {
   applySwappedExerciseMeta,
   buildAlternatives,
   getOrchestratedSessionForDate,
+  normalizeCoachScheduleBlocks,
   resolveMesocycleCurrentWeek,
 } from "./adaptive.mjs";
 import {
@@ -1061,13 +1062,134 @@ function getAdaptiveSession() {
     activeOrch &&
     orchPlan === sessionPlanId &&
     (orchPlan !== "climb" || orchFocus === sessionClimbFocus);
+  const coachBlocks = orchMatchesCockpit ? normalizeCoachScheduleBlocks(activeOrch) : [];
+  const hasCoachBlocks =
+    coachBlocks.length > 0 &&
+    Object.keys(manualSwaps).length === 0 &&
+    Object.keys(coachStationOverrides).length === 0;
   const canAnchorOrch =
+    !hasCoachBlocks &&
     orchMatchesCockpit &&
     Array.isArray(activeOrch.exerciseIds) &&
     activeOrch.exerciseIds.length > 0 &&
     Object.keys(manualSwaps).length === 0 &&
     Object.keys(coachStationOverrides).length === 0;
-  if (canAnchorOrch && Array.isArray(session.blocks) && session.blocks[1]) {
+  const hydrateCoachEx = (exSpec, roundsCount, slotSeconds, boardName, bw, inventory) => {
+    const meta = getExerciseById(exSpec.exerciseId) || {
+      id: exSpec.exerciseId,
+      name: exSpec.name || exSpec.exerciseId,
+      gear: "Bodyweight",
+      unit: exSpec.holdSec != null ? "seconds" : "reps",
+      cue: exSpec.notes || "",
+    };
+    const rx = getExercisePrescription(
+      meta.id,
+      slotSeconds,
+      boardName,
+      state.profile.climbingGrade,
+      bw,
+    );
+    let hydrated = {
+      ...meta,
+      ...(rx || {}),
+      ...(exSpec.name ? { name: exSpec.name } : {}),
+    };
+    if (activeOrch.targetRpe != null && hydrated.targetRpe == null) {
+      hydrated.targetRpe = activeOrch.targetRpe;
+    }
+    const setsCount = roundsCount || exSpec.sets || hydrated.targetSets || 1;
+    hydrated.targetSets = setsCount;
+    if (exSpec.reps != null) hydrated.targetReps = exSpec.reps;
+    if (exSpec.holdSec != null) hydrated.targetHoldSec = exSpec.holdSec;
+    if (exSpec.restSec != null) hydrated.restSec = exSpec.restSec;
+    if (exSpec.rirTarget != null) hydrated.targetRir = exSpec.rirTarget;
+    if (exSpec.loadKg != null) {
+      hydrated.loadKg = exSpec.loadKg;
+      hydrated.recommendedLoadKg = exSpec.loadKg;
+      hydrated.targetLoadKg = exSpec.loadKg;
+    }
+    const volParts = [];
+    if (exSpec.reps != null) {
+      volParts.push(`${setsCount}×${exSpec.reps} reps`);
+    } else if (exSpec.holdSec != null) {
+      volParts.push(`${setsCount}×${exSpec.holdSec}s`);
+    } else if (setsCount > 0) {
+      volParts.push(`${setsCount} sets`);
+    }
+    let customDose = volParts.join(" ");
+    if (exSpec.loadKg != null) {
+      const loadStr = exSpec.loadKg > 0 ? `+${exSpec.loadKg} kg` : `${exSpec.loadKg} kg`;
+      customDose = customDose ? `${customDose} @ ${loadStr}` : loadStr;
+    }
+    if (exSpec.rirTarget != null) {
+      customDose = customDose ? `${customDose} · RIR ${exSpec.rirTarget}` : `RIR ${exSpec.rirTarget}`;
+    }
+    if (customDose) {
+      hydrated.dose = customDose;
+    }
+    if (hydrated.intervals && typeof hydrated.intervals === "object") {
+      hydrated.intervals = {
+        ...hydrated.intervals,
+        sets: setsCount,
+        ...(exSpec.holdSec != null ? { workSec: exSpec.holdSec } : {}),
+      };
+    }
+    if (exSpec.notes) {
+      hydrated.coachNote = exSpec.notes;
+      hydrated.cue = hydrated.cue && !hydrated.cue.includes(exSpec.notes)
+        ? `${hydrated.cue} · Coach: ${exSpec.notes}`
+        : (hydrated.cue || exSpec.notes);
+    }
+    if (typeof decorateExerciseWithLoad === "function" && hydrated.loadEquipment) {
+      const opts = {
+        singlePlate: Boolean(hydrated.loadSinglePlate),
+        pair: Boolean(hydrated.loadPair),
+      };
+      const availableLoads = typeof getAvailableLoads === "function"
+        ? getAvailableLoads(hydrated.loadEquipment, inventory, opts)
+        : [];
+      hydrated = decorateExerciseWithLoad(
+        hydrated,
+        hydrated.loadEquipment,
+        hydrated.loadKg ?? hydrated.recommendedLoadKg ?? null,
+        availableLoads,
+        opts,
+        hydrated.loadEquipment === "vest",
+      ) || hydrated;
+    }
+    return hydrated;
+  };
+
+  if (hasCoachBlocks) {
+    const boardName =
+      effectiveGear.includes("bm2000") && !effectiveGear.includes("bm1000")
+        ? "Beastmaker 2000"
+        : "Beastmaker 1000";
+    const bw = state.profile.benchmarks?.bodyweightKg || 70;
+    const totalExCount = Math.max(1, coachBlocks.reduce((s, b) => s + b.exercises.length, 0));
+    const slotSeconds = Math.max(120, Math.round((sessionMinutes * 50) / totalExCount));
+    const inventory = normalizeInventory(state.profile?.inventory || DEFAULT_EQUIPMENT_INVENTORY);
+    const nextBlocks = coachBlocks.map((b) => {
+      const hydratedExercises = b.exercises.map((exSpec) =>
+        hydrateCoachEx(exSpec, b.rounds, slotSeconds, boardName, bw, inventory),
+      );
+      const estSeconds = Math.max(
+        60,
+        hydratedExercises.reduce((sum, ex) => sum + ((ex.targetHoldSec || 35) + (ex.restSec || 60)), 0) * b.rounds +
+          (b.restSecBetweenRounds || 0) * Math.max(0, b.rounds - 1),
+      );
+      return {
+        id: b.id,
+        name: b.name,
+        rounds: b.rounds,
+        restSecBetweenRounds: b.restSecBetweenRounds ?? null,
+        isCoachBlock: true,
+        seconds: estSeconds,
+        exercises: hydratedExercises,
+      };
+    });
+    session = { ...session, blocks: nextBlocks };
+  } else if (canAnchorOrch && Array.isArray(session.blocks) && session.blocks[1]) {
     const warmAnchored = [];
     const mainAnchored = [];
     const coolAnchored = [];
@@ -1237,8 +1359,9 @@ function flattenStations(session, blocksMask = includedBlocks) {
       out.push({
         ...ex,
         blockIdx,
-        blockName: blockLabels[blockIdx],
-        blockShort: blockShort[blockIdx],
+        blockName: b.isCoachBlock ? (b.name || blockLabels[blockIdx] || "Block") : blockLabels[blockIdx],
+        blockShort: b.isCoachBlock ? (b.name || "Block").slice(0, 10) : blockShort[blockIdx],
+        ...(b.isCoachBlock ? { isCoachBlock: true, rounds: b.rounds, restSecBetweenRounds: b.restSecBetweenRounds ?? null } : {}),
       });
     }
   });
@@ -2210,6 +2333,39 @@ function renderTodayView() {
       </div>
 
       ${renderBlockSelectorStrip()}
+
+      ${(() => {
+        const coachBlocksList = (session.blocks || []).filter((b) => b?.isCoachBlock);
+        if (coachBlocksList.length === 0) return "";
+        return `<div class="coach-blocks-list" role="region" aria-label="Planned workout blocks">
+          ${coachBlocksList
+            .map((b) => {
+              const roundsLbl = `${b.rounds} ${b.rounds === 1 ? "round" : "rounds"}`;
+              const restLbl = b.restSecBetweenRounds ? ` · Rest ${b.restSecBetweenRounds}s between rounds` : "";
+              const rows = (b.exercises || [])
+                .map((ex) => {
+                  const targetParts = [];
+                  if (ex.targetReps != null) targetParts.push(`${ex.targetReps} reps`);
+                  else if (ex.targetHoldSec != null) targetParts.push(`${ex.targetHoldSec}s`);
+                  if (ex.loadKg != null) targetParts.push(ex.loadKg > 0 ? `+${ex.loadKg} kg` : `${ex.loadKg} kg`);
+                  if (ex.targetRir != null) targetParts.push(`RIR ${ex.targetRir}`);
+                  return `<div class="coach-block-ex-row">
+                    <b>${escapeHtml(ex.name)}</b>
+                    <span class="help">${escapeHtml(targetParts.join(" · ") || ex.dose || "")}</span>
+                  </div>`;
+                })
+                .join("");
+              return `<div class="coach-block-card">
+                <div class="coach-block-head">
+                  <strong>${escapeHtml(b.name)}</strong>
+                  <span class="spec-badge">Round 1 of ${b.rounds} · ${escapeHtml(roundsLbl)}${escapeHtml(restLbl)}</span>
+                </div>
+                <div class="coach-block-exercises">${rows}</div>
+              </div>`;
+            })
+            .join("")}
+        </div>`;
+      })()}
 
       <div class="metro-track" role="group" aria-label="Workout stations">
         ${currentStations
@@ -4790,11 +4946,30 @@ function startLiveSession() {
   if (viewerDialog?.open) viewerDialog.close();
   if (cmdkDialog?.open) cmdkDialog.close();
   const session = getAdaptiveSession();
-  const exercises = session.blocks.flatMap((b, i) =>
-    includedBlocks[i] === false
-      ? []
-      : b.exercises.map((e) => ({ ...e, block: blockLabels[i], idx: i })),
-  );
+  const exercises = session.blocks.flatMap((b, i) => {
+    if (includedBlocks[i] === false) return [];
+    if (b?.isCoachBlock) {
+      const roundsCount = Math.max(1, Number(b.rounds) || 1);
+      const out = [];
+      for (let r = 1; r <= roundsCount; r++) {
+        for (const e of b.exercises || []) {
+          out.push({
+            ...e,
+            block: b.name || blockLabels[i] || "Block",
+            blockId: b.id,
+            idx: i,
+            round: r,
+            rounds: roundsCount,
+            restSecBetweenRounds: b.restSecBetweenRounds ?? null,
+            isCoachBlock: true,
+            targetSets: 1,
+          });
+        }
+      }
+      return out;
+    }
+    return b.exercises.map((e) => ({ ...e, block: blockLabels[i], idx: i }));
+  });
   if (!exercises.length) {
     notice("Select at least one block to start training.");
     return;
@@ -6009,7 +6184,26 @@ function renderPlayerScreen() {
   playerDialog.innerHTML = `
     <div class="player-top">
       <div>
-        <span class="micro">Action Mode · Block 0${e.idx + 1} / ${e.block}${e.superset ? ` · Superset ${e.superset} · Round ${e.round}/${e.rounds}` : ""}</span>
+        <span class="micro">Action Mode · Block 0${e.idx + 1} / ${e.block}${e.isCoachBlock ? ` · Round ${e.round} of ${e.rounds}` : e.superset ? ` · Superset ${e.superset} · Round ${e.round}/${e.rounds}` : ""}</span>
+        ${
+          e.isCoachBlock
+            ? `<div class="player-round-ticks" aria-label="Block round progress">
+                ${Array.from({ length: e.rounds || 1 }, (_, rIdx) => {
+                  const rNum = rIdx + 1;
+                  const blockStepsForRound = a.exercises
+                    .map((ex, stepIdx) => ({ ex, stepIdx }))
+                    .filter(({ ex }) => ex.idx === e.idx && ex.round === rNum);
+                  const roundDone =
+                    blockStepsForRound.length > 0 &&
+                    blockStepsForRound.every(({ stepIdx }) => a.setsByIdx[stepIdx]?.some((s) => s.logged));
+                  const glyph = roundDone ? "✓" : rNum === e.round ? "●" : "○";
+                  const cls = roundDone ? "done" : rNum === e.round ? "active" : "";
+                  return `<span class="round-tick ${cls}">Round ${rNum} ${glyph}</span>`;
+                }).join("")}
+                ${e.restSecBetweenRounds ? `<span class="spec-badge">Rest ${e.restSecBetweenRounds}s between rounds</span>` : ""}
+              </div>`
+            : ""
+        }
         <h1 id="player-title" tabindex="-1" style="margin:4px 0 2px;">${escapeHtml(e.name)}</h1>
         <span class="help">Station ${a.i + 1} of ${a.exercises.length} · ${escapeHtml(e.gear)}${prevStr ? ` · Last best: ${escapeHtml(prevStr)}` : ""}</span>
         ${fingerSpecsMarkup(e)}
@@ -6123,7 +6317,7 @@ function renderPlayerScreen() {
 
     <div class="dialog-actions">
       ${a.i > 0 ? `<button type="button" class="ghost-btn icon-only-ctrl" data-action="player-prev" aria-label="Previous station" title="Previous station">${icon("chevronLeft", 17)}<span class="sr">Previous</span></button>` : ""}
-      <button type="button" class="neutral" data-action="skip-block">${icon("skip", 13)} Skip ${escapeHtml(blockShort[e.idx] || "block")}</button>
+      <button type="button" class="neutral" data-action="skip-block">${icon("skip", 13)} ${e.isCoachBlock ? `Finish ${escapeHtml(e.block)} early` : `Skip ${escapeHtml(blockShort[e.idx] || "block")}`}</button>
       <button type="button" class="primary ${last ? "" : "icon-only-ctrl"}" data-action="player-next" aria-label="${last ? "Finish and debrief" : "Next station"}" title="${last ? "Finish & debrief" : "Next station"}">${renderPlayerNextInnerHTML(last)}</button>
     </div>
     <span class="sr" role="status" id="player-timer-status"></span>`;
@@ -7734,9 +7928,37 @@ playerDialog.addEventListener("click", async (ev) => {
     renderDebriefScreen();
   } else if (action === "save-debrief") {
     const exercisesPayload = [];
+    const groupedCoachEx = new Map();
     a.exercises.forEach((ex, idx) => {
       const logged = a.setsByIdx[idx].filter((s) => s.logged);
-      if (logged.length) {
+      if (!logged.length) return;
+      const mappedSets = logged.map(({ reps, holdSec, loadKg, rpe, quality }) => ({
+        reps,
+        holdSec,
+        loadKg,
+        rpe,
+        quality,
+      }));
+      if (ex.isCoachBlock) {
+        const key = `${ex.idx}:${ex.id}`;
+        const existing = groupedCoachEx.get(key);
+        if (existing) {
+          existing.sets.push(...mappedSets);
+        } else {
+          const entry = {
+            id: ex.id,
+            name: ex.name,
+            pattern: ex.pattern,
+            blockIdx: ex.idx,
+            blockName: ex.block,
+            loadEquipment: ex.loadEquipment || null,
+            availableLoadsKg: Array.isArray(ex.availableLoadsKg) ? ex.availableLoadsKg : null,
+            sets: mappedSets,
+          };
+          groupedCoachEx.set(key, entry);
+          exercisesPayload.push(entry);
+        }
+      } else {
         exercisesPayload.push({
           id: ex.id,
           name: ex.name,
@@ -7745,21 +7967,45 @@ playerDialog.addEventListener("click", async (ev) => {
           blockName: ex.block,
           loadEquipment: ex.loadEquipment || null,
           availableLoadsKg: Array.isArray(ex.availableLoadsKg) ? ex.availableLoadsKg : null,
-          sets: logged.map(({ reps, holdSec, loadKg, rpe, quality }) => ({
-            reps,
-            holdSec,
-            loadKg,
-            rpe,
-            quality,
-          })),
+          sets: mappedSets,
         });
       }
     });
 
+    const coachBlocks = Array.isArray(a.session?.blocks)
+      ? a.session.blocks.filter((b) => b?.isCoachBlock)
+      : [];
+    const blocksCompleted = coachBlocks.length > 0
+      ? a.session.blocks
+          .map((b, bIdx) => {
+            if (!b?.isCoachBlock) return null;
+            const completedRoundNums = new Set();
+            a.exercises.forEach((ex, exIdx) => {
+              if (ex.idx === bIdx && ex.round != null && a.setsByIdx[exIdx]?.some((s) => s.logged)) {
+                completedRoundNums.add(ex.round);
+              }
+            });
+            return {
+              blockName: b.name,
+              plannedRounds: b.rounds || 1,
+              completedRounds: completedRoundNums.size,
+              ...(b.restSecBetweenRounds != null ? { restSecBetweenRounds: b.restSecBetweenRounds } : {}),
+            };
+          })
+          .filter(Boolean)
+      : undefined;
+
+    const orchSess = a.session.orchestratedSession;
     const payload = {
       id: a.sessionId || String(a.startedAt || Date.now()),
       plan: a.session.planId,
-      ...(a.session.orchestratedSession?.title ? { title: a.session.orchestratedSession.title } : {}),
+      ...(orchSess?.title ? { title: orchSess.title } : {}),
+      ...(orchSess ? {
+        completionSource: "planned_session",
+        plannedDate: orchSess.date,
+        plannedSessionId: orchSess.id || `fw-${orchSess.date}`,
+      } : {}),
+      ...(blocksCompleted ? { blocksCompleted } : {}),
       climbFocus: a.session.climbFocus || "full",
       variantId: a.session.variantId,
       effortId: a.session.effortId,

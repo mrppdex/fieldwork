@@ -14,8 +14,10 @@ import {
   migrateState,
   createDefaultProfile,
   materializePlannedMicrocycle,
+  normalizeCoachScheduleBlocks,
   filterEffectiveMemories,
 } from "./adaptive.mjs";
+import { normalizeFieldworkSessionToLoadEvent } from "./coach/crossApp.mjs";
 import { getExercisePrescription } from "./engine.mjs";
 
 test("Gemini provider normalization, tool-call formatting, and generateContent roundtrip", async () => {
@@ -237,6 +239,77 @@ test("DeepSeek BYOK and local deterministic fallback work in runCoachTurn withou
   assert.equal(localTurn.mode, "local");
   assert.equal(localTurn.reply.includes("[Sztab:"), false);
   assert.ok(localTurn.reply.includes("Week"));
+});
+
+test("normalizeCoachScheduleBlocks supports explicit blocks (circuit + straight-set) and fw-2026-12-15 stopgap grouping", () => {
+  const explicit = normalizeCoachScheduleBlocks({
+    blocks: [
+      {
+        id: "b-circuit",
+        name: "Upper Circuit",
+        rounds: 3,
+        restSecBetweenRounds: 90,
+        exercises: [
+          { exerciseId: "pullup-weighted", reps: 6, loadKg: 15, rirTarget: 2 },
+          { exerciseId: "bar-dip", reps: 10, rirTarget: 2 },
+        ],
+      },
+      {
+        id: "b-straight",
+        name: "Straight Set Core",
+        rounds: 4,
+        restSecBetweenRounds: 60,
+        exercises: [{ exerciseId: "hanging-knee-to-bar", reps: 12, rirTarget: 1 }],
+      },
+    ],
+  });
+  assert.equal(explicit.length, 2);
+  assert.equal(explicit[0].rounds, 3);
+  assert.equal(explicit[0].restSecBetweenRounds, 90);
+  assert.equal(explicit[0].exercises.length, 2);
+  assert.equal(explicit[1].rounds, 4);
+  assert.equal(explicit[1].exercises.length, 1);
+
+  const stopgap = normalizeCoachScheduleBlocks({
+    exercisePrescriptions: [
+      { exerciseId: "pullup-weighted", blockName: "Strength", sets: 3, reps: 5, loadKg: 20 },
+      { exerciseId: "bar-dip", blockName: "Strength", sets: 3, reps: 8 },
+      { exerciseId: "kb-rdl", blockName: "Accessory", sets: 2, reps: 10, loadKg: 24 },
+      { exerciseId: "forearm-plank", blockName: "Accessory", sets: 4, holdSec: 45 },
+    ],
+  });
+  assert.equal(stopgap.length, 3);
+  assert.equal(stopgap[0].rounds, 3);
+  assert.equal(stopgap[0].exercises.length, 2);
+  assert.equal(stopgap[1].rounds, 2);
+  assert.equal(stopgap[1].exercises.length, 1);
+  assert.equal(stopgap[2].rounds, 4);
+  assert.equal(stopgap[2].exercises.length, 1);
+});
+
+test("normalizeFieldworkSessionToLoadEvent preserves planned slot linking metadata and blocksCompleted", () => {
+  const ev = normalizeFieldworkSessionToLoadEvent(
+    {
+      id: "sess-planned-1",
+      date: Date.UTC(2026, 11, 15, 10, 0, 0),
+      seconds: 2100,
+      plan: "cali",
+      title: "Upper Strength & Core",
+      completionSource: "planned_session",
+      plannedDate: "2026-12-15",
+      plannedSessionId: "fw-2026-12-15",
+      blocksCompleted: [{ blockName: "Upper Circuit", plannedRounds: 3, completedRounds: 2, restSecBetweenRounds: 90 }],
+      sessionRpe: 8,
+    },
+    {},
+  );
+  assert.ok(ev.summary.includes("Upper Strength & Core"));
+  assert.equal(ev.metadata.title, "Upper Strength & Core");
+  assert.equal(ev.metadata.completionSource, "planned_session");
+  assert.equal(ev.metadata.plannedDate, "2026-12-15");
+  assert.equal(ev.metadata.plannedSessionId, "fw-2026-12-15");
+  assert.equal(ev.metadata.blocksCompleted.length, 1);
+  assert.equal(ev.metadata.blocksCompleted[0].completedRounds, 2);
 });
 
 test("migrateState preserves description, exercises, exerciseIds, and exercisePrescriptions on orchestratedSchedule (#89)", () => {

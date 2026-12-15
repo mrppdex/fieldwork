@@ -5525,4 +5525,68 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       app.cleanup();
     }
   });
+
+  it('plays coach blocks by round, records completedRounds on early finish, and links planned_session metadata', async () => {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: { plan: 'cali', minutes: 40, gear: ['bar'] },
+      adaptiveState: {
+        profile: { equipment: ['bar'], climbingGrade: '7a' },
+        orchestratedSchedule: {
+          [todayIso]: {
+            id: `fw-${todayIso}-blocks`,
+            date: todayIso,
+            planId: 'cali',
+            minutes: 40,
+            origin: 'coach',
+            orchestratedBy: 'mcp',
+            title: 'MCP Block Circuit',
+            blocks: [
+              {
+                id: 'blk-1',
+                name: 'Upper Block',
+                rounds: 3,
+                restSecBetweenRounds: 90,
+                exercises: [
+                  { exerciseId: 'pullup-weighted', reps: 6, rirTarget: 2 },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    });
+    try {
+      const todayText = app.main.textContent || '';
+      assert.match(todayText, /Round 1 of 3/);
+      assert.match(todayText, /Rest 90s between rounds/);
+
+      app.main.querySelector('[data-action="start"]')?.click();
+      assert.match(app.playerDialog.textContent || '', /Round 1 of 3/);
+      assert.match(app.playerDialog.textContent || '', /Round 1 ●/);
+
+      app.playerDialog.querySelector('[data-log-set]')?.click();
+      app.playerDialog.querySelector('[data-action="player-next"]')?.click();
+      assert.match(app.playerDialog.textContent || '', /Round 2 of 3/);
+
+      app.playerDialog.querySelector('[data-log-set]')?.click();
+      app.playerDialog.querySelector('[data-action="skip-block"]')?.click();
+      app.playerDialog.querySelector('[data-action="save-debrief"]')?.click();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+
+      const saved = JSON.parse(app.store.get('fieldwork.adaptive.v2') || '{}');
+      const sess = saved.sessions?.[0];
+      assert.ok(sess, 'expected saved session');
+      assert.equal(sess.completionSource, 'planned_session');
+      assert.equal(sess.plannedDate, todayIso);
+      assert.equal(sess.plannedSessionId, `fw-${todayIso}-blocks`);
+      assert.equal(sess.title, 'MCP Block Circuit');
+      assert.equal(sess.blocksCompleted?.[0]?.plannedRounds, 3);
+      assert.equal(sess.blocksCompleted?.[0]?.completedRounds, 2);
+      assert.equal(sess.exercises?.[0]?.sets?.length, 2, 'only 2 completed rounds should be recorded');
+    } finally {
+      app.cleanup();
+    }
+  });
 });

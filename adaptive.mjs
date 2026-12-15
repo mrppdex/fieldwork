@@ -737,6 +737,30 @@ function normalizeSessionEntry(entry, index = 0) {
   if (cv != null && cv >= 0) {
     normalized.conditioningVolume = Math.round(cv);
   }
+  if (typeof entry.completionSource === 'string' && entry.completionSource.trim()) {
+    normalized.completionSource = entry.completionSource.trim();
+  }
+  if (typeof entry.plannedDate === 'string' && entry.plannedDate.trim()) {
+    normalized.plannedDate = entry.plannedDate.trim();
+  }
+  if (typeof entry.plannedSessionId === 'string' && entry.plannedSessionId.trim()) {
+    normalized.plannedSessionId = entry.plannedSessionId.trim();
+  }
+  if (typeof entry.title === 'string' && entry.title.trim()) {
+    normalized.title = entry.title.trim();
+  }
+  if (Array.isArray(entry.blocksCompleted) && entry.blocksCompleted.length > 0) {
+    normalized.blocksCompleted = entry.blocksCompleted
+      .filter(b => b && typeof b === 'object' && !Array.isArray(b))
+      .map(b => ({
+        blockName: typeof b.blockName === 'string' && b.blockName.trim() ? b.blockName.trim() : 'Block',
+        plannedRounds: Math.max(1, Math.round(finiteNum(b.plannedRounds, 1))),
+        completedRounds: Math.max(0, Math.round(finiteNum(b.completedRounds, 0))),
+        ...(b.restSecBetweenRounds != null && Number.isFinite(Number(b.restSecBetweenRounds))
+          ? { restSecBetweenRounds: Math.max(0, Math.round(Number(b.restSecBetweenRounds))) }
+          : {}),
+      }));
+  }
   return normalized;
 }
 
@@ -1597,6 +1621,84 @@ export function filterEffectiveMemories(localMem = [], deletedIdsOrShared = [], 
   return [...byId.values()];
 }
 
+export function normalizeCoachScheduleBlocks(entry) {
+  if (!entry || typeof entry !== 'object') return [];
+  const normalizeEx = (ex) => {
+    if (!ex || typeof ex !== 'object') return null;
+    const exerciseId = typeof ex.exerciseId === 'string' && ex.exerciseId.trim()
+      ? ex.exerciseId.trim()
+      : (typeof ex.id === 'string' && ex.id.trim() ? ex.id.trim() : '');
+    if (!exerciseId) return null;
+    const out = { exerciseId };
+    if (typeof ex.name === 'string' && ex.name.trim()) out.name = ex.name.trim();
+    if (ex.reps != null && Number.isFinite(Number(ex.reps))) out.reps = Math.max(1, Math.round(Number(ex.reps)));
+    if (ex.holdSec != null && Number.isFinite(Number(ex.holdSec))) out.holdSec = Math.max(1, Math.round(Number(ex.holdSec)));
+    if (ex.loadKg !== undefined && ex.loadKg !== null && Number.isFinite(Number(ex.loadKg))) out.loadKg = Number(ex.loadKg);
+    if (ex.rirTarget !== undefined && ex.rirTarget !== null && Number.isFinite(Number(ex.rirTarget))) out.rirTarget = Number(ex.rirTarget);
+    if (ex.restSec != null && Number.isFinite(Number(ex.restSec))) out.restSec = clamp(Math.round(Number(ex.restSec)), 0, 600);
+    if (typeof ex.notes === 'string' && ex.notes.trim()) out.notes = ex.notes.trim();
+    return out;
+  };
+
+  if (Array.isArray(entry.blocks) && entry.blocks.length > 0) {
+    const out = [];
+    for (let i = 0; i < entry.blocks.length; i++) {
+      const b = entry.blocks[i];
+      if (!b || typeof b !== 'object') continue;
+      const exercises = Array.isArray(b.exercises) ? b.exercises.map(normalizeEx).filter(Boolean) : [];
+      if (exercises.length === 0) continue;
+      const block = {
+        id: typeof b.id === 'string' && b.id.trim() ? b.id.trim() : `block-${out.length + 1}`,
+        name: typeof b.name === 'string' && b.name.trim() ? b.name.trim() : `Block ${out.length + 1}`,
+        rounds: clamp(Math.round(finiteNum(b.rounds, 1)), 1, 20),
+        ...(b.restSecBetweenRounds != null && Number.isFinite(Number(b.restSecBetweenRounds))
+          ? { restSecBetweenRounds: clamp(Math.round(Number(b.restSecBetweenRounds)), 0, 600) }
+          : {}),
+        exercises,
+      };
+      out.push(block);
+    }
+    if (out.length > 0) return out;
+  }
+
+  if (Array.isArray(entry.exercisePrescriptions) && entry.exercisePrescriptions.length > 0) {
+    const out = [];
+    for (const rx of entry.exercisePrescriptions) {
+      const ex = normalizeEx(rx);
+      if (!ex) continue;
+      const rounds = clamp(Math.round(finiteNum(rx.blockRounds ?? rx.sets, 1)), 1, 20);
+      const blockName = typeof rx.blockName === 'string' && rx.blockName.trim()
+        ? rx.blockName.trim()
+        : (ex.name || ex.exerciseId);
+      const restSecBetweenRounds = rx.restSecBetweenRounds != null && Number.isFinite(Number(rx.restSecBetweenRounds))
+        ? clamp(Math.round(Number(rx.restSecBetweenRounds)), 0, 600)
+        : undefined;
+      const prev = out[out.length - 1];
+      if (
+        prev &&
+        typeof rx.blockName === 'string' &&
+        rx.blockName.trim() &&
+        prev.name === blockName &&
+        prev.rounds === rounds &&
+        prev.restSecBetweenRounds === restSecBetweenRounds
+      ) {
+        prev.exercises.push(ex);
+      } else {
+        out.push({
+          id: `block-${out.length + 1}`,
+          name: blockName,
+          rounds,
+          ...(restSecBetweenRounds !== undefined ? { restSecBetweenRounds } : {}),
+          exercises: [ex],
+        });
+      }
+    }
+    return out;
+  }
+
+  return [];
+}
+
 function sanitizeScheduleEntry(dateKey, entry, fallbackMinutes = 30) {
   const rawPlan = entry.planId === 'fingers' ? 'climb' : entry.planId;
   const planId = VALID_PLAN_IDS.has(rawPlan) ? rawPlan : 'cali';
@@ -1616,8 +1718,13 @@ function sanitizeScheduleEntry(dateKey, entry, fallbackMinutes = 30) {
           exerciseId: rx.exerciseId.trim(),
           ...(typeof rx.name === 'string' && rx.name.trim() ? { name: rx.name.trim() } : {}),
           ...(Number.isFinite(Number(rx.sets)) ? { sets: Math.max(1, Math.round(Number(rx.sets))) } : {}),
+          ...(Number.isFinite(Number(rx.blockRounds)) ? { blockRounds: clamp(Math.round(Number(rx.blockRounds)), 1, 20) } : {}),
+          ...(rx.restSecBetweenRounds != null && Number.isFinite(Number(rx.restSecBetweenRounds))
+            ? { restSecBetweenRounds: clamp(Math.round(Number(rx.restSecBetweenRounds)), 0, 600) }
+            : {}),
           ...(Number.isFinite(Number(rx.reps)) ? { reps: Math.max(1, Math.round(Number(rx.reps))) } : {}),
           ...(Number.isFinite(Number(rx.holdSec)) ? { holdSec: Number(rx.holdSec) } : {}),
+          ...(rx.restSec != null && Number.isFinite(Number(rx.restSec)) ? { restSec: clamp(Math.round(Number(rx.restSec)), 0, 600) } : {}),
           ...(rx.loadKg !== undefined && rx.loadKg !== null && Number.isFinite(Number(rx.loadKg))
             ? { loadKg: Number(rx.loadKg) }
             : {}),
@@ -1642,7 +1749,10 @@ function sanitizeScheduleEntry(dateKey, entry, fallbackMinutes = 30) {
     ? entry.equipmentRationale.trim()
     : undefined;
   const trackId = typeof entry.trackId === 'string' && entry.trackId.trim() ? entry.trackId.trim() : undefined;
-  const blocks = Array.isArray(entry.blocks) ? entry.blocks : undefined;
+  const normalizedBlocks = Array.isArray(entry.blocks) && entry.blocks.length > 0
+    ? normalizeCoachScheduleBlocks({ blocks: entry.blocks })
+    : undefined;
+  const blocks = normalizedBlocks && normalizedBlocks.length > 0 ? normalizedBlocks : undefined;
   const subSessionsRaw = Array.isArray(entry.sessions)
     ? entry.sessions
     : Array.isArray(entry.scheduleSessions)
