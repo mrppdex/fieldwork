@@ -6,6 +6,7 @@ import { GLTFLoader } from './vendor/three/GLTFLoader.js';
 import { clone as cloneSkinned } from './vendor/three/SkeletonUtils.js';
 import { demoSVG, getDemoMotion } from './demos.mjs';
 import { MOTIONS_3D, MOTIONS_3D_VERSION } from './motions3d.mjs';
+import { MOCAP_MOTIONS_3D } from './mocap-exercises.mjs';
 import {
   BOARD_HOLD_SPECS, captureMixamoRest, computeDumbbellBasis, computeThreeCameraDist,
   curlMixamoFingers, demoMotion3D, getBenchPadSpecs, getBoxSpecs, getExerciseGripProfile,
@@ -15,9 +16,12 @@ import {
 const progressions = ['strict-pull-up', 'tempo-push-up', 'split-squat', 'hardstyle-plank'];
 const ids = readFileSync(new URL('./motion-ids.txt', import.meta.url), 'utf8')
   .trim().split('\n').map(line => line.split(' — ')[0]);
+const mocapIds = Object.keys(MOCAP_MOTIONS_3D);
+const allMotions3D = { ...MOTIONS_3D, ...MOCAP_MOTIONS_3D };
+const allIds = [...ids, ...mocapIds];
 
 test('all demos have moving, finite, non-planar joints, including the hand closeup', () => {
-  for (const id of new Set([...ids, ...progressions])) {
+  for (const id of new Set([...allIds, ...progressions])) {
     const motion = demoMotion3D(id);
     const start = motion.at(0);
     const base = (motion.fingers ? start.flat(2) : start.flat()).map((p, _, pts) => p.map((v, i) => v - pts[0][i]));
@@ -224,10 +228,11 @@ test('every motion-ids.txt exercise mounts a valid 3D scene and all Beastmaker h
   }
 });
 
-test('MOTIONS_3D metadata covers all 149 exercises with distinct frames and mid-cycle fidelity in demoMotion3D', () => {
+test('MOTIONS_3D metadata covers all 149 built-in + 10 mocap exercises with distinct frames and mid-cycle fidelity in demoMotion3D', () => {
   assert.equal(typeof MOTIONS_3D_VERSION, 'string');
   assert.ok(MOTIONS_3D_VERSION.length > 0);
   assert.equal(Object.keys(MOTIONS_3D).length, ids.length);
+  assert.equal(mocapIds.length, 10);
 
   const unpack = frame => {
     const j = frame.j;
@@ -242,8 +247,8 @@ test('MOTIONS_3D metadata covers all 149 exercises with distinct frames and mid-
     }
   };
 
-  for (const id of ids) {
-    const raw = MOTIONS_3D[id];
+  for (const id of allIds) {
+    const raw = allMotions3D[id];
     assert.ok(raw, `MOTIONS_3D missing ${id}`);
     assert.ok(Array.isArray(raw.times) && raw.times.length >= 2, id);
     assert.ok(Array.isArray(raw.frames) && raw.frames.length === raw.times.length, id);
@@ -282,12 +287,12 @@ test('anatomical bone lengths, floor clearance, off-floor Beastmaker hangs, and 
     [3, 0, 3, 1], [3, 1, 3, 2], [3, 2, 3, 3],
   ];
 
-  for (const id of ids) {
-    const raw = MOTIONS_3D[id];
+  for (const id of allIds) {
+    const raw = allMotions3D[id];
     const motion = demoMotion3D(id);
     const halfCount = raw.alternate ? 2 : 1;
 
-    if (id === 'forearm-release') {
+    if (raw.fingers) {
       const ts = Array.from({ length: 161 }, (_, i) => motion.seconds * i / 160);
       for (let i = 0; i < raw.times.length - 1; i++) {
         ts.push(motion.seconds * (raw.times[i] + raw.times[i + 1]) / 2);
@@ -347,8 +352,8 @@ test('no spine twists, crossed limbs, elbow-in-torso clipping, loop-wrap telepor
     return dist(p, [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t]);
   };
 
-  for (const id of ids) {
-    const raw = MOTIONS_3D[id];
+  for (const id of allIds) {
+    const raw = allMotions3D[id];
     if (raw.fingers) continue;
 
     // 1. Loop-wrap continuity for cyclic non-alternating tracks
@@ -1481,10 +1486,10 @@ test('Tier 5 adversarial guardrail: all 177 3D tracks maintain minAnkleDeg >= 38
     return Math.acos(Math.max(-1, Math.min(1, cos))) * 180 / Math.PI;
   };
   let trackCount = 0;
-  for (const id of ids) {
-    const raw = MOTIONS_3D[id];
+  for (const id of allIds) {
+    const raw = allMotions3D[id];
     const halves = raw.alternate ? 2 : 1;
-    trackCount += halves;
+    if (!MOCAP_MOTIONS_3D[id]) trackCount += halves;
     if (raw.fingers) continue;
     const motion = demoMotion3D(id);
     for (let h = 0; h < halves; h++) {
@@ -1522,7 +1527,7 @@ test('Mixamo GLB joint alignment, finger curl, and grip-profile coverage across 
   const va = new THREE.Vector3();
   const vb = new THREE.Vector3();
 
-  for (const id of ids) {
+  for (const id of allIds) {
     const mot = demoMotion3D(id);
     const prof = getExerciseGripProfile(id, mot.still, null, false);
     assert.ok(Array.isArray(prof.Left?.fingerCurl) && prof.Left.fingerCurl.length === 4, `${id} missing Left gripProfile`);
@@ -1588,6 +1593,8 @@ test('Mixamo GLB joint alignment, finger curl, and grip-profile coverage across 
       }
     }
   }
+  assert.ok(getExerciseGripProfile('pallof-press', demoMotion3D('pallof-press').still, null, false).Left.fingerCurl[0] > 0.7);
+  assert.ok(getExerciseGripProfile('band-external-rotation', demoMotion3D('band-external-rotation').still, null, false).Right.fingerCurl[0] > 0.7);
 });
 
 test('Mixamo GLB SkinnedMesh surface clearance and active grip contact', async () => {
@@ -1626,7 +1633,7 @@ test('Mixamo GLB SkinnedMesh surface clearance and active grip contact', async (
 
   let pinchChecked = 0;
 
-  for (const id of ids) {
+  for (const id of allIds) {
     const mot = demoMotion3D(id);
     if (mot.fingers) continue;
     const benchPads = getBenchPadSpecs(id);
@@ -1968,6 +1975,43 @@ test('WebGL proxy drawScene parity for added props, fixed bench angles, and alt 
     assert.ok(bandCount >= 3, 'band-row band segments missing');
     cleanup();
   }
+  for (const id of ['tibialis-raise', 'bent-knee-soleus-hold']) {
+    const { draws, cleanup } = mountStatic(id);
+    const hasWall = draws.some(({ center: [x, y], radii: [rx, ry, rz], vertexCount }) =>
+      vertexCount === 36 && x === -62 && y === 79 && rx === 3 && ry === 79 && rz === 43);
+    assert.ok(hasWall, `wall missing for ${id}`);
+    cleanup();
+  }
+  for (const id of ['banded-glute-bridge', 'banded-monster-walk']) {
+    const { draws, cleanup } = mountStatic(id);
+    const hasBand = draws.some(({ radii: [rx], color }) => rx === 1.35 && color[0] > 0.7);
+    assert.ok(hasBand, `mini-band missing for ${id}`);
+    cleanup();
+  }
+  {
+    const { draws, cleanup } = mountStatic('pallof-press');
+    const hasPost = draws.some(({ center: [x, y, z], radii: [rx, ry, rz], vertexCount }) =>
+      vertexCount === 36 && x === 18 && y === 65 && z === -48 && rx === 2.5 && ry === 65 && rz === 2.5);
+    const hasBand = draws.some(({ radii: [rx], color }) => rx === 1.25 && color[0] > 0.7);
+    assert.ok(hasPost && hasBand, 'pallof-press anchor post or band missing');
+    cleanup();
+  }
+  {
+    const { draws, cleanup } = mountStatic('band-external-rotation');
+    const hasPost = draws.some(({ center: [x, y, z], radii: [rx, ry, rz], vertexCount }) =>
+      vertexCount === 36 && x === 46 && y === 60 && z === 18 && rx === 2.5 && ry === 60 && rz === 2.5);
+    const hasBand = draws.some(({ radii: [rx], color }) => rx === 1.25 && color[0] > 0.7);
+    assert.ok(hasPost && hasBand, 'band-external-rotation anchor post or band missing');
+    cleanup();
+  }
+  {
+    const { draws, cleanup } = mountStatic('wrist-extensor-curl');
+    const bars = draws.filter(({ radii: [rx], vertexCount }) => vertexCount === 36 && rx === 2.6);
+    const bells = draws.filter(({ radii: [rx, ry, rz], vertexCount }) =>
+      vertexCount === 36 && rx === 5.2 && ry === 5.2 && rz === 3.0);
+    assert.ok(bars.length >= 2 && bells.length >= 4, 'wrist-extensor-curl dumbbell bar/weights missing');
+    cleanup();
+  }
   for (const id of ['kb-swing', 'kb-goblet-squat', 'kb-rdl', 'kb-row']) {
     const { draws, cleanup } = mountStatic(id);
     const hasBell = draws.some(({ radii: [rx, ry, rz], vertexCount }) =>
@@ -2189,7 +2233,7 @@ test('all 149 demos fit inside Three.js camera NDC bounds at initial orbit and f
   const hs = demoMotion3D('handstand-step');
   assert.ok(computeThreeCameraDist('handstand-step', hs) > 3.7);
 
-  for (const id of ids) {
+  for (const id of allIds) {
     const mot = demoMotion3D(id);
     const dist = computeThreeCameraDist(id, mot, 640 / 384, 36);
     const { yaw, pitch } = getInitialOrbit(id);

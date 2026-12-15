@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { buildSession, climbingGrades, DEFAULT_EQUIPMENT_INVENTORY, effortLevels, equipment, fingerWorkouts, getAvailableLoads, getExerciseById, getExerciseCatalog, getExercisePrescription, getFingerHoldMeta, plans, sessionVariants } from "./engine.mjs";
+import { buildSession, climbingGrades, DEFAULT_EQUIPMENT_INVENTORY, effortLevels, equipment, fingerWorkouts, getAvailableLoads, getExerciseById, getExerciseCatalog, getExercisePrescription, getFingerHoldMeta, plans, sessionVariants, snapLoadToInventory, WEIGHTED_EXERCISE_SPECS } from "./engine.mjs";
+import { MOCAP_EXERCISES as __MOCAP } from './mocap-exercises.mjs';
+const __EXTRA_IDS = Object.keys(__MOCAP);
+const __EXTRA = __EXTRA_IDS.length;
+
 
 const variantIds = sessionVariants.map(({ id }) => id);
 const settings = variantIds.flatMap(variant => effortLevels.map(({ id }) => [variant, id]));
@@ -393,10 +397,11 @@ test("getExerciseCatalog and getExerciseById expose every movement in motion-ids
     .trim()
     .split("\n")
     .map((line) => line.split(" — ")[0])
+    .concat(__EXTRA_IDS)
     .sort();
   const catalog = getExerciseCatalog();
   assert.deepEqual(catalog.map((e) => e.id).sort(), expected);
-  assert.equal(catalog.length, 149);
+  assert.equal(catalog.length, 149 + __EXTRA);
   for (const item of catalog) {
     assert.ok(item.name && item.cue && item.gear);
     const lookedUp = getExerciseById(item.id);
@@ -729,7 +734,7 @@ test("all pinch training exercises mark bothSides: true and intervals.perSide: t
 
 test("catalog and built session exercises carry full exercise metadata without clobbering existing fields", () => {
   const catalog = getExerciseCatalog();
-  assert.equal(catalog.length, 149);
+  assert.equal(catalog.length, 149 + __EXTRA);
   const requiredFields = [
     "difficulty",
     "skillComplexity",
@@ -762,6 +767,59 @@ test("catalog and built session exercises carry full exercise metadata without c
       assert.ok(Number.isInteger(ex.difficulty) && ex.difficulty >= 1 && ex.difficulty <= 10, `${ex.id} difficulty in session`);
       assert.ok(ex.doseEnvelope && typeof ex.doseEnvelope === "object", `${ex.id} doseEnvelope in session`);
       assert.ok(typeof ex.dose === "string" && ex.dose.length > 0, `${ex.id} dose preserved`);
+    }
+  }
+});
+
+test("mocap overlay exercises: catalog, bothSides, weighted wrist-extensor-curl, prescriptions, and plans: [] non-injection", () => {
+  const catalogMap = new Map(getExerciseCatalog().map(item => [item.id, item]));
+  const expectedBothSides = {
+    "tibialis-raise": false,
+    "single-leg-calf-hold": true,
+    "bent-knee-soleus-hold": false,
+    "pallof-press": true,
+    "banded-glute-bridge": false,
+    "prone-y-raise": false,
+    "band-external-rotation": true,
+    "banded-monster-walk": false,
+    "alternate-leg-bound": true,
+    "wrist-extensor-curl": true,
+  };
+
+  assert.equal(__EXTRA_IDS.length, 10);
+  for (const id of __EXTRA_IDS) {
+    const ex = __MOCAP[id];
+    const item = catalogMap.get(id);
+    assert.ok(item, `${id} missing from getExerciseCatalog()`);
+    assert.equal(getExerciseById(id)?.id, id);
+    assert.equal(item.bothSides, expectedBothSides[id], `${id} catalog bothSides mismatch`);
+
+    const rx = getExercisePrescription(id, 180);
+    assert.ok(rx, `${id} prescription missing`);
+    assert.equal(rx.bothSides, expectedBothSides[id], `${id} rx.bothSides mismatch`);
+    assert.equal(rx.intervals.perSide, expectedBothSides[id], `${id} intervals.perSide mismatch`);
+    assert.equal(rx.intervals.workSec, ex.dose.effortSec, `${id} workSec mismatch`);
+    assert.equal(rx.intervals.restSec, ex.dose.restSec, `${id} restSec mismatch`);
+    assert.ok(rx.intervals.sets >= 1 && rx.intervals.sets <= ex.dose.maxSets, `${id} sets out of range`);
+    assert.ok(typeof rx.dose === "string" && rx.dose.includes(ex.dose.label), `${id} dose label missing`);
+  }
+
+  // wrist-extensor-curl weighted spec & light discrete load snapping
+  const spec = WEIGHTED_EXERCISE_SPECS["wrist-extensor-curl"];
+  assert.ok(spec, "wrist-extensor-curl missing from WEIGHTED_EXERCISE_SPECS");
+  assert.equal(spec.loadEquipment, "dumbbells");
+  assert.equal(spec.pair, false);
+  for (const effort of ["easy", "standard", "hard", "advanced"]) {
+    const snapped = snapLoadToInventory(spec.effortKg[effort], "dumbbells", DEFAULT_EQUIPMENT_INVENTORY, { pair: false });
+    assert.equal(snapped, 5, `expected realistic 5 kg light DB for ${effort} on default inventory`);
+  }
+
+  // plans: [] exercises are NOT auto-injected into default buildSession() sessions
+  for (const { id: planId } of plans) {
+    const built = buildSession(planId, 45, ["bm1000", "bar", "band", "dumbbells", "kettlebells", "plates", "vest", "pulley", "bench", "box"]);
+    const builtIds = new Set(built.flatMap(sec => sec.exercises.map(e => e.id)));
+    for (const id of __EXTRA_IDS) {
+      assert.equal(builtIds.has(id), false, `${id} with plans: [] should not auto-inject into ${planId}`);
     }
   }
 });

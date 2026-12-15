@@ -1077,6 +1077,7 @@ export const WEIGHTED_EXERCISE_SPECS = {
   'db-incline-press': { loadEquipment: 'dumbbells', pair: true, effortKg: { easy: 10, standard: 10, hard: 20, advanced: 20 } },
   'db-chest-supported-row': { loadEquipment: 'dumbbells', pair: true, effortKg: { easy: 10, standard: 10, hard: 20, advanced: 20 } },
   'dumbbell-crunch': { loadEquipment: 'dumbbells', pair: false, effortKg: { easy: 5, standard: 5, hard: 10, advanced: 10 } },
+  'wrist-extensor-curl': { loadEquipment: 'dumbbells', pair: false, effortKg: { easy: 2.5, standard: 5, hard: 5, advanced: 5 } },
   'plate-goblet-squat': { loadEquipment: 'plates', singlePlate: true, effortKg: { easy: 5, standard: 10, hard: 10, advanced: 20 } },
   'plate-halo': { loadEquipment: 'plates', singlePlate: true, effortKg: { easy: 5, standard: 5, hard: 10, advanced: 10 } },
   'plate-sit-up': { loadEquipment: 'plates', singlePlate: true, effortKg: { easy: 5, standard: 10, hard: 10, advanced: 20 } },
@@ -1130,7 +1131,7 @@ function warmupFlowDose(id, slotSec, effortId = 'standard', baseDose) {
   const restSec = 10;
   const workSec = Math.max(15, slotSec - restSec);
   const rawStr = typeof baseDose === 'function' ? baseDose.work : String(baseDose || '');
-  const bothSides = !rawStr.includes('if single-leg') && /per (side|hand)\b/i.test(rawStr);
+  const bothSides = isBilateralText(rawStr);
   if (WARMUP_TIMED_FLOW.has(id)) {
     const secTarget = effortId === 'easy' ? '20 s' : effortId === 'standard' ? '25–30 s' : '30–35 s';
     return {
@@ -1168,7 +1169,7 @@ function block(name, seconds, ids, fixed = {}, board, effortId = 'standard') {
       };
     }
     const prescription = typeof dose === 'function' ? dose(slotSec) : dose;
-    const bothSides = !prescription.includes('if single-leg') && /per (side|hand)\b/.test(prescription);
+    const bothSides = isBilateralText(prescription);
     let intervals;
     if (id === 'bm-ramp-hang') {
       intervals = { mode: 'hang', workSec: 10, restSec: 60, reps: 1, sets: 3, setRestSec: 60, perSide: false };
@@ -1985,7 +1986,7 @@ export function buildSession(planId, minutes, equipmentIds, handstandStage = 'fl
 }
 
 function isBilateralText(text) {
-  return typeof text === 'string' && !text.includes('if single-leg') && /\bper (side|hand|arm)\b/i.test(text);
+  return typeof text === 'string' && !text.includes('if single-leg') && /\bper (side|hand|arm|leg)\b/i.test(text);
 }
 
 const BOX_HEIGHTS_CM = {
@@ -2010,7 +2011,7 @@ const exerciseCatalog = [
       gear: hangDrills.has(id) ? 'Beastmaker 1000' : gear,
       isHang: hangDrills.has(id),
       isProgression: false,
-      bothSides: isBilateralText(doseLabel),
+      bothSides: Boolean(Object.hasOwn(MOCAP_EXERCISES, id) && MOCAP_EXERCISES[id]?.bothSides) || isBilateralText(doseLabel),
       ...(BOX_HEIGHTS_CM[id] ? { boxHeightCm: BOX_HEIGHTS_CM[id] } : {}),
     });
   }),

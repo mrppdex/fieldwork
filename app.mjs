@@ -12,6 +12,7 @@ import {
   fingerWorkouts,
   climbingGrades,
   getExerciseById,
+  getExerciseCatalog,
   getFingerHoldMeta,
   getExercisePrescription,
   decorateExerciseWithLoad,
@@ -3305,6 +3306,33 @@ function libraryItems() {
           }
         }
       }
+    }
+  }
+  if (libraryPlan === "all") {
+    for (const e of getExerciseCatalog()) {
+      if (items.has(e.id)) continue;
+      const blockLabel = e.primaryStimulus === "mobility_skill" ? blockLabels[0] : blockLabels[1];
+      if (libraryBlock !== "all" && blockLabel !== libraryBlock) continue;
+      const prim = e.primaryMuscles || [];
+      const fallbackPlan =
+        prim.includes("forearm_extensors_pronators") || prim.includes("forearm_flexors")
+          ? "climb"
+          : e.bodyRegion === "lower" ||
+              e.primaryStimulus === "plyometric_reactive" ||
+              prim.includes("calves_achilles") ||
+              prim.includes("tibialis_foot")
+            ? "run"
+            : "cali";
+      items.set(e.id, {
+        ...e,
+        dose: e.dose || getExercisePrescription(e.id)?.dose || "",
+        plan: fallbackPlan,
+        plans: new Set(),
+        gears: new Set(e.gear ? [e.gear] : []),
+        blocks: new Set([blockLabel]),
+        exampleEffort: "standard",
+        block: blockLabel,
+      });
     }
   }
   const result = [...items.values()]

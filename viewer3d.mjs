@@ -17,7 +17,7 @@ const unit = v => scale(v, 1 / (Math.hypot(...v) || 1));
 const axes = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
-const prone = new Set(['prone-w-pull', 'prone-t-raise', 'scorpions']);
+const prone = new Set(['prone-w-pull', 'prone-t-raise', 'scorpions', 'prone-y-raise']);
 const stacked = new Set(['side-plank', 'side-lying-hip-abduction', 'open-book']);
 const oblique = new Set(['bear-weight-shift', 'pike-shoulder-tap', 'shadow-boxing']);
 const boardHangs = new Set([
@@ -41,6 +41,7 @@ const supine = new Set([
   'single-leg-bridge', 'dead-bug', 'supine-hamstring-stretch', 'tuck-hollow-hold',
   'hamstring-walkout', 'v-up',
   'supine-side-stretch', 'bicycle-crunch', 'dumbbell-crunch', 'plate-sit-up', 'db-floor-press',
+  'banded-glute-bridge',
 ]);
 
 // Non-enumerable per-frame metadata (pelvis, chest, head, chestForward, prop, propRot)
@@ -311,6 +312,9 @@ export function getWallSpecs(id, alt = false) {
   if (id === 'wall-slides') {
     return [{ pos: [-24, 79, 0], radii: [3, 79, 43], rotZ: 0 }];
   }
+  if (id === 'tibialis-raise' || id === 'bent-knee-soleus-hold') {
+    return [{ pos: [-62, 79, 0], radii: [3, 79, 43], rotZ: 0 }];
+  }
   return [];
 }
 
@@ -447,6 +451,12 @@ function drawScene(draw, id, motion, pose, alt = false) {
       ball(mix(wrist, tip, .7), [11, 15, 5.2], ink, [x, y, axes[2]]);
       for (const finger of fingers) finger.slice(1).forEach((pt, i) => rod(finger[i], pt, 2.7, ink));
       ball(wrist, [3.4, 3.4, 3.4], orange);
+      if (id === 'wrist-extensor-curl' && fingers[2]?.length >= 3) {
+        const c = scale(add(tip, add(fingers[2][1], fingers[2][2])), 1 / 3);
+        rod(add(c, [0, 0, -17]), add(c, [0, 0, 17]), 2.6, rail, 'box');
+        box(add(c, [0, 0, -16]), [5.2, 5.2, 3.0], ink);
+        box(add(c, [0, 0, 16]), [5.2, 5.2, 3.0], ink);
+      }
     }
     return;
   }
@@ -504,7 +514,7 @@ function drawScene(draw, id, motion, pose, alt = false) {
     for (const bx of getBoxSpecs(id, pose, alt)) {
       for (const pt of bx.parts) box(pt.pos, pt.radii, pt.mat === 'rail' ? rail : wood);
     }
-  } else if (wallDrills.has(id) || id === 'wall-lat-stretch' || id === 'wall-slides') {
+  } else if (getWallSpecs(id, alt).length > 0) {
     for (const w of getWallSpecs(id, alt)) {
       box(w.pos, w.radii, wood);
     }
@@ -536,6 +546,16 @@ function drawScene(draw, id, motion, pose, alt = false) {
     const anchor = l => add(mix(l[2], l[3], .55), [1, 0, 0]);
     const band = [arm[2], anchor(leg), anchor(otherLeg), otherArm[2]];
     band.slice(1).forEach((p, i) => rod(band[i], p, 1.25, orange, 'box'));
+  } else if (id === 'banded-glute-bridge' || id === 'banded-monster-walk') {
+    rod(mix(leg[0], leg[1], 0.8), mix(otherLeg[0], otherLeg[1], 0.8), 1.35, orange, 'box');
+  } else if (id === 'pallof-press') {
+    box([18, 65, -48], [2.5, 65, 2.5], rail);
+    box([18, 2, -48], [6, 2, 6], rail);
+    rod([18, 106.6, -45.5], mix(arm[2], otherArm[2], 0.5), 1.25, orange, 'box');
+  } else if (id === 'band-external-rotation') {
+    box([46, 60, 18], [2.5, 60, 2.5], rail);
+    box([46, 2, 18], [6, 2, 6], rail);
+    rod([43.5, 90, 18], arm[2], 1.25, orange, 'box');
   } else if (pinchDrills.has(id)) {
     const grip = extra?.prop ?? pose[4]?.[0];
     if (grip) {
@@ -967,8 +987,11 @@ export function getExerciseGripProfile(id, pose, extra, alt = false) {
     const plate = { fingerCurl: [0.42, 0.45, 0.45, 0.40], thumbPos: 'opposed' };
     return { Left: plate, Right: plate };
   }
-  if (pulleySet.has(id) || id === 'band-row') {
+  if (pulleySet.has(id) || id === 'band-row' || id === 'pallof-press') {
     return { Left: wrapBar, Right: wrapBar };
+  }
+  if (id === 'band-external-rotation') {
+    return { Left: relaxed, Right: wrapBar };
   }
   if (benchGripSet.has(id)) {
     if (id === 'decline-bench-crunch') {
@@ -2089,7 +2112,7 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
       addBox([pt.pos[0] - bx.pos[0], pt.pos[1], pt.pos[2]], pt.radii, pt.mat === 'rail' ? matRail : matWood, null, copenhagenGroup);
     }
     copenhagenGroup.position.x = bx.pos[0] * RIG_SCALE;
-  } else if (wallDrills.has(id) || id === 'wall-lat-stretch' || id === 'wall-slides') {
+  } else if (getWallSpecs(id, false).length > 0) {
     for (const w of getWallSpecs(id, false)) {
       const m = addBox(w.pos, w.radii, matWall);
       if (id === 'wall-lat-stretch') wallLatMesh = m;
@@ -2109,6 +2132,12 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
     addBox([22, 21.5, 0], [3, 21.5, 12], matRail);
   } else if (id === 'calf-roll') {
     addCyl([34, 5.5, -14], [34, 5.5, 14], 5.2, matOrange);
+  } else if (id === 'pallof-press') {
+    addBox([18, 65, -48], [2.5, 65, 2.5], matRail);
+    addBox([18, 2, -48], [6, 2, 6], matRail);
+  } else if (id === 'band-external-rotation') {
+    addBox([46, 60, 18], [2.5, 60, 2.5], matRail);
+    addBox([46, 2, 18], [6, 2, 6], matRail);
   } else if (id === 'pulley-lat-pulldown' || id === 'pulley-cable-row') {
     const pSpec = getPulleySpecs(id);
     for (const u of pSpec.uprights) addBox(u.pos, u.radii, matRail);
@@ -2161,9 +2190,11 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
   } else if (kbSet.has(id)) {
     kbGroup = makeKettlebellGroup();
     scene3.add(kbGroup);
-  } else if (id === 'band-row') {
-    bandSegs = [0, 1, 2].map(() => {
-      const m = new THREE.Mesh(new THREE.CylinderGeometry(1.25 * RIG_SCALE, 1.25 * RIG_SCALE, 1, 10), matOrange);
+  } else if (id === 'band-row' || id === 'banded-glute-bridge' || id === 'banded-monster-walk' || id === 'pallof-press' || id === 'band-external-rotation') {
+    const segCount = id === 'band-row' ? 3 : 1;
+    const rad = (id === 'banded-glute-bridge' || id === 'banded-monster-walk') ? 1.35 : 1.25;
+    bandSegs = Array.from({ length: segCount }, () => {
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(rad * RIG_SCALE, rad * RIG_SCALE, 1, 10), matOrange);
       m.castShadow = true;
       scene3.add(m);
       return m;
@@ -2260,6 +2291,12 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
             putSphere(f[i + 1], 2.6, matInk);
           }
         }
+        if (exId === 'wrist-extensor-curl' && fingers[2]?.length >= 3) {
+          const c = scale(add(palm[1], add(fingers[2][1], fingers[2][2])), 1 / 3);
+          putSeg(add(c, [0, 0, -17]), add(c, [0, 0, 17]), 2.6, matRail);
+          putSeg(add(c, [0, 0, -19]), add(c, [0, 0, -13]), 5.2, matInk);
+          putSeg(add(c, [0, 0, 13]), add(c, [0, 0, 19]), 5.2, matInk);
+        }
       }
       for (let i = sphereIdx; i < handSpherePool.length; i++) handSpherePool[i].visible = false;
       for (let i = cylIdx; i < handCylPool.length; i++) handCylPool[i].visible = false;
@@ -2332,11 +2369,21 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
       }
 
       if (bandSegs) {
-        const ancR = ptV(pose[1][2]).lerp(ptV(pose[1][3]), 0.55).add(new THREE.Vector3(RIG_SCALE, 0, 0));
-        const ancL = ptV(pose[3][2]).lerp(ptV(pose[3][3]), 0.55).add(new THREE.Vector3(RIG_SCALE, 0, 0));
-        placeCylBetween(bandSegs[0], gripR, ancR);
-        placeCylBetween(bandSegs[1], ancR, ancL);
-        placeCylBetween(bandSegs[2], ancL, gripL);
+        if (exId === 'band-row') {
+          const ancR = ptV(pose[1][2]).lerp(ptV(pose[1][3]), 0.55).add(new THREE.Vector3(RIG_SCALE, 0, 0));
+          const ancL = ptV(pose[3][2]).lerp(ptV(pose[3][3]), 0.55).add(new THREE.Vector3(RIG_SCALE, 0, 0));
+          placeCylBetween(bandSegs[0], gripR, ancR);
+          placeCylBetween(bandSegs[1], ancR, ancL);
+          placeCylBetween(bandSegs[2], ancL, gripL);
+        } else if (exId === 'banded-glute-bridge' || exId === 'banded-monster-walk') {
+          const kneeR = ptV(pose[1][0]).lerp(ptV(pose[1][1]), 0.8);
+          const kneeL = ptV(pose[3][0]).lerp(ptV(pose[3][1]), 0.8);
+          placeCylBetween(bandSegs[0], kneeR, kneeL);
+        } else if (exId === 'pallof-press') {
+          placeCylBetween(bandSegs[0], new THREE.Vector3(18 * RIG_SCALE, 106.6 * RIG_SCALE, -45.5 * RIG_SCALE), gripMid);
+        } else if (exId === 'band-external-rotation') {
+          placeCylBetween(bandSegs[0], new THREE.Vector3(43.5 * RIG_SCALE, 90 * RIG_SCALE, 18 * RIG_SCALE), gripR);
+        }
       }
 
       if (pulleyDyn) {

@@ -90,4 +90,33 @@ describe("Anatomical Vector Picker & Vitruvian Intensity Engine", () => {
       }
     }
   });
+
+  it("computes valid active muscles and non-empty Vitruvian SVG overlays for all 10 mocap overlay exercises", () => {
+    const newMocapIds = [
+      "tibialis-raise",
+      "single-leg-calf-hold",
+      "bent-knee-soleus-hold",
+      "pallof-press",
+      "banded-glute-bridge",
+      "prone-y-raise",
+      "band-external-rotation",
+      "banded-monster-walk",
+      "alternate-leg-bound",
+      "wrist-extensor-curl",
+    ];
+    for (const id of newMocapIds) {
+      const result = computeExerciseMuscleIntensities(id);
+      assert.ok(result.ranked.length > 0, `${id} should have active muscles`);
+      assert.ok(
+        result.ranked.some((m) => m.role === "primary" && m.intensity > 0),
+        `${id} should have at least one primary muscle with positive intensity`,
+      );
+      for (const sex of ["male", "female"]) {
+        const svg = renderVitruvianMuscleOverlaySVG(id, { sex });
+        assert.ok(svg.length > 0, `${id} (${sex}) should render non-empty SVG`);
+        assert.ok(svg.includes("vitruvian-muscle-svg"), `${id} (${sex}) missing vitruvian-muscle-svg`);
+        assert.ok(svg.includes("vitruvian-muscle-active"), `${id} (${sex}) missing active muscle highlight`);
+      }
+    }
+  });
 });

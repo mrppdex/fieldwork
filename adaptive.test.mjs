@@ -19,12 +19,18 @@ import {
   exportBackup,
   generateMesocycle,
   getHoldStats,
+  hasEquipmentFor,
   importBackup,
   materializePlannedMicrocycle,
   migrateState,
+  parseSetsAndTargetsFromDose,
   recordCompletedSession,
 } from './adaptive.mjs';
-import { getExerciseById, getExerciseCatalog } from './engine.mjs';
+import { getExerciseById, getExerciseCatalog, getExercisePrescription } from './engine.mjs';
+import { MOCAP_EXERCISES as __MOCAP } from './mocap-exercises.mjs';
+const __EXTRA_IDS = Object.keys(__MOCAP);
+const __EXTRA = __EXTRA_IDS.length;
+
 
 const motionIds = readFileSync(new URL('./motion-ids.txt', import.meta.url), 'utf8')
   .trim()
@@ -33,13 +39,13 @@ const motionIds = readFileSync(new URL('./motion-ids.txt', import.meta.url), 'ut
 
 test('every motion-ids.txt exercise is profiled and all swap/regression/progression targets are valid and non-aggravating', () => {
   const catalogIds = getExerciseCatalog().map(e => e.id).sort();
-  assert.deepEqual(catalogIds, [...motionIds].sort());
-  assert.equal(catalogIds.length, 149);
+  assert.deepEqual(catalogIds, [...motionIds, ...__EXTRA_IDS].sort());
+  assert.equal(catalogIds.length, 149 + __EXTRA);
 
   const profileIds = Object.keys(EXERCISE_PROFILES).sort();
-  assert.deepEqual(profileIds, [...motionIds].sort());
+  assert.deepEqual(profileIds, [...motionIds, ...__EXTRA_IDS].sort());
 
-  const validSet = new Set(motionIds);
+  const validSet = new Set([...motionIds, ...__EXTRA_IDS]);
   const validPatterns = new Set(MOVEMENT_PATTERNS.map(p => p.id));
   const validZones = new Set(BODY_ZONES.map(z => z.id));
 
@@ -2123,4 +2129,39 @@ test('computeReadiness, computeAnalytics, and computeDashboardStats include mult
   assert.ok(dash.multiSystemLoad?.tendon);
   assert.ok(dash.capacityEstimates?.finger?.maxHang20mmPctBw > 0);
   assert.ok(dash.muscleVolumeStatus?.lats_teres);
+});
+
+test('all 10 mocap exercises parse doses accurately and gate equipment properly', () => {
+  const expectedTargets = {
+    'tibialis-raise': { targetReps: 16, targetHoldSec: null },
+    'single-leg-calf-hold': { targetReps: null, targetHoldSec: 30 },
+    'bent-knee-soleus-hold': { targetReps: null, targetHoldSec: 38 },
+    'pallof-press': { targetReps: 9, targetHoldSec: null },
+    'banded-glute-bridge': { targetReps: 13, targetHoldSec: null },
+    'prone-y-raise': { targetReps: 8, targetHoldSec: null },
+    'band-external-rotation': { targetReps: 13, targetHoldSec: null },
+    'banded-monster-walk': { targetReps: 10, targetHoldSec: null },
+    'alternate-leg-bound': { targetReps: 5, targetHoldSec: null },
+    'wrist-extensor-curl': { targetReps: 14, targetHoldSec: null },
+  };
+  const bandDrills = new Set(['pallof-press', 'banded-glute-bridge', 'band-external-rotation', 'banded-monster-walk']);
+
+  for (const id of __EXTRA_IDS) {
+    const rx = getExercisePrescription(id, 180);
+    assert.ok(rx, `missing prescription for ${id}`);
+    const parsed = parseSetsAndTargetsFromDose({ id, ...rx });
+    assert.equal(parsed.targetReps, expectedTargets[id].targetReps, `${id} targetReps`);
+    assert.equal(parsed.targetHoldSec, expectedTargets[id].targetHoldSec, `${id} targetHoldSec`);
+    assert.equal(parsed.restSec, __MOCAP[id].dose.restSec, `${id} restSec`);
+
+    if (bandDrills.has(id)) {
+      assert.equal(hasEquipmentFor(id, []), false, `${id} should require band`);
+      assert.equal(hasEquipmentFor(id, ['band']), true, `${id} should allow band`);
+    } else if (id === 'wrist-extensor-curl') {
+      assert.equal(hasEquipmentFor(id, []), false, `${id} should require dumbbells`);
+      assert.equal(hasEquipmentFor(id, ['dumbbells']), true, `${id} should allow dumbbells`);
+    } else {
+      assert.equal(hasEquipmentFor(id, []), true, `${id} should be allowed with bodyweight/wall`);
+    }
+  }
 });
