@@ -31,7 +31,7 @@ export const COACH_SKILLS = [
     id: "session_architect",
     name: "Session Architect",
     shortName: "Session Architect",
-    description: "Tailors discipline, duration, equipment, and station swaps using the 149-movement library.",
+    description: "Tailors discipline, duration, equipment, and station swaps using the live movement library.",
     instructions: [
       "Tailor today's workout using `build_tailored_session`, `add_session_exercise`, `search_exercises`, `swap_station_exercise`, or `adjust_station_dose`.",
       "If the athlete asks to ADD or INCLUDE an exercise (e.g. pull-up bar or plyo box exercise) without replacing the rest, call `add_session_exercise` so existing/completed exercises stay intact.",
@@ -229,7 +229,7 @@ export function composeSkillSystemPrompt(activeSkills = [], athleteSnapshot = {}
     "Always prioritize joint/tendon safety, clarity, and beginner friendliness.",
     "Use your tools to inspect context and modify the session rather than guessing.",
     "When explaining periodization, muscle volume, difficulty scaling, or concurrent load decisions, briefly cite the underlying scientific methods (e.g., Schoenfeld 2017, Zourdos 2016, Williams 2017, Schumann 2022).",
-    "Never invent exercise IDs outside the Fieldwork 149-movement library.",
+    "Never invent exercise IDs outside the Fieldwork movement library.",
     "",
     "## Athlete Snapshot",
     JSON.stringify(athleteSnapshot),

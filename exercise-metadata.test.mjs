@@ -14,6 +14,10 @@ import {
   resolveProgressionStep,
   validateExerciseMetadataEntry,
 } from './exercise-metadata.mjs';
+import { MOCAP_EXERCISES as __MOCAP } from './mocap-exercises.mjs';
+const __EXTRA_IDS = Object.keys(__MOCAP);
+const __EXTRA = __EXTRA_IDS.length;
+
 
 const CANONICAL_MUSCLE_SET = new Set(CANONICAL_MUSCLES);
 const TIER_SET = new Set(EXERCISE_TIERS);
@@ -25,9 +29,9 @@ test('149/149 exercise coverage matches getExerciseCatalog() and EXERCISE_PROFIL
   const profileIds = Object.keys(EXERCISE_PROFILES);
   const metaIds = Object.keys(EXERCISE_METADATA);
 
-  assert.equal(catalogIds.length, 149);
-  assert.equal(profileIds.length, 149);
-  assert.equal(metaIds.length, 149);
+  assert.equal(catalogIds.length, 149 + __EXTRA);
+  assert.equal(profileIds.length, 149 + __EXTRA);
+  assert.equal(metaIds.length, 149 + __EXTRA);
 
   assert.deepEqual(
     catalogIds.filter(id => !Object.hasOwn(EXERCISE_METADATA, id)),
@@ -173,4 +177,35 @@ test('resolveProgressionStep respects fingerBlocked and soreness constraints', (
   const fallback = resolveProgressionStep('push-up', 1, { equipmentIds: [] });
   assert.ok(['tempo-push-up', 'pike-push-up'].includes(fallback.exerciseId));
   assert.equal(fallback.stepsTaken, 1);
+});
+
+test('all 10 mocap exercises pass metadata validation and resolveProgressionStep without profiles', () => {
+  for (const [id, ex] of Object.entries(__MOCAP)) {
+    const meta = getExerciseMetadata(id);
+    assert.ok(meta, `Missing metadata for ${id}`);
+    assert.equal(validateExerciseMetadataEntry(meta), true, `Invalid metadata for ${id}`);
+    assert.equal(meta.doseEnvelope.unit, ex.profile.unit, `Unit mismatch for ${id}`);
+  }
+
+  // Test INTERNAL_LADDERS & INTERNAL_GEAR_MAP when profiles argument is omitted
+  assert.equal(resolveProgressionStep('tibialis-raise', 1, { equipmentIds: [] }).exerciseId, 'calf-raise');
+  assert.equal(resolveProgressionStep('tibialis-raise', -1, { equipmentIds: [] }).exerciseId, 'ankle-rock');
+  assert.equal(resolveProgressionStep('bent-knee-soleus-hold', 1, { equipmentIds: [] }).exerciseId, 'single-leg-calf-hold');
+  assert.equal(resolveProgressionStep('bent-knee-soleus-hold', -1, { equipmentIds: [] }).exerciseId, 'bent-knee-calf-raise');
+  assert.equal(resolveProgressionStep('single-leg-calf-hold', -1, { equipmentIds: [] }).exerciseId, 'bent-knee-soleus-hold');
+  assert.equal(resolveProgressionStep('pallof-press', 1, { equipmentIds: ['band'] }).exerciseId, 'hardstyle-plank');
+  assert.equal(resolveProgressionStep('pallof-press', -1, { equipmentIds: [] }).exerciseId, 'dead-bug');
+  assert.equal(resolveProgressionStep('banded-glute-bridge', 1, { equipmentIds: ['band'] }).exerciseId, 'single-leg-bridge');
+  assert.equal(resolveProgressionStep('banded-glute-bridge', -1, { equipmentIds: [] }).exerciseId, 'side-lying-hip-abduction');
+  assert.equal(resolveProgressionStep('prone-y-raise', -1, { equipmentIds: [] }).exerciseId, 'prone-t-raise');
+  assert.equal(resolveProgressionStep('band-external-rotation', 1, { equipmentIds: [] }).exerciseId, 'prone-y-raise');
+  assert.equal(resolveProgressionStep('band-external-rotation', -1, { equipmentIds: [] }).exerciseId, 'prone-t-raise');
+  assert.equal(resolveProgressionStep('banded-monster-walk', 1, { equipmentIds: [] }).exerciseId, 'skater-step');
+  assert.equal(resolveProgressionStep('banded-monster-walk', -1, { equipmentIds: [] }).exerciseId, 'side-lying-hip-abduction');
+  assert.equal(resolveProgressionStep('alternate-leg-bound', -1, { equipmentIds: [] }).exerciseId, 'skater-bound');
+  assert.equal(resolveProgressionStep('wrist-extensor-curl', -1, { equipmentIds: [] }).exerciseId, 'wrist-rock');
+
+  // Verify INTERNAL_GEAR_MAP gates band/dumbbell exercises without profiles when gear is missing
+  // (e.g. single-leg-calf-hold can still regress to bent-knee-soleus-hold because 'Clear wall' is always available)
+  assert.equal(resolveProgressionStep('single-leg-calf-hold', -1, { equipmentIds: [] }).stepsTaken, -1);
 });

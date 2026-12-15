@@ -1321,6 +1321,138 @@ add('kneeling-lat-stretch', rep(
   }
 }
 
+{
+  const leftWall = `<path d="M90 22h28v152H90z" fill="#eddfc9"/><path d="M118 22v152H90" fill="none" stroke="${rail}" stroke-width="2"/>`;
+
+  add('tibialis-raise', rep(
+    side([127, 62, 132, 105], [134, 86, 138, 108], [148, 136, 164, 168, 181, 170]),
+    side([127, 62, 132, 105], [134, 86, 138, 108], [148, 136, 164, 168, 177, 157]),
+  ), { scenery: leftWall, seconds: 3.4, still: 1 });
+
+  add('bent-knee-soleus-hold', [
+    side([128, 82, 130, 126], [144, 104, 162, 118], [164, 127, 165, 169, 183, 170]),
+    side([128, 76, 130, 120], [144, 98, 162, 112], [164, 121, 165, 157, 183, 170]),
+    side([128, 76, 130, 120], [144, 98, 162, 112], [164, 121, 165, 157, 183, 170]),
+    side([128, 82, 130, 126], [144, 104, 162, 118], [164, 127, 165, 169, 183, 170]),
+  ], { scenery: leftWall, seconds: 4, times: [0, .25, .75, 1], still: 1 });
+
+  const slchPose = (hipY, ankleX, ankleY, toeY, alt = false) => {
+    const sh = (pts, dx) => pts.map((n, i) => i % 2 ? n : n + dx);
+    const armA = [156, hipY - 19, 160, hipY + 3], armB = [156, hipY - 19, 159, hipY + 3];
+    const stance = [158, hipY + 33, ankleX, ankleY, 175, toeY];
+    const tucked = [151, hipY + 33, 133, hipY + 49, 125, hipY + 62];
+    return side([158, hipY - 42, 155, hipY], alt ? armB : armA, alt ? tucked : stance,
+      sh(alt ? armA : armB, -7), sh(alt ? stance : tucked, -7));
+  };
+  const slchSeq = (alt = false) => [
+    slchPose(101, 158, 169, 170, alt),
+    slchPose(90, 166, 155, 170, alt),
+    slchPose(90, 166, 155, 170, alt),
+    slchPose(101, 158, 169, 170, alt),
+  ];
+  add('single-leg-calf-hold', slchSeq(false), {
+    alternate: slchSeq(true), seconds: 3.6, times: [0, .25, .75, 1], still: 1,
+  });
+
+  const anchorPost = x => `<path d="M${x} 174V56" stroke="${rail}" stroke-width="4" stroke-linecap="round"/><path d="M${x - 6} 174h12" stroke="${rail}" stroke-width="4" stroke-linecap="round"/>`;
+  add('pallof-press', rep(
+    side([155, 59, 153, 102], [157, 83, 174, 75], [160, 136, 156, 169, 174, 170]),
+    side([155, 59, 153, 102], [176, 72, 199, 75], [160, 136, 156, 169, 174, 170]),
+  ), {
+    scenery: anchorPost(86), seconds: 3.6, still: 1,
+    gear: ({ line }) => line(p => [[86, 76], p[0][2]], 2.5, orange),
+  });
+
+  add('banded-glute-bridge', rep(
+    side([104, 159, 152, 165], [125, 167, 151, 169], [178, 134, 202, 169, 220, 170]),
+    side([104, 159, 145, 138], [125, 167, 151, 169], [178, 134, 202, 169, 220, 170]),
+  ), {
+    scenery: mat, seconds: 3.4, still: 1,
+    gear: ({ line }) => line(p => [[p[3][1][0] - 4, p[3][1][1] - 3], [p[1][1][0] + 4, p[1][1][1] + 3]], 3, orange),
+  });
+
+  const proneY = lift => figure(
+    [147, 78, 128 + lift / 4, 55 - lift / 2, 111 + lift / 2, 34 - lift],
+    [151, 115, 149, 139, 147, 161, 146, 169],
+    [173, 78, 192 - lift / 4, 55 - lift / 2, 209 - lift / 2, 34 - lift],
+    [169, 115, 171, 139, 173, 161, 174, 169],
+  );
+  add('prone-y-raise', rep(proneY(0), proneY(10)), {
+    view: 'back', seconds: 3.2, still: 1, scenery: overheadMat,
+  });
+
+  const erSeq = (alt = false) => {
+    const pose = wristX => figure(
+      [143, 62, 139, 86, alt ? 137 : wristX, alt ? 108 : 85],
+      [151, 104, 147, 136, 145, 169, 136, 170],
+      [177, 62, 181, 86, alt ? wristX : 183, alt ? 85 : 108],
+      [169, 104, 173, 136, 175, 169, 184, 170],
+    );
+    return rep(pose(alt ? 162 : 158), pose(alt ? 204 : 116));
+  };
+  add('band-external-rotation', erSeq(false), {
+    alternate: erSeq(true), view: 'front', seconds: 3.4, still: 1,
+    scenery: `${anchorPost(86)}${anchorPost(234)}`,
+    gear: ({ line }) => line(p => p[0][2][1] < 95 ? [[234, 86], p[0][2]] : [[86, 86], p[2][2]], 2.5, orange),
+  });
+
+  const mwPose = (cx, lStep, rStep) => figure(
+    [cx - 17, 72, cx - 18, 93, cx - 6, 97],
+    [cx - 9, 112, cx - 15 - lStep, 141, cx - 14 - lStep, 169, cx - 23 - lStep, 170],
+    [cx + 17, 72, cx + 18, 93, cx + 6, 97],
+    [cx + 9, 112, cx + 15 + rStep, 141, cx + 14 + rStep, 169, cx + 23 + rStep, 170],
+  );
+  add('banded-monster-walk', [
+    mwPose(160, 0, 0), mwPose(142, 12, 0), mwPose(160, 0, 0), mwPose(178, 0, 12), mwPose(160, 0, 0),
+  ], {
+    view: 'front', seconds: 3.6, still: 1,
+    gear: ({ line }) => line(p => [p[1][1], p[3][1]], 3, orange),
+  });
+
+  const boundSeq = (alt = false) => {
+    const bPose = (sy, hy, a1, l1, a2, l2) => side([156, sy, 154, hy],
+      alt ? a2 : a1, alt ? l2 : l1, alt ? a1 : a2, alt ? l1 : l2);
+    const land = bPose(61, 103, [148, 83, 154, 102], [160, 136, 156, 169, 174, 170],
+      [164, 82, 176, 98], [138, 134, 120, 154, 109, 164]);
+    const air = bPose(40, 82, [138, 62, 124, 78], [134, 114, 114, 144, 104, 154],
+      [172, 60, 188, 52], [186, 104, 190, 136, 206, 141]);
+    const oppLand = bPose(61, 103, [164, 82, 176, 98], [138, 134, 120, 154, 109, 164],
+      [148, 83, 154, 102], [160, 136, 156, 169, 174, 170]);
+    return [land, air, oppLand];
+  };
+  add('alternate-leg-bound', boundSeq(false), {
+    alternate: boundSeq(true), seconds: 3, still: 1,
+  });
+
+  {
+    const extFingers = [
+      [[8, -6], [18, -10], [27, -12]],
+      [[10, -2], [20, -2], [27, 2]],
+      [[9, 2], [19, 3], [25, 7]],
+      [[7, 6], [16, 7], [21, 10]],
+    ];
+    const neutral = { y: 122, tilt: 0 };
+    const flexed = { y: 125, tilt: 16 };
+    const extended = { y: 118, tilt: -34 };
+    add('wrist-extensor-curl', [neutral, extended, extended, flexed, neutral], {
+      seconds: 5.5, times: [0, .28, .48, .82, 1], still: 1, fingers: true,
+      render(frames, options) {
+        const { at, line, turn } = track(frames, options);
+        const wrist = p => [168, p.y];
+        return `<rect x="76" y="138" width="90" height="32" rx="6" fill="#ddc7a9" stroke="${rail}" stroke-width="1.5"/>`
+          + line(p => [[88, 130], wrist(p)], 20, pine)
+          + at(wrist, turn(p => p.tilt,
+            `<path d="M18 -14v28" stroke="${rail}" stroke-width="5" stroke-linecap="round"/>`
+            + `<rect x="13" y="-22" width="10" height="12" rx="2" fill="${ink}"/>`
+            + `<rect x="13" y="10" width="10" height="12" rx="2" fill="${ink}"/>`
+            + `<ellipse cx="6" cy="0" rx="13" ry="10" fill="${ink}"/>`
+            + extFingers.map(f => line(() => f, 4.5, ink)).join('')
+            + `<circle r="3.2" fill="${orange}"/>`));
+      },
+    });
+  }
+}
+
 const style = `<style>
   :where(svg[data-exercise-demo]) { width: 100%; height: auto; display: block; }
   svg[data-exercise-demo] > [data-demo-motion] { display: none; }

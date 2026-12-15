@@ -21,6 +21,7 @@ import { executeCoachTool, collectNegatedSpans, rebuildWorkingSession } from "./
 import { runCoachTurn, generateCoachProgressDigest, buildLocalPostSessionDebrief } from "./coach/harness.mjs";
 import { createDefaultProfile, computeDashboardStats, hasEquipmentFor, EXERCISE_PROFILES } from "./adaptive.mjs";
 import { equipment, getExerciseCatalog, getExerciseById } from "./engine.mjs";
+import { MOCAP_EXERCISES } from "./mocap-exercises.mjs";
 
 describe("AI Coach Harness, Skills, Validator & DeepSeek Client", () => {
   it("supports deepseek-flash, deepseek-v4-pro, deepseek-chat, deepseek-reasoner, and custom models", () => {
@@ -2287,5 +2288,48 @@ describe("AI Coach Harness, Skills, Validator & DeepSeek Client", () => {
     assert.equal(dsTurn.mode, "deepseek");
     assert.equal(dsTurn.difficultyScalePct, 30);
     assert.match(dsTurn.reply, /30%/);
+  });
+
+  it("can search, inspect, and swap to all 10 mocap overlay exercises", () => {
+    const state = {
+      profile: createDefaultProfile({
+        primaryPlan: "cali",
+        equipment: ["band", "dumbbells"],
+      }),
+      sessions: [],
+    };
+    const makeCtx = () => ({
+      state,
+      checkIn: { sleep: 4, energy: 4, motivation: 4, soreness: {} },
+      sessionConfig: {
+        planId: "cali",
+        minutes: 35,
+        variantId: "classic",
+        effortId: "standard",
+      },
+      gearMode: "equipment",
+      equipmentIds: ["band", "dumbbells"],
+      stationOverrides: {},
+      changes: [],
+      guardrailsApplied: [],
+      now: Date.UTC(2026, 11, 1, 10, 0, 0),
+    });
+
+    for (const [id, ex] of Object.entries(MOCAP_EXERCISES)) {
+      const searchRes = executeCoachTool("search_exercises", { query: ex.name, limit: 20 }, makeCtx());
+      const found = searchRes.exercises.find((item) => item.id === id);
+      assert.ok(found, `search_exercises did not find ${id} by name "${ex.name}"`);
+      assert.equal(found.gear, ex.gear, `${id} gear mismatch in search_exercises`);
+      assert.ok(Array.isArray(found.primaryMuscles) && found.primaryMuscles.length > 0, `${id} primaryMuscles`);
+
+      const ctxSwap = makeCtx();
+      const swapRes = executeCoachTool(
+        "swap_station_exercise",
+        { stationIndex: 2, toExerciseId: id, reason: `Test swap to ${id}` },
+        ctxSwap,
+      );
+      assert.equal(swapRes.ok, true, `swap_station_exercise failed for ${id}: ${swapRes.error}`);
+      assert.equal(swapRes.newId, id);
+    }
   });
 });
