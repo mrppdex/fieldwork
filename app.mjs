@@ -3,6 +3,7 @@ import {
   equipment,
   DEFAULT_EQUIPMENT_INVENTORY,
   normalizeInventory,
+  getAvailableLoads,
   formatLoadDisplay,
   formatPlateRecipe,
   buildSession,
@@ -1019,6 +1020,15 @@ function getAdaptiveSession() {
       120,
       Math.round((session.blocks[1].seconds || sessionMinutes * 45) / Math.max(1, activeOrch.exerciseIds.length)),
     );
+    const rxById = new Map();
+    if (Array.isArray(activeOrch.exercisePrescriptions)) {
+      for (const item of activeOrch.exercisePrescriptions) {
+        if (item && typeof item.exerciseId === "string" && !rxById.has(item.exerciseId)) {
+          rxById.set(item.exerciseId, item);
+        }
+      }
+    }
+    const inventory = normalizeInventory(state.profile?.inventory || DEFAULT_EQUIPMENT_INVENTORY);
     for (const exId of activeOrch.exerciseIds) {
       if (!exId || seenIds.has(exId)) continue;
       const meta = getExerciseById(exId);
@@ -1032,8 +1042,63 @@ function getAdaptiveSession() {
         bw,
       );
       let hydrated = { ...meta, ...(rx || {}) };
+      const rxOverride = rxById.get(meta.id);
+      if (rxOverride) {
+        const volParts = [];
+        if (rxOverride.sets != null && rxOverride.reps != null) {
+          volParts.push(`${rxOverride.sets}×${rxOverride.reps}`);
+        } else if (rxOverride.sets != null && rxOverride.holdSec != null) {
+          volParts.push(`${rxOverride.sets}×${rxOverride.holdSec}s`);
+        } else if (rxOverride.sets != null) {
+          volParts.push(`${rxOverride.sets} sets`);
+        } else if (rxOverride.reps != null) {
+          volParts.push(`${rxOverride.reps} reps`);
+        } else if (rxOverride.holdSec != null) {
+          volParts.push(`${rxOverride.holdSec}s`);
+        }
+        let customDose = volParts.join(" ");
+        if (rxOverride.loadKg != null) {
+          hydrated.loadKg = rxOverride.loadKg;
+          hydrated.recommendedLoadKg = rxOverride.loadKg;
+          const loadStr = rxOverride.loadKg > 0 ? `+${rxOverride.loadKg} kg` : `${rxOverride.loadKg} kg`;
+          customDose = customDose ? `${customDose} @ ${loadStr}` : loadStr;
+        }
+        if (rxOverride.rirTarget != null) {
+          customDose = customDose ? `${customDose} · RIR ${rxOverride.rirTarget}` : `RIR ${rxOverride.rirTarget}`;
+        }
+        if (customDose) {
+          hydrated.dose = customDose;
+        }
+        if (hydrated.intervals && typeof hydrated.intervals === "object") {
+          hydrated.intervals = {
+            ...hydrated.intervals,
+            ...(rxOverride.sets != null ? { sets: rxOverride.sets } : {}),
+            ...(rxOverride.holdSec != null ? { workSec: rxOverride.holdSec } : {}),
+          };
+        }
+        if (rxOverride.notes) {
+          hydrated.coachNote = rxOverride.notes;
+          hydrated.cue = hydrated.cue && !hydrated.cue.includes(rxOverride.notes)
+            ? `${hydrated.cue} · Coach: ${rxOverride.notes}`
+            : (hydrated.cue || rxOverride.notes);
+        }
+      }
       if (typeof decorateExerciseWithLoad === "function" && hydrated.loadEquipment) {
-        hydrated = decorateExerciseWithLoad(hydrated, hydrated.loadEquipment, hydrated.loadKg ?? null, [], {}, false) || hydrated;
+        const opts = {
+          singlePlate: Boolean(hydrated.loadSinglePlate),
+          pair: Boolean(hydrated.loadPair),
+        };
+        const availableLoads = typeof getAvailableLoads === "function"
+          ? getAvailableLoads(hydrated.loadEquipment, inventory, opts)
+          : [];
+        hydrated = decorateExerciseWithLoad(
+          hydrated,
+          hydrated.loadEquipment,
+          hydrated.loadKg ?? hydrated.recommendedLoadKg ?? null,
+          availableLoads,
+          opts,
+          hydrated.loadEquipment === "vest",
+        ) || hydrated;
       }
       anchored.push(hydrated);
     }

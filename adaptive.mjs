@@ -1499,6 +1499,28 @@ function sanitizeScheduleEntry(dateKey, entry, fallbackMinutes = 30) {
   const exerciseIds = Array.isArray(entry.exerciseIds)
     ? entry.exerciseIds.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())
     : undefined;
+  const exercisePrescriptions = Array.isArray(entry.exercisePrescriptions)
+    ? entry.exercisePrescriptions
+        .filter((rx) => rx && typeof rx === 'object' && typeof rx.exerciseId === 'string' && rx.exerciseId.trim())
+        .map((rx) => ({
+          exerciseId: rx.exerciseId.trim(),
+          ...(typeof rx.name === 'string' && rx.name.trim() ? { name: rx.name.trim() } : {}),
+          ...(Number.isFinite(Number(rx.sets)) ? { sets: Math.max(1, Math.round(Number(rx.sets))) } : {}),
+          ...(Number.isFinite(Number(rx.reps)) ? { reps: Math.max(1, Math.round(Number(rx.reps))) } : {}),
+          ...(Number.isFinite(Number(rx.holdSec)) ? { holdSec: Number(rx.holdSec) } : {}),
+          ...(rx.loadKg !== undefined && rx.loadKg !== null && Number.isFinite(Number(rx.loadKg))
+            ? { loadKg: Number(rx.loadKg) }
+            : {}),
+          ...(rx.rirTarget !== undefined && rx.rirTarget !== null && Number.isFinite(Number(rx.rirTarget))
+            ? { rirTarget: Number(rx.rirTarget) }
+            : {}),
+          ...(typeof rx.blockName === 'string' && rx.blockName.trim() ? { blockName: rx.blockName.trim() } : {}),
+          ...(typeof rx.notes === 'string' && rx.notes.trim() ? { notes: rx.notes.trim() } : {}),
+        }))
+    : undefined;
+  const description = typeof entry.description === 'string' && entry.description.trim()
+    ? entry.description.trim()
+    : undefined;
   const gearMode = entry.gearMode === 'bodyweight' || entry.gearMode === 'equipment' ? entry.gearMode : undefined;
   const equipmentIds = Array.isArray(entry.equipmentIds)
     ? entry.equipmentIds.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())
@@ -1538,6 +1560,7 @@ function sanitizeScheduleEntry(dateKey, entry, fallbackMinutes = 30) {
       ? entry.title.trim()
       : (entry.isRest ? 'Rest Day' : `${planId.toUpperCase()} Session`),
     focus: typeof entry.focus === 'string' ? entry.focus : '',
+    ...(description ? { description } : {}),
     rationale: typeof entry.rationale === 'string' ? entry.rationale : '',
     priorityTier: typeof entry.priorityTier === 'string' ? entry.priorityTier : 'secondary_build',
     ...(typeof entry.orchestratedBy === 'string' && entry.orchestratedBy.trim() ? { orchestratedBy: entry.orchestratedBy.trim() } : {}),
@@ -1555,6 +1578,7 @@ function sanitizeScheduleEntry(dateKey, entry, fallbackMinutes = 30) {
     ...(equipmentRationale ? { equipmentRationale } : {}),
     ...(exercises ? { exercises } : {}),
     ...(exerciseIds ? { exerciseIds } : {}),
+    ...(exercisePrescriptions && exercisePrescriptions.length > 0 ? { exercisePrescriptions } : {}),
     ...(blocks ? { blocks } : {}),
     ...(subSessions ? { sessions: subSessions, scheduleSessions: subSessions } : {}),
   };

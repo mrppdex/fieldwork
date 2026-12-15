@@ -238,3 +238,59 @@ test("DeepSeek BYOK and local deterministic fallback work in runCoachTurn withou
   assert.equal(localTurn.reply.includes("[Sztab:"), false);
   assert.ok(localTurn.reply.includes("Week"));
 });
+
+test("migrateState preserves description, exercises, exerciseIds, and exercisePrescriptions on orchestratedSchedule (#89)", () => {
+  const migrated = migrateState({
+    adaptiveState: {
+      version: 2,
+      profile: createDefaultProfile({ primaryPlan: "climb" }),
+      orchestratedSchedule: {
+        "2026-12-16": {
+          date: "2026-12-16",
+          planId: "climb",
+          climbFocus: "full",
+          minutes: 45,
+          origin: "coach",
+          orchestratedBy: "strength",
+          title: "W8 Max Strength + Fingers",
+          description: "4x5 weighted pull-ups + 4x10s max hang on 20mm.",
+          exercises: [
+            "Strict pull-up — 4×5 @ +10 kg (RIR 2)",
+            "Max hang (20 mm) — 4×10s @ +10 kg (RIR 2)",
+          ],
+          exerciseIds: ["strict-pull-up", "bm-max-hang"],
+          exercisePrescriptions: [
+            {
+              exerciseId: "strict-pull-up",
+              name: "Strict pull-up",
+              sets: 4,
+              reps: 5,
+              loadKg: 10,
+              rirTarget: 2,
+              blockName: "Main",
+              notes: "Full deadhang start",
+            },
+            {
+              exerciseId: "bm-max-hang",
+              name: "Max hang (20 mm)",
+              sets: 4,
+              holdSec: 10,
+              loadKg: 10,
+              rirTarget: 2,
+              blockName: "Fingers",
+            },
+          ],
+        },
+      },
+    },
+  });
+
+  const entry = migrated.orchestratedSchedule["2026-12-16"];
+  assert.equal(entry.description, "4x5 weighted pull-ups + 4x10s max hang on 20mm.");
+  assert.deepEqual(entry.exerciseIds, ["strict-pull-up", "bm-max-hang"]);
+  assert.equal(entry.exercises.length, 2);
+  assert.equal(entry.exercisePrescriptions.length, 2);
+  assert.equal(entry.exercisePrescriptions[0].loadKg, 10);
+  assert.equal(entry.exercisePrescriptions[0].notes, "Full deadhang start");
+  assert.equal(entry.exercisePrescriptions[1].holdSec, 10);
+});
