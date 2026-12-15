@@ -1034,6 +1034,63 @@ function mount3DInto(container, exerciseId, slot = "stage", opts = {}) {
   else disposeViewer3D = wrappedDisposer;
 }
 
+const ALTERNATING_EXERCISE_IDS = new Set([
+  "alternate-leg-bound",
+  "skater-bound",
+  "jump-lunge",
+  "bicycle-crunch",
+  "alternating-one-arm-hang",
+  "plate-halo",
+  "scorpions",
+  "table-twist",
+  "slow-mountain-climber",
+  "skater-step",
+  "step-jack",
+  "shadow-boxing",
+  "standing-cross-crunch",
+  "mountain-climber-sprint",
+  "squat-reverse-lunge",
+]);
+
+function resolveExerciseDoseMode(ex, exSpec = null) {
+  const noteText = String(exSpec?.notes ?? ex?.coachNote ?? "");
+  const isAlternatingMove = Boolean(
+    exSpec?.alternating ||
+      ex?.alternating ||
+      ALTERNATING_EXERCISE_IDS.has(ex?.id) ||
+      /\balternat(?:e|ing)\b/i.test(String(ex?.name || "")),
+  );
+  const noteSaysAlternating = /\balternat(?:e|ing)\b/i.test(noteText);
+  const explicitPerSide =
+    typeof exSpec?.perSide === "boolean"
+      ? exSpec.perSide
+      : typeof exSpec?.bothSides === "boolean"
+        ? exSpec.bothSides
+        : null;
+  if (explicitPerSide === true) return "perSide";
+  if (explicitPerSide === false) {
+    return isAlternatingMove || noteSaysAlternating ? "alternating" : "bilateral";
+  }
+
+  const noteSaysTotal = /\btotal\b/i.test(noteText);
+  const noteSaysPerSide = /\b(?:per|each)\s+(?:side|arm|leg|hand)\b|\/\s*side\b/i.test(noteText);
+  if (noteSaysTotal && noteSaysPerSide) {
+    const repsVal = exSpec?.reps ?? ex?.targetReps;
+    const repsPerSidePattern =
+      repsVal != null
+        ? new RegExp(`\\b${repsVal}\\s*(?:reps?\\s*)?(?:(?:per|each)\\s+(?:side|arm|leg|hand)|/\\s*side)\\b`, "i")
+        : /\b(?:per|each)\s+(?:side|arm|leg|hand)\b|\/\s*side\b/i;
+    if (repsPerSidePattern.test(noteText)) return "perSide";
+  }
+  if (noteSaysTotal) {
+    return isAlternatingMove || noteSaysAlternating ? "alternating" : "bilateral";
+  }
+  if (noteSaysPerSide) return "perSide";
+  if (isAlternatingMove || noteSaysAlternating) return "alternating";
+  if (ex?.bothSides || ex?.perSide || ex?.intervals?.perSide) return "perSide";
+  return "bilateral";
+}
+
 function getAdaptiveSession() {
   const effectiveGear = getEffectiveSessionGear();
   const base = buildAdaptiveSession({
@@ -1074,15 +1131,6 @@ function getAdaptiveSession() {
     activeOrch.exerciseIds.length > 0 &&
     Object.keys(manualSwaps).length === 0 &&
     Object.keys(coachStationOverrides).length === 0;
-  const isPerSideExercise = (ex, extraNotes = "") =>
-    Boolean(
-      ex?.bothSides ||
-        ex?.perSide ||
-        ex?.intervals?.perSide ||
-        /\b(?:per|each)\s+(?:side|arm|leg|hand)\b|\/\s*side\b/i.test(
-          String(extraNotes || ex?.coachNote || ""),
-        ),
-    );
   const hydrateCoachEx = (exSpec, roundsCount, slotSeconds, boardName, bw, inventory) => {
     const meta = getExerciseById(exSpec.exerciseId) || {
       id: exSpec.exerciseId,
@@ -1117,16 +1165,30 @@ function getAdaptiveSession() {
       hydrated.recommendedLoadKg = exSpec.loadKg;
       hydrated.targetLoadKg = exSpec.loadKg;
     }
-    const perSide = isPerSideExercise(hydrated, exSpec.notes);
-    if (perSide) {
-      hydrated.bothSides = true;
-      hydrated.perSide = true;
-    }
+    const doseMode = resolveExerciseDoseMode(hydrated, exSpec);
+    const perSide = doseMode === "perSide";
+    const alternating = doseMode === "alternating";
+    hydrated.doseMode = doseMode;
+    hydrated.bothSides = perSide;
+    hydrated.perSide = perSide;
+    hydrated.alternating = alternating;
     const volParts = [];
     if (exSpec.reps != null) {
-      volParts.push(perSide ? `${setsCount}×${exSpec.reps} / side` : `${setsCount}×${exSpec.reps} reps`);
+      volParts.push(
+        perSide
+          ? `${setsCount}×${exSpec.reps} / side`
+          : alternating
+            ? `${setsCount}×${exSpec.reps} total · alternating`
+            : `${setsCount}×${exSpec.reps} reps`,
+      );
     } else if (exSpec.holdSec != null) {
-      volParts.push(perSide ? `${setsCount}×${exSpec.holdSec} s / side` : `${setsCount}×${exSpec.holdSec}s`);
+      volParts.push(
+        perSide
+          ? `${setsCount}×${exSpec.holdSec} s / side`
+          : alternating
+            ? `${setsCount}×${exSpec.holdSec}s · alternating`
+            : `${setsCount}×${exSpec.holdSec}s`,
+      );
     } else if (setsCount > 0) {
       volParts.push(`${setsCount} sets`);
     }
@@ -1145,7 +1207,7 @@ function getAdaptiveSession() {
       hydrated.intervals = {
         ...hydrated.intervals,
         sets: setsCount,
-        ...(perSide ? { perSide: true } : {}),
+        perSide,
         ...(exSpec.holdSec != null ? { workSec: exSpec.holdSec } : {}),
       };
     }
@@ -1245,22 +1307,48 @@ function getAdaptiveSession() {
       }
       const rxOverride = rxById.get(meta.id);
       if (rxOverride) {
-        const perSide = isPerSideExercise(hydrated, rxOverride.notes);
-        if (perSide) {
-          hydrated.bothSides = true;
-          hydrated.perSide = true;
-        }
+        const doseMode = resolveExerciseDoseMode(hydrated, rxOverride);
+        const perSide = doseMode === "perSide";
+        const alternating = doseMode === "alternating";
+        hydrated.doseMode = doseMode;
+        hydrated.bothSides = perSide;
+        hydrated.perSide = perSide;
+        hydrated.alternating = alternating;
         const volParts = [];
         if (rxOverride.sets != null && rxOverride.reps != null) {
-          volParts.push(perSide ? `${rxOverride.sets}×${rxOverride.reps} / side` : `${rxOverride.sets}×${rxOverride.reps}`);
+          volParts.push(
+            perSide
+              ? `${rxOverride.sets}×${rxOverride.reps} / side`
+              : alternating
+                ? `${rxOverride.sets}×${rxOverride.reps} total · alternating`
+                : `${rxOverride.sets}×${rxOverride.reps}`,
+          );
         } else if (rxOverride.sets != null && rxOverride.holdSec != null) {
-          volParts.push(perSide ? `${rxOverride.sets}×${rxOverride.holdSec} s / side` : `${rxOverride.sets}×${rxOverride.holdSec}s`);
+          volParts.push(
+            perSide
+              ? `${rxOverride.sets}×${rxOverride.holdSec} s / side`
+              : alternating
+                ? `${rxOverride.sets}×${rxOverride.holdSec}s · alternating`
+                : `${rxOverride.sets}×${rxOverride.holdSec}s`,
+          );
         } else if (rxOverride.sets != null) {
           volParts.push(`${rxOverride.sets} sets`);
         } else if (rxOverride.reps != null) {
-          volParts.push(perSide ? `${rxOverride.reps} / side` : `${rxOverride.reps} reps`);
+          volParts.push(
+            perSide
+              ? `${rxOverride.reps} / side`
+              : alternating
+                ? `${rxOverride.reps} total · alternating`
+                : `${rxOverride.reps} reps`,
+          );
         } else if (rxOverride.holdSec != null) {
-          volParts.push(perSide ? `${rxOverride.holdSec} s / side` : `${rxOverride.holdSec}s`);
+          volParts.push(
+            perSide
+              ? `${rxOverride.holdSec} s / side`
+              : alternating
+                ? `${rxOverride.holdSec}s · alternating`
+                : `${rxOverride.holdSec}s`,
+          );
         }
         let customDose = volParts.join(" ");
         if (rxOverride.loadKg != null) {
@@ -1279,6 +1367,7 @@ function getAdaptiveSession() {
         if (hydrated.intervals && typeof hydrated.intervals === "object") {
           hydrated.intervals = {
             ...hydrated.intervals,
+            perSide,
             ...(rxOverride.sets != null ? { sets: rxOverride.sets } : {}),
             ...(rxOverride.holdSec != null ? { workSec: rxOverride.holdSec } : {}),
           };
@@ -2364,19 +2453,24 @@ function renderTodayView() {
               const restLbl = b.restSecBetweenRounds ? ` · ${b.restSecBetweenRounds} s rest` : "";
               const rows = (b.exercises || [])
                 .map((ex) => {
-                  const perSide = Boolean(
-                    ex.bothSides ||
-                      ex.perSide ||
-                      ex.intervals?.perSide ||
-                      /\b(?:per|each)\s+(?:side|arm|leg|hand)\b|\/\s*side\b/i.test(
-                        String(ex.coachNote || ""),
-                      ),
-                  );
+                  const doseMode = ex.doseMode || resolveExerciseDoseMode(ex);
                   const targetParts = [];
                   if (ex.targetReps != null) {
-                    targetParts.push(perSide ? `${ex.targetReps} / side` : `${ex.targetReps} reps`);
+                    targetParts.push(
+                      doseMode === "perSide"
+                        ? `${ex.targetReps} / side`
+                        : doseMode === "alternating"
+                          ? `${ex.targetReps} total · alternating`
+                          : `${ex.targetReps} reps`,
+                    );
                   } else if (ex.targetHoldSec != null) {
-                    targetParts.push(perSide ? `${ex.targetHoldSec} s / side` : `${ex.targetHoldSec}s`);
+                    targetParts.push(
+                      doseMode === "perSide"
+                        ? `${ex.targetHoldSec} s / side`
+                        : doseMode === "alternating"
+                          ? `${ex.targetHoldSec}s · alternating`
+                          : `${ex.targetHoldSec}s`,
+                    );
                   }
                   if (ex.loadKg != null) targetParts.push(ex.loadKg > 0 ? `+${ex.loadKg} kg` : `${ex.loadKg} kg`);
                   if (ex.targetRir != null) targetParts.push(`RIR ${ex.targetRir}`);
@@ -5520,10 +5614,10 @@ function renderStageBottomHTML(a, e) {
     return `
       <div class="rep-target-panel" role="region" aria-label="Repetition target">
         <div class="rep-target-top">
-          <div class="rep-target-value">${targetReps} <small>REPS${e.bothSides ? "/SIDE" : ""}</small></div>
+          <div class="rep-target-value">${targetReps} <small>${e.alternating ? "TOTAL · ALTERNATING" : `REPS${e.bothSides ? "/SIDE" : ""}`}</small></div>
           <span class="timer-phase">SET ${activeSetIdx + 1} OF ${sets.length}</span>
         </div>
-        <span class="help">${activeSet?.loadKg != null && activeSet.loadKg !== 0 ? `${activeSet.loadKg > 0 ? `+${activeSet.loadKg}` : activeSet.loadKg} kg · ` : ""}${e.bothSides ? "Swap sides (L + R) · " : ""}Target RPE ${activeSet?.rpe ?? e.targetRpe ?? 7}</span>
+        <span class="help">${activeSet?.loadKg != null && activeSet.loadKg !== 0 ? `${activeSet.loadKg > 0 ? `+${activeSet.loadKg}` : activeSet.loadKg} kg · ` : ""}${e.bothSides ? "Swap sides (L + R) · " : e.alternating ? "Alternating sides · " : ""}Target RPE ${activeSet?.rpe ?? e.targetRpe ?? 7}</span>
       </div>
       <div class="timer-controls">
         ${renderTimerControlsHTML(a, e)}

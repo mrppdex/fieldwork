@@ -5640,4 +5640,77 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       app.cleanup();
     }
   });
+
+  it('shows "total · alternating" for alternating bounds and preserves #93 per-side/bilateral labels (#94)', async () => {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: { plan: 'cali', minutes: 40, gear: ['band', 'kettlebells'] },
+      adaptiveState: {
+        version: 2,
+        profile: { equipment: ['band', 'kettlebells'], climbingGrade: '7a' },
+        orchestratedSchedule: {
+          [todayIso]: {
+            id: `fw-${todayIso}-alternating`,
+            date: todayIso,
+            planId: 'cali',
+            minutes: 40,
+            origin: 'coach',
+            orchestratedBy: 'mcp',
+            title: 'Plyo, Stability & Conditioning',
+            blocks: [
+              {
+                id: 'blk-plyo',
+                name: 'Block B',
+                rounds: 3,
+                restSecBetweenRounds: 60,
+                exercises: [
+                  { exerciseId: 'alternate-leg-bound', reps: 6, restSec: 20, notes: '6 total contacts.' },
+                  { exerciseId: 'skater-bound', reps: 10 },
+                  { exerciseId: 'reverse-lunge', reps: 12, notes: '12 total reps' },
+                  { exerciseId: 'copenhagen-plank', holdSec: 20 },
+                  { exerciseId: 'pallof-press', name: 'Pallof Press', reps: 10, notes: '10 per side' },
+                  { exerciseId: 'dead-bug', reps: 8 },
+                  { exerciseId: 'side-plank', holdSec: 30 },
+                  { exerciseId: 'band-external-rotation', reps: 15 },
+                  { exerciseId: 'banded-glute-bridge', reps: 15 },
+                  { exerciseId: 'banded-monster-walk', reps: 15 },
+                  { exerciseId: 'bulgarian-split-squat', reps: 6, loadKg: 10, rirTarget: 2 },
+                  { exerciseId: 'kb-rdl', reps: 8 },
+                  { exerciseId: 'tibialis-raise', reps: 15 },
+                  { exerciseId: 'bent-knee-soleus-hold', holdSec: 45 },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    });
+    try {
+      const rows = [...app.main.querySelectorAll('.coach-block-ex-row')].map((el) => el.textContent.replace(/\s+/g, ' ').trim());
+      assert.ok(rows.some((r) => r.includes('Alternate-leg bound') && r.includes('6 total · alternating')));
+      assert.ok(!rows.some((r) => r.includes('Alternate-leg bound') && r.includes('/ side')));
+      assert.ok(rows.some((r) => r.includes('Explosive skater bound') && r.includes('10 total · alternating')));
+      assert.ok(rows.some((r) => r.includes('Reverse lunge') && r.includes('12 reps')));
+      assert.ok(!rows.some((r) => r.includes('Reverse lunge') && r.includes('/ side')));
+      assert.ok(rows.some((r) => r.includes('Copenhagen') && r.includes('20 s / side')));
+      assert.ok(rows.some((r) => r.includes('Pallof Press') && r.includes('10 / side')));
+      assert.ok(rows.some((r) => r.includes('Dead bug') && r.includes('8 / side')));
+      assert.ok(rows.some((r) => r.includes('Side plank') && r.includes('30 s / side')));
+      assert.ok(rows.some((r) => r.includes('Band external rotation') && r.includes('15 / side')));
+      assert.ok(rows.some((r) => r.includes('Banded glute bridge') && r.includes('15 reps')));
+      assert.ok(rows.some((r) => r.includes('Banded monster walk') && r.includes('15 reps')));
+      assert.ok(rows.some((r) => r.includes('Bulgarian split squat') && r.includes('6 / side · +10 kg · RIR 2')));
+      assert.ok(rows.some((r) => r.includes('Kettlebell Romanian deadlift') && r.includes('8 reps')));
+      assert.ok(rows.some((r) => r.includes('Tibialis raise') && r.includes('15 reps')));
+      assert.ok(rows.some((r) => r.includes('Bent-knee soleus hold') && r.includes('45s')));
+
+      app.main.querySelector('[data-action="start"]')?.click();
+      const playerText = app.playerDialog.textContent.replace(/\s+/g, ' ').trim();
+      assert.match(playerText, /6 TOTAL · ALTERNATING/);
+      assert.doesNotMatch(playerText, /REPS\/SIDE|Swap sides \(L \+ R\)/);
+    } finally {
+      app.cleanup();
+    }
+  });
 });
