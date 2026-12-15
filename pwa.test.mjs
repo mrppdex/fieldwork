@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 
 import { TIMER_RING_RADIUS, mesocycleWaveSVG, timerRingSVG } from './icons.mjs';
-import { buildSession } from './engine.mjs';
+import { buildSession, getExerciseCatalog } from './engine.mjs';
 import { createDefaultProfile, exportBackup, generateMesocycle } from './adaptive.mjs';
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname);
@@ -5163,7 +5163,8 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       muscleSel.value = 'lats_teres';
       muscleSel.dispatchEvent({ type: 'change', target: muscleSel });
       const latsCount = app.main.querySelectorAll('.library-grid .exercise-card').length;
-      assert.ok(latsCount > 0 && latsCount < 149, `expected filtered lats exercises, got ${latsCount}`);
+      const catalogCount = getExerciseCatalog().length;
+      assert.ok(latsCount > 0 && latsCount < catalogCount, `expected filtered lats exercises, got ${latsCount}`);
       const cardMeta = app.main.querySelector('.library-grid .exercise-card .exercise-meta-chips')?.textContent || '';
       assert.match(cardMeta, /Diff \d+\/10/);
 
@@ -5226,7 +5227,27 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       assert.equal(pickerSvg.dataset.sex, 'male');
 
       const totalCount = app.main.querySelectorAll('.library-grid .exercise-card').length;
-      assert.ok(totalCount >= 100);
+      assert.equal(totalCount, getExerciseCatalog().length);
+      assert.equal(totalCount, 159);
+
+      const newMocapIds = [
+        'tibialis-raise',
+        'single-leg-calf-hold',
+        'bent-knee-soleus-hold',
+        'pallof-press',
+        'banded-glute-bridge',
+        'prone-y-raise',
+        'band-external-rotation',
+        'banded-monster-walk',
+        'alternate-leg-bound',
+        'wrist-extensor-curl',
+      ];
+      for (const id of newMocapIds) {
+        assert.ok(
+          app.main.querySelector(`.library-grid .exercise-card[data-exercise-id="${id}"]`),
+          `expected #library card for ${id}`,
+        );
+      }
 
       // Toggle to female anatomy
       app.main.querySelector('[data-set-anatomy-sex="female"]').click();
@@ -5259,6 +5280,39 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       const viewerHud = app.viewerDialog.querySelector('.demo-stage .vitruvian-muscle-hud');
       assert.ok(viewerHud, 'expected .vitruvian-muscle-hud inside #viewer .demo-stage');
       assert.ok(viewerHud.innerHTML.includes('data-sex="female"'));
+      app.viewerDialog.querySelector('[data-action="close-viewer"]')?.click();
+
+      // Anatomy muscle filtering finds tibialis-raise under tibialis_foot and wrist-extensor-curl under forearm_extensors_pronators
+      const tibialisBtn = app.main.querySelector('[data-anatomy-muscle="tibialis_foot"]');
+      assert.ok(tibialisBtn, 'expected tibialis_foot muscle region');
+      tibialisBtn.click();
+      assert.ok(
+        app.main.querySelector('.library-grid .exercise-card[data-exercise-id="tibialis-raise"]'),
+        'expected tibialis-raise under tibialis_foot filter',
+      );
+      app.main.querySelector('[data-action="clear-library-muscles"]').click();
+
+      const extensorBtn = app.main.querySelector('[data-anatomy-muscle="forearm_extensors_pronators"]');
+      assert.ok(extensorBtn, 'expected forearm_extensors_pronators muscle region');
+      extensorBtn.click();
+      assert.ok(
+        app.main.querySelector('.library-grid .exercise-card[data-exercise-id="wrist-extensor-curl"]'),
+        'expected wrist-extensor-curl under forearm_extensors_pronators filter',
+      );
+      app.main.querySelector('[data-action="clear-library-muscles"]').click();
+
+      // Clicking a new mocap overlay exercise card opens #viewer cleanly
+      const newCard = app.main.querySelector('.library-grid .exercise-card[data-exercise-id="tibialis-raise"]');
+      assert.ok(newCard, 'expected tibialis-raise card in #library');
+      assert.ok(newCard.querySelector('.exercise-meta-chips')?.textContent?.includes('Diff '), 'expected metadata chips on tibialis-raise card');
+      newCard.click();
+      assert.ok(app.viewerDialog.open, 'expected #viewer dialog to open for tibialis-raise');
+      assert.ok(app.viewerDialog.querySelector('.demo-stage'), 'expected .demo-stage viewport in #viewer');
+      assert.ok(
+        app.viewerDialog.querySelector('.demo-stage .vitruvian-muscle-hud .vitruvian-muscle-svg .vitruvian-muscle-active'),
+        'expected active Vitruvian muscle overlay in #viewer for tibialis-raise',
+      );
+      assert.ok((app.viewerDialog.querySelector('.cue')?.textContent || '').trim().length > 0, 'expected coaching cue in #viewer');
       app.viewerDialog.querySelector('[data-action="close-viewer"]')?.click();
 
       // 3. Start Action Mode (#player) -> Vitruvian HUD in #player-3d
