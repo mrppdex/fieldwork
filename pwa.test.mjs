@@ -5559,8 +5559,8 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
     });
     try {
       const todayText = app.main.textContent || '';
-      assert.match(todayText, /Round 1 of 3/);
-      assert.match(todayText, /Rest 90s between rounds/);
+      assert.match(todayText, /3 rounds · 90 s rest/);
+      assert.doesNotMatch(todayText, /Round 1 of 3/);
 
       app.main.querySelector('[data-action="start"]')?.click();
       assert.match(app.playerDialog.textContent || '', /Round 1 of 3/);
@@ -5585,6 +5585,57 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       assert.equal(sess.blocksCompleted?.[0]?.plannedRounds, 3);
       assert.equal(sess.blocksCompleted?.[0]?.completedRounds, 2);
       assert.equal(sess.exercises?.[0]?.sets?.length, 2, 'only 2 completed rounds should be recorded');
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('shows "/ side" on unilateral exercises and avoids repeating round count in overview (#93)', async () => {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: { plan: 'cali', minutes: 40, gear: ['band'] },
+      adaptiveState: {
+        version: 2,
+        profile: { equipment: ['band'], climbingGrade: '7a' },
+        orchestratedSchedule: {
+          [todayIso]: {
+            id: `fw-${todayIso}-unilateral`,
+            date: todayIso,
+            planId: 'cali',
+            minutes: 40,
+            origin: 'coach',
+            orchestratedBy: 'mcp',
+            title: 'Core, Hip Stability & Rotator Cuff',
+            blocks: [
+              {
+                id: 'blk-core',
+                name: 'Core & Hip Block',
+                rounds: 3,
+                restSecBetweenRounds: 60,
+                exercises: [
+                  { exerciseId: 'copenhagen-plank', holdSec: 20 },
+                  { exerciseId: 'pallof-press', name: 'Pallof Press', reps: 10, notes: '10 per side' },
+                  { exerciseId: 'dead-bug', reps: 8 },
+                  { exerciseId: 'side-plank', holdSec: 30 },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    });
+    try {
+      const blocksText = app.main.querySelector('.coach-blocks-list')?.textContent || '';
+      assert.match(blocksText, /3 rounds · 60 s rest/);
+      assert.doesNotMatch(blocksText, /Round 1 of 3/);
+      assert.match(blocksText, /20 s \/ side/);
+      assert.match(blocksText, /10 \/ side/);
+      assert.match(blocksText, /8 \/ side/);
+      assert.match(blocksText, /30 s \/ side/);
+
+      app.main.querySelector('[data-action="start"]')?.click();
+      assert.match(app.playerDialog.textContent || '', /Round 1 of 3/);
     } finally {
       app.cleanup();
     }

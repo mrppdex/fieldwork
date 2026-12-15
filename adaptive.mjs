@@ -1636,6 +1636,7 @@ export function normalizeCoachScheduleBlocks(entry) {
     if (ex.loadKg !== undefined && ex.loadKg !== null && Number.isFinite(Number(ex.loadKg))) out.loadKg = Number(ex.loadKg);
     if (ex.rirTarget !== undefined && ex.rirTarget !== null && Number.isFinite(Number(ex.rirTarget))) out.rirTarget = Number(ex.rirTarget);
     if (ex.restSec != null && Number.isFinite(Number(ex.restSec))) out.restSec = clamp(Math.round(Number(ex.restSec)), 0, 600);
+    if (ex.perSide === true || ex.bothSides === true) out.perSide = true;
     if (typeof ex.notes === 'string' && ex.notes.trim()) out.notes = ex.notes.trim();
     return out;
   };

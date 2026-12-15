@@ -1074,6 +1074,15 @@ function getAdaptiveSession() {
     activeOrch.exerciseIds.length > 0 &&
     Object.keys(manualSwaps).length === 0 &&
     Object.keys(coachStationOverrides).length === 0;
+  const isPerSideExercise = (ex, extraNotes = "") =>
+    Boolean(
+      ex?.bothSides ||
+        ex?.perSide ||
+        ex?.intervals?.perSide ||
+        /\b(?:per|each)\s+(?:side|arm|leg|hand)\b|\/\s*side\b/i.test(
+          String(extraNotes || ex?.coachNote || ""),
+        ),
+    );
   const hydrateCoachEx = (exSpec, roundsCount, slotSeconds, boardName, bw, inventory) => {
     const meta = getExerciseById(exSpec.exerciseId) || {
       id: exSpec.exerciseId,
@@ -1108,11 +1117,16 @@ function getAdaptiveSession() {
       hydrated.recommendedLoadKg = exSpec.loadKg;
       hydrated.targetLoadKg = exSpec.loadKg;
     }
+    const perSide = isPerSideExercise(hydrated, exSpec.notes);
+    if (perSide) {
+      hydrated.bothSides = true;
+      hydrated.perSide = true;
+    }
     const volParts = [];
     if (exSpec.reps != null) {
-      volParts.push(`${setsCount}×${exSpec.reps} reps`);
+      volParts.push(perSide ? `${setsCount}×${exSpec.reps} / side` : `${setsCount}×${exSpec.reps} reps`);
     } else if (exSpec.holdSec != null) {
-      volParts.push(`${setsCount}×${exSpec.holdSec}s`);
+      volParts.push(perSide ? `${setsCount}×${exSpec.holdSec} s / side` : `${setsCount}×${exSpec.holdSec}s`);
     } else if (setsCount > 0) {
       volParts.push(`${setsCount} sets`);
     }
@@ -1131,6 +1145,7 @@ function getAdaptiveSession() {
       hydrated.intervals = {
         ...hydrated.intervals,
         sets: setsCount,
+        ...(perSide ? { perSide: true } : {}),
         ...(exSpec.holdSec != null ? { workSec: exSpec.holdSec } : {}),
       };
     }
@@ -1230,17 +1245,22 @@ function getAdaptiveSession() {
       }
       const rxOverride = rxById.get(meta.id);
       if (rxOverride) {
+        const perSide = isPerSideExercise(hydrated, rxOverride.notes);
+        if (perSide) {
+          hydrated.bothSides = true;
+          hydrated.perSide = true;
+        }
         const volParts = [];
         if (rxOverride.sets != null && rxOverride.reps != null) {
-          volParts.push(`${rxOverride.sets}×${rxOverride.reps}`);
+          volParts.push(perSide ? `${rxOverride.sets}×${rxOverride.reps} / side` : `${rxOverride.sets}×${rxOverride.reps}`);
         } else if (rxOverride.sets != null && rxOverride.holdSec != null) {
-          volParts.push(`${rxOverride.sets}×${rxOverride.holdSec}s`);
+          volParts.push(perSide ? `${rxOverride.sets}×${rxOverride.holdSec} s / side` : `${rxOverride.sets}×${rxOverride.holdSec}s`);
         } else if (rxOverride.sets != null) {
           volParts.push(`${rxOverride.sets} sets`);
         } else if (rxOverride.reps != null) {
-          volParts.push(`${rxOverride.reps} reps`);
+          volParts.push(perSide ? `${rxOverride.reps} / side` : `${rxOverride.reps} reps`);
         } else if (rxOverride.holdSec != null) {
-          volParts.push(`${rxOverride.holdSec}s`);
+          volParts.push(perSide ? `${rxOverride.holdSec} s / side` : `${rxOverride.holdSec}s`);
         }
         let customDose = volParts.join(" ");
         if (rxOverride.loadKg != null) {
@@ -2341,12 +2361,23 @@ function renderTodayView() {
           ${coachBlocksList
             .map((b) => {
               const roundsLbl = `${b.rounds} ${b.rounds === 1 ? "round" : "rounds"}`;
-              const restLbl = b.restSecBetweenRounds ? ` · Rest ${b.restSecBetweenRounds}s between rounds` : "";
+              const restLbl = b.restSecBetweenRounds ? ` · ${b.restSecBetweenRounds} s rest` : "";
               const rows = (b.exercises || [])
                 .map((ex) => {
+                  const perSide = Boolean(
+                    ex.bothSides ||
+                      ex.perSide ||
+                      ex.intervals?.perSide ||
+                      /\b(?:per|each)\s+(?:side|arm|leg|hand)\b|\/\s*side\b/i.test(
+                        String(ex.coachNote || ""),
+                      ),
+                  );
                   const targetParts = [];
-                  if (ex.targetReps != null) targetParts.push(`${ex.targetReps} reps`);
-                  else if (ex.targetHoldSec != null) targetParts.push(`${ex.targetHoldSec}s`);
+                  if (ex.targetReps != null) {
+                    targetParts.push(perSide ? `${ex.targetReps} / side` : `${ex.targetReps} reps`);
+                  } else if (ex.targetHoldSec != null) {
+                    targetParts.push(perSide ? `${ex.targetHoldSec} s / side` : `${ex.targetHoldSec}s`);
+                  }
                   if (ex.loadKg != null) targetParts.push(ex.loadKg > 0 ? `+${ex.loadKg} kg` : `${ex.loadKg} kg`);
                   if (ex.targetRir != null) targetParts.push(`RIR ${ex.targetRir}`);
                   return `<div class="coach-block-ex-row">
@@ -2358,7 +2389,7 @@ function renderTodayView() {
               return `<div class="coach-block-card">
                 <div class="coach-block-head">
                   <strong>${escapeHtml(b.name)}</strong>
-                  <span class="spec-badge">Round 1 of ${b.rounds} · ${escapeHtml(roundsLbl)}${escapeHtml(restLbl)}</span>
+                  <span class="spec-badge">${escapeHtml(roundsLbl)}${escapeHtml(restLbl)}</span>
                 </div>
                 <div class="coach-block-exercises">${rows}</div>
               </div>`;
