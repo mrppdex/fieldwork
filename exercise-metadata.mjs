@@ -187,6 +187,13 @@ const INTERNAL_GEAR_MAP = {
   'box-lateral-step-over': 'Plyo box (40×50×60 cm)',
   'box-squat': 'Plyo box (40×50×60 cm)',
   'box-step-up': 'Plyo box (40×50×60 cm)',
+  'tibialis-raise': 'Clear wall',
+  'bent-knee-soleus-hold': 'Clear wall',
+  'pallof-press': 'Resistance band',
+  'banded-glute-bridge': 'Resistance band',
+  'band-external-rotation': 'Resistance band',
+  'banded-monster-walk': 'Resistance band',
+  'wrist-extensor-curl': 'Dumbbells',
 };
 
 const INTERNAL_LADDERS = {
@@ -339,6 +346,16 @@ const INTERNAL_LADDERS = {
   'box-jump': { stressZones: ['knees', 'ankles_calves', 'hips'], regressions: ['box-step-up', 'jump-squat'], progressions: [] },
   'box-depth-drop': { stressZones: ['knees', 'ankles_calves', 'hips'], regressions: ['box-step-up', 'calf-raise'], progressions: ['box-jump'] },
   'box-lateral-step-over': { stressZones: ['knees', 'ankles_calves', 'hips'], regressions: ['box-step-up', 'skater-step'], progressions: [] },
+  'tibialis-raise': { stressZones: ['ankles_calves'], regressions: ['ankle-rock'], progressions: ['calf-raise'] },
+  'single-leg-calf-hold': { stressZones: ['ankles_calves'], regressions: ['bent-knee-soleus-hold', 'calf-raise'], progressions: [] },
+  'bent-knee-soleus-hold': { stressZones: ['ankles_calves', 'knees'], regressions: ['bent-knee-calf-raise'], progressions: ['single-leg-calf-hold'] },
+  'pallof-press': { stressZones: ['lower_back', 'shoulders'], regressions: ['dead-bug'], progressions: ['hardstyle-plank'] },
+  'banded-glute-bridge': { stressZones: ['hips', 'lower_back'], regressions: ['side-lying-hip-abduction'], progressions: ['single-leg-bridge'] },
+  'prone-y-raise': { stressZones: ['upper_back', 'shoulders', 'lower_back'], regressions: ['prone-t-raise'], progressions: [] },
+  'band-external-rotation': { stressZones: ['shoulders', 'elbows'], regressions: ['prone-t-raise'], progressions: ['prone-y-raise'] },
+  'banded-monster-walk': { stressZones: ['hips', 'knees'], regressions: ['side-lying-hip-abduction'], progressions: ['skater-step'] },
+  'alternate-leg-bound': { stressZones: ['knees', 'ankles_calves', 'hips'], regressions: ['skater-bound'], progressions: [] },
+  'wrist-extensor-curl': { stressZones: ['wrists', 'elbows'], regressions: ['wrist-rock'], progressions: [] },
 };
 
 const RAW_METADATA = {

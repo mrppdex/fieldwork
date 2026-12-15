@@ -262,4 +262,23 @@ describe('Mocap overlay integration', () => {
     assert.equal(container.childNodes.length, 1);
     cleanup();
   });
+
+  it('exposes all 10 initial mocap overlay exercises in catalog, profiles, and prescriptions without auto-injection', () => {
+    Object.assign(MOCAP_MOTIONS_3D, initialMotions);
+    Object.assign(MOCAP_EXERCISES, initialExercises);
+
+    const ids = Object.keys(initialExercises);
+    assert.equal(ids.length, 10);
+    const catalogIds = new Set(getExerciseCatalog().map(ex => ex.id));
+    for (const id of ids) {
+      assert.equal(catalogIds.has(id), true, `${id} missing from catalog`);
+      assert.ok(EXERCISE_PROFILES[id], `${id} missing from EXERCISE_PROFILES`);
+      const rx = getExercisePrescription(id, 180);
+      assert.ok(rx, `${id} missing prescription`);
+      assert.deepEqual(initialExercises[id].plans, [], `${id} expected plans: []`);
+    }
+    const bound = getExerciseById('alternate-leg-bound');
+    assert.equal(bound?.bothSides, true);
+    assert.equal(getExercisePrescription('alternate-leg-bound', 180)?.intervals?.perSide, true);
+  });
 });

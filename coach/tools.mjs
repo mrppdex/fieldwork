@@ -314,7 +314,7 @@ export const COACH_TOOL_DEFINITIONS = [
     function: {
       name: "search_exercises",
       description:
-        "Search the 149-movement 3D library for safe exercises matching a keyword, movement pattern, or available equipment.",
+        "Search the live 3D movement library for safe exercises matching a keyword, movement pattern, or available equipment.",
       parameters: {
         type: "object",
         properties: {
@@ -394,7 +394,7 @@ export const COACH_TOOL_DEFINITIONS = [
         properties: {
           stationIndex: { type: "integer", minimum: 0, description: "0-based flat station index across warm-up, main, cool-down." },
           fromExerciseId: { type: "string", description: "Optional current exercise ID to match." },
-          toExerciseId: { type: "string", description: "Target exercise ID from the 149-movement library." },
+          toExerciseId: { type: "string", description: "Target exercise ID from the live movement library." },
           reason: { type: "string", description: "Brief explanation shown on the station card." },
         },
       },
