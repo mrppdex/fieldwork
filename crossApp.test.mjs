@@ -522,4 +522,113 @@ describe("Fieldwork cross-app coordination & PWA bypass", () => {
       else Object.defineProperty(globalThis, "navigator", { value: prevNavigator, configurable: true });
     }
   });
+
+  it("MCP token bridge guards signed-out calls and supports fetch fallback + SDK delegation", async () => {
+    const prevFetch = globalThis.fetch;
+    const fetchCalls = [];
+    globalThis.fetch = async (url, init = {}) => {
+      fetchCalls.push({ url, init });
+      if (url === "/api/sync/mcp-tokens" && (!init.method || init.method === "GET")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            tokens: [{ id: "tok-1", label: "Claude", tokenPrefix: "mcp_abc" }],
+            endpoints: { proxy: "/mcp", direct: "https://example.com/mcp" },
+          }),
+        };
+      }
+      if (url === "/api/sync/mcp-tokens" && init.method === "POST") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            token: "mcp_secret_value",
+            key: { id: "tok-2", label: "Cursor", tokenPrefix: "mcp_def" },
+          }),
+        };
+      }
+      if (url === "/api/sync/mcp-tokens/tok-2" && init.method === "DELETE") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, revokedId: "tok-2" }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({ error: "Not found" }) };
+    };
+
+    try {
+      let signedInUser = null;
+      const fakeSdk = {
+        createCloudSyncClient: () => ({
+          init: async () => {},
+          getCurrentUser: () => signedInUser,
+          getStatus: () => ({ user: signedInUser, state: signedInUser ? "synced" : "signed_out", revision: 1 }),
+          pushLoadEvents: async () => ({ ok: true }),
+          fetchCoachContext: async () => null,
+          syncNow: async () => {},
+          schedulePush: () => {},
+          signOut: async () => {},
+        }),
+      };
+
+      const bridge = createFieldworkSyncBridge({
+        readLocalState: () => ({}),
+        writeLocalState: () => {},
+        hasLocalData: () => false,
+        mergeLocalAndRemote: (l) => l,
+        sdkLoader: async () => fakeSdk,
+      });
+
+      // Signed out: must never fire /api/sync/mcp-tokens
+      const emptyRes = await bridge.listMcpTokens();
+      assert.deepEqual(emptyRes, { tokens: [], endpoints: null });
+      await assert.rejects(() => bridge.createMcpToken({ label: "Blocked" }), /Sign in/);
+      await assert.rejects(() => bridge.revokeMcpToken("tok-1"), /Sign in/);
+      assert.equal(fetchCalls.length, 0);
+
+      // Signed in: falls back to same-origin fetch when SDK lacks MCP token methods
+      signedInUser = { id: "user-1", email: "athlete@example.com" };
+      await bridge.init();
+
+      const listed = await bridge.listMcpTokens();
+      assert.equal(listed.tokens.length, 1);
+      assert.equal(listed.endpoints.proxy, "/mcp");
+      assert.equal(fetchCalls[0].init.credentials, "same-origin");
+
+      const created = await bridge.createMcpToken({ label: "Cursor", expiresInDays: 30 });
+      assert.equal(created.token, "mcp_secret_value");
+      assert.equal(fetchCalls[1].init.method, "POST");
+      assert.equal(fetchCalls[1].init.credentials, "same-origin");
+
+      const revoked = await bridge.revokeMcpToken("tok-2");
+      assert.equal(revoked.revokedId, "tok-2");
+      assert.equal(fetchCalls[2].init.method, "DELETE");
+      assert.equal(fetchCalls[2].init.credentials, "same-origin");
+
+      // SDK delegation when methods are present
+      let sdkDelegated = 0;
+      fakeSdk.listMcpTokens = async () => {
+        sdkDelegated += 1;
+        return { tokens: [], endpoints: { proxy: "/mcp" } };
+      };
+      fakeSdk.createMcpToken = async (inp) => {
+        sdkDelegated += 1;
+        return { ok: true, token: "sdk_tok", key: { id: "tok-sdk", label: inp.label } };
+      };
+      fakeSdk.revokeMcpToken = async (id) => {
+        sdkDelegated += 1;
+        return { ok: true, revokedId: id };
+      };
+      await bridge.listMcpTokens();
+      await bridge.createMcpToken({ label: "SDK" });
+      await bridge.revokeMcpToken("tok-sdk");
+      assert.equal(sdkDelegated, 3);
+      assert.equal(fetchCalls.length, 3);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
 });

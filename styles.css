@@ -4502,6 +4502,58 @@ dialog[open]::backdrop {
   gap: 6px;
   flex-wrap: wrap;
 }
+.mcp-token-create-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+@media (max-width: 560px) {
+  .mcp-token-create-form {
+    grid-template-columns: 1fr;
+  }
+}
+.mcp-token-reveal {
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.25));
+  background: var(--surface, rgba(0, 0, 0, 0.14));
+}
+.mcp-token-value {
+  display: block;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8rem;
+  word-break: break-all;
+  user-select: all;
+}
+.mcp-token-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mcp-token-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
+}
+.mcp-token-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
 /* ==========================================================================
    Difficulty Scrubber, SZTAB Banner, Metadata Chips & Science Dashboards
    ========================================================================== */

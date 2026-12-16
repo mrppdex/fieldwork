@@ -9560,6 +9560,80 @@ let cloudCallbackMode = null;
 let cloudInviteToken = "";
 let cloudCaps = { available: false, disableSignup: true, providers: [] };
 
+let mcpTokens = [];
+let mcpEndpoints = null;
+let mcpTokensLoaded = false;
+let mcpTokensLoading = false;
+let mcpTokensError = null;
+let mcpCreatedToken = null;
+let mcpCopyNotice = null;
+let mcpRevokingId = null;
+
+function resetMcpTokenModalState() {
+  mcpTokens = [];
+  mcpEndpoints = null;
+  mcpTokensLoaded = false;
+  mcpTokensLoading = false;
+  mcpTokensError = null;
+  mcpCreatedToken = null;
+  mcpCopyNotice = null;
+  mcpRevokingId = null;
+}
+
+function formatMcpDate(value) {
+  if (!value) return "";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  return d.toISOString().slice(0, 10);
+}
+
+async function copyTextToClipboard(text) {
+  if (!text) return false;
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fall back to execCommand below
+  }
+  try {
+    if (typeof document === "undefined") return false;
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+}
+
+async function loadMcpTokensIfNeeded({ force = false } = {}) {
+  const st = syncBridge?.getStatus?.();
+  if (!st?.user) return;
+  if (!force && (mcpTokensLoaded || mcpTokensLoading)) return;
+  mcpTokensLoading = true;
+  mcpTokensError = null;
+  if (coachSettingsDialog?.open) renderCoachSettingsModal();
+  try {
+    const res = await syncBridge.listMcpTokens();
+    mcpTokens = Array.isArray(res?.tokens) ? res.tokens : [];
+    mcpEndpoints = res?.endpoints || null;
+    mcpTokensLoaded = true;
+  } catch (err) {
+    mcpTokensError = err?.message || "Failed to load MCP access keys.";
+  } finally {
+    mcpTokensLoading = false;
+    if (coachSettingsDialog?.open) renderCoachSettingsModal();
+  }
+}
+
 export function readFullFieldworkSyncSnapshot() {
   const adaptive = readStorage("adaptive.v2", state);
   const setup = readStorage("setup", null);
@@ -9866,8 +9940,13 @@ const syncBridge = createFieldworkSyncBridge({
       suppressSyncSchedule = false;
     }
   },
-  onStatusChange: () => {
+  onStatusChange: (st) => {
     if (typeof document === "undefined") return;
+    if (!st?.user) {
+      resetMcpTokenModalState();
+    } else if (coachSettingsDialog?.open && !mcpTokensLoaded && !mcpTokensLoading) {
+      void loadMcpTokensIfNeeded();
+    }
     if (coachSettingsDialog?.open) renderCoachSettingsModal();
     render();
   },
@@ -9994,10 +10073,89 @@ function renderCoachSettingsModal() {
           </div>
         </form>`;
 
+  const showMcpKeys = Boolean(
+    syncSt.available &&
+      syncSt.user &&
+      !(cloudCallbackMode === "invite" && cloudInviteToken) &&
+      cloudCallbackMode !== "recovery",
+  );
+  const activeMcpTokens = mcpTokens.filter((k) => k && !k.revokedAt);
+  const mcpKeysHtml = showMcpKeys
+    ? `<div class="cloud-sync-box mcp-keys-box">
+        <div class="cloud-sync-head">
+          <b>MCP Access Keys</b>
+          <a href="/#mcp-keys" target="_blank" rel="noopener noreferrer" class="help" style="color:var(--accent);">Manage on PAWEL-DOS</a>
+        </div>
+        <p class="help">Create bearer keys to connect external AI assistants to your Fieldwork &amp; PAWEL-DOS MCP server.</p>
+        <form id="mcp-token-create-form" class="mcp-token-create-form">
+          <input
+            class="field-input"
+            id="mcp-token-label"
+            name="label"
+            type="text"
+            maxlength="64"
+            placeholder="Key label (e.g. Claude Desktop)"
+            required
+          />
+          <select class="field-input" id="mcp-token-expiry" name="expiresInDays" aria-label="Key expiration">
+            <option value="">Never expires</option>
+            <option value="30">30 days</option>
+            <option value="90">90 days</option>
+            <option value="365">365 days</option>
+          </select>
+          <button type="submit" class="primary" data-action="mcp-create-token">Create MCP Key</button>
+        </form>
+        ${
+          mcpCreatedToken?.token
+            ? `<div class="mcp-token-reveal" role="status">
+                <div class="cloud-sync-head" style="margin-bottom:4px;">
+                  <b>New Key Created${mcpCreatedToken.label ? `: ${escapeHtml(mcpCreatedToken.label)}` : ""}</b>
+                  <span class="help">Shown once</span>
+                </div>
+                <p class="help" style="margin:0 0 6px;">Copy this token now — it will not be shown again.</p>
+                <code class="mcp-token-value">${escapeHtml(mcpCreatedToken.token)}</code>
+                <div class="dialog-actions" style="justify-content:flex-start;margin-top:8px;">
+                  <button type="button" class="neutral" data-action="mcp-copy-token">Copy Token</button>
+                  <button type="button" class="neutral" data-action="mcp-copy-json">Copy MCP JSON</button>
+                </div>
+                ${mcpCopyNotice ? `<p class="help" style="color:var(--mint-ink);margin:6px 0 0;">${escapeHtml(mcpCopyNotice)}</p>` : ""}
+              </div>`
+            : ""
+        }
+        ${mcpTokensError ? `<p class="help" style="color:var(--danger, #e11d48);margin-top:6px;">${escapeHtml(mcpTokensError)}</p>` : ""}
+        ${
+          mcpTokensLoading && !mcpTokensLoaded
+            ? `<p class="help" style="margin-top:8px;">Loading MCP keys…</p>`
+            : activeMcpTokens.length > 0
+              ? `<ul class="mcp-token-list">
+                  ${activeMcpTokens
+                    .map((k) => {
+                      const prefix = k.tokenPrefix ? `${k.tokenPrefix}...` : "mcp_...";
+                      const lastUsed = k.lastUsedAt ? `Last used ${formatMcpDate(k.lastUsedAt)}` : "Never used";
+                      const expires = k.expiresAt ? `Expires ${formatMcpDate(k.expiresAt)}` : "Never expires";
+                      const isRevoking = mcpRevokingId && mcpRevokingId === k.id;
+                      return `<li class="mcp-token-item">
+                        <div class="mcp-token-meta">
+                          <b>${escapeHtml(k.label || "Untitled key")}</b>
+                          <span class="help"><code>${escapeHtml(prefix)}</code> · ${escapeHtml(lastUsed)} · ${escapeHtml(expires)}</span>
+                        </div>
+                        <button type="button" class="neutral" data-action="mcp-revoke-token" data-token-id="${escapeHtml(k.id || "")}" ${isRevoking ? "disabled" : ""}>${isRevoking ? "Revoking…" : "Revoke"}</button>
+                      </li>`;
+                    })
+                    .join("")}
+                </ul>`
+              : mcpTokensLoaded
+                ? `<p class="help" style="margin-top:8px;">No active MCP keys yet.</p>`
+                : ""
+        }
+      </div>`
+    : "";
+
   coachSettingsDialog.innerHTML = `
     <div class="viewer-body">
       ${dialogHead("AI Coach & Cloud Sync", "coach-settings-close")}
       ${cloudSyncHtml}
+      ${mcpKeysHtml}
       <h2 id="coach-settings-title" tabindex="-1">Connect AI Coach</h2>
       <p class="help">Your Gemini and DeepSeek API keys sync encrypted when signed in, or stay in local browser storage when offline. Without a key, Local Coach still works offline.</p>
 
@@ -10105,13 +10263,22 @@ function openCoachSettingsModal() {
   coachKeyVisible = false;
   coachTestStatus = null;
   cloudAuthNotice = null;
+  resetMcpTokenModalState();
   renderCoachSettingsModal();
+  if (syncBridge.getStatus().user) {
+    void loadMcpTokensIfNeeded();
+  }
   const ensureSyncReady = !syncBridge.getStatus().available
     ? syncBridge.retryInit().then(() => syncBridge.getCapabilities())
     : syncBridge.getCapabilities();
   void ensureSyncReady.then((caps) => {
     cloudCaps = caps;
-    if (coachSettingsDialog.open) renderCoachSettingsModal();
+    if (coachSettingsDialog.open) {
+      if (syncBridge.getStatus().user) {
+        void loadMcpTokensIfNeeded();
+      }
+      renderCoachSettingsModal();
+    }
   });
   if (!coachSettingsDialog.open) coachSettingsDialog.showModal();
   coachSettingsDialog.querySelector("#coach-settings-title")?.focus({ preventScroll: true });
@@ -10179,11 +10346,67 @@ coachSettingsDialog?.addEventListener("click", (ev) => {
     });
   } else if (action === "cloud-sign-out") {
     void syncBridge.signOut({ clearLocalSecrets: true }).then(() => {
+      resetMcpTokenModalState();
       coachSettingsDraft = { ...normalizeCoachSettings(coachSettings) };
       renderCoachSettingsModal();
       render();
       notice("Signed out and cleared local API key.");
     });
+  } else if (action === "mcp-copy-token") {
+    if (!mcpCreatedToken?.token) return;
+    void copyTextToClipboard(mcpCreatedToken.token).then((ok) => {
+      mcpCopyNotice = ok ? "Token copied to clipboard." : "Copy failed — select and copy manually.";
+      if (coachSettingsDialog.open) renderCoachSettingsModal();
+    });
+  } else if (action === "mcp-copy-json") {
+    if (!mcpCreatedToken?.token) return;
+    const mcpUrl =
+      mcpEndpoints?.proxy ||
+      mcpEndpoints?.direct ||
+      (typeof window !== "undefined" && window.location?.origin
+        ? `${window.location.origin}/mcp`
+        : "https://www.pawelpiela.com/mcp");
+    const jsonPayload = JSON.stringify(
+      {
+        mcpServers: {
+          "pawel-dos": {
+            url: mcpUrl,
+            headers: {
+              Authorization: `Bearer ${mcpCreatedToken.token}`,
+            },
+          },
+        },
+      },
+      null,
+      2,
+    );
+    void copyTextToClipboard(jsonPayload).then((ok) => {
+      mcpCopyNotice = ok ? "MCP JSON copied to clipboard." : "Copy failed — select and copy manually.";
+      if (coachSettingsDialog.open) renderCoachSettingsModal();
+    });
+  } else if (action === "mcp-revoke-token") {
+    const tokenId = btn.dataset.tokenId || "";
+    if (!tokenId || mcpRevokingId) return;
+    mcpRevokingId = tokenId;
+    mcpTokensError = null;
+    renderCoachSettingsModal();
+    void syncBridge
+      .revokeMcpToken(tokenId)
+      .then(() => {
+        mcpTokens = mcpTokens.filter((k) => k?.id !== tokenId);
+        if (mcpCreatedToken?.key?.id === tokenId) {
+          mcpCreatedToken = null;
+          mcpCopyNotice = null;
+        }
+        notice("MCP key revoked.");
+      })
+      .catch((err) => {
+        mcpTokensError = err?.message || "Failed to revoke MCP access key.";
+      })
+      .finally(() => {
+        mcpRevokingId = null;
+        if (coachSettingsDialog.open) renderCoachSettingsModal();
+      });
   } else if (action === "toggle-key-vis") {
     coachKeyVisible = !coachKeyVisible;
     renderCoachSettingsModal();
@@ -10236,15 +10459,59 @@ coachSettingsDialog?.addEventListener("click", (ev) => {
   }
 });
 
+coachSettingsDialog?.addEventListener("close", () => {
+  resetMcpTokenModalState();
+});
+
 coachSettingsDialog?.addEventListener("submit", async (ev) => {
   const form = ev.target?.closest?.("form");
   if (!form) return;
   const formId = form.id;
-  if (formId !== "cloud-signin-form" && formId !== "cloud-invite-form" && formId !== "cloud-recovery-form") {
+  if (
+    formId !== "cloud-signin-form" &&
+    formId !== "cloud-invite-form" &&
+    formId !== "cloud-recovery-form" &&
+    formId !== "mcp-token-create-form"
+  ) {
     return;
   }
   ev.preventDefault();
   syncDraftFromModalInputs();
+
+  if (formId === "mcp-token-create-form") {
+    const label = $("#mcp-token-label", form)?.value?.trim() || "";
+    const expiryVal = $("#mcp-token-expiry", form)?.value || "";
+    const expiresInDays = expiryVal ? Number(expiryVal) : null;
+    if (!label) {
+      mcpTokensError = "Enter a label for the MCP key.";
+      renderCoachSettingsModal();
+      return;
+    }
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
+    mcpTokensError = null;
+    mcpCopyNotice = null;
+    try {
+      const res = await syncBridge.createMcpToken({ label, expiresInDays });
+      mcpCreatedToken = {
+        token: res?.token || "",
+        key: res?.key || null,
+        label: res?.key?.label || label,
+      };
+      if (res?.key) {
+        mcpTokens = [res.key, ...mcpTokens.filter((k) => k?.id !== res.key.id)];
+        mcpTokensLoaded = true;
+      }
+      renderCoachSettingsModal();
+      void loadMcpTokensIfNeeded({ force: true });
+    } catch (err) {
+      mcpTokensError = err?.message || "Failed to create MCP access key.";
+      renderCoachSettingsModal();
+    } finally {
+      if (submitBtn && submitBtn.isConnected) submitBtn.disabled = false;
+    }
+    return;
+  }
 
   const noticeEl = $("#cloud-auth-notice", form);
   const submitBtn = form.querySelector('button[type="submit"]');
@@ -10273,6 +10540,7 @@ coachSettingsDialog?.addEventListener("submit", async (ev) => {
       }
       cloudAuthNotice = null;
       renderCoachSettingsModal();
+      void loadMcpTokensIfNeeded({ force: true });
       render();
       notice("Signed in & synced.");
     } else if (formId === "cloud-invite-form") {
@@ -10291,6 +10559,7 @@ coachSettingsDialog?.addEventListener("submit", async (ev) => {
       cloudInviteToken = "";
       cloudAuthNotice = null;
       renderCoachSettingsModal();
+      void loadMcpTokensIfNeeded({ force: true });
       render();
       notice("Account activated & synced.");
     } else if (formId === "cloud-recovery-form") {
