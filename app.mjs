@@ -135,6 +135,7 @@ const shortProtocolLabel = {
   h: "H · Elite Pockets & Monos",
   i: "I · Elite Hard Repeaters",
   j: "J · Elite Sloper & Offset",
+  k: "K · RFD Snap Pulls",
 };
 
 const handstandStages = {

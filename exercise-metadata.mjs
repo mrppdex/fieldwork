@@ -47,6 +47,7 @@ const VALID_STIMULUS_SET = new Set(PRIMARY_STIMULI);
 
 const HEAVY_FINGER_IDS = new Set([
   'bm-max-hang',
+  'bm-rfd-pull',
   'bm-density-hang',
   'bm-repeaters',
   'bm-min-edge',
@@ -128,6 +129,7 @@ const INTERNAL_GEAR_MAP = {
   'bm-density-hang': 'Beastmaker 1000',
   'bm-front2-pocket': 'Beastmaker 1000',
   'bm-max-hang': 'Beastmaker 1000',
+  'bm-rfd-pull': 'Beastmaker 1000',
   'bm-min-edge': 'Beastmaker 1000',
   'bm-mono-hang': 'Beastmaker 1000',
   'bm-offset-hang': 'Beastmaker 1000',
@@ -208,6 +210,7 @@ const INTERNAL_LADDERS = {
   'board-hang': { stressZones: ['fingers', 'wrists', 'elbows', 'shoulders'], regressions: ['forearm-release'], progressions: ['bm-density-hang', 'bm-max-hang'] },
   'bm-ramp-hang': { stressZones: ['fingers', 'wrists'], regressions: ['forearm-release'], progressions: ['bm-density-hang', 'bm-max-hang'] },
   'bm-max-hang': { stressZones: ['fingers', 'wrists', 'elbows', 'shoulders'], regressions: ['bm-density-hang', 'board-hang'], progressions: ['bm-min-edge'] },
+  'bm-rfd-pull': { stressZones: ['fingers', 'wrists', 'elbows', 'shoulders'], regressions: ['bm-density-hang', 'board-hang'], progressions: ['bm-max-hang'] },
   'bm-density-hang': { stressZones: ['fingers', 'wrists', 'elbows', 'shoulders'], regressions: ['board-hang', 'bm-ramp-hang'], progressions: ['bm-repeaters', 'bm-max-hang'] },
   'bm-repeaters': { stressZones: ['fingers', 'wrists', 'elbows'], regressions: ['bm-density-hang', 'board-hang'], progressions: ['bm-max-hang'] },
   'bm-min-edge': { stressZones: ['fingers', 'wrists', 'elbows'], regressions: ['bm-max-hang', 'board-hang'], progressions: ['bm-one-arm-hang'] },
@@ -399,6 +402,7 @@ const RAW_METADATA = {
   'bm-sloper-hang': [6, 3, 'upper', ['finger_flexors', 'forearm_extensors_pronators'], ['lats_teres', 'anterior_delts'], 3, 1, 4, 48, 1.4, 'max_strength', 'kg_hang', 7, 10, 2, 3, 150, 5],
   'bm-front2-pocket': [6, 3, 'upper', ['finger_flexors'], ['forearm_extensors_pronators', 'lats_teres'], 4, 1, 5, 48, 1.2, 'max_strength', 'kg_hang', 7, 10, 2, 3, 180, 5],
   'bm-max-hang': [7, 3, 'upper', ['finger_flexors'], ['forearm_extensors_pronators', 'lats_teres', 'upper_back_scapular'], 5, 1, 5, 72, 1.1, 'max_strength', 'kg_hang', 7, 10, 1, 2, 180, 6],
+  'bm-rfd-pull': [6, 3, 'upper', ['finger_flexors'], ['forearm_extensors_pronators', 'lats_teres', 'upper_back_scapular'], 5, 1, 4, 48, 1.3, 'power_rfd', 'kg_hang', 2, 4, 2, 3, 120, 5],
   'bm-pocket': [7, 3, 'upper', ['finger_flexors'], ['forearm_extensors_pronators', 'lats_teres'], 4, 1, 5, 48, 1.2, 'max_strength', 'kg_hang', 7, 10, 1, 3, 180, 5],
   'bm-back2-pocket': [7, 4, 'upper', ['finger_flexors'], ['forearm_extensors_pronators', 'lats_teres'], 4, 1, 5, 72, 1.1, 'max_strength', 'kg_hang', 7, 10, 2, 3, 180, 4],
   'bm-center-edge': [8, 4, 'upper', ['finger_flexors'], ['forearm_extensors_pronators', 'lats_teres', 'core_anterior'], 5, 1, 5, 72, 1.0, 'max_strength', 'kg_hang', 7, 10, 1, 2, 180, 5],

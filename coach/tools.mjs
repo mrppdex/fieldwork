@@ -1087,8 +1087,8 @@ export function executeCoachTool(name, args = {}, ctx) {
     if (!chosen) {
       const catalog = getExerciseCatalog();
       const PREFERRED_BY_EQ = {
-        bm1000: ["bm-max-hang", "board-hang", "bm-density-hang", "bm-sloper-hang"],
-        bm2000: ["bm-max-hang", "board-hang", "bm-density-hang", "bm-sloper-hang"],
+        bm1000: ["bm-max-hang", "bm-rfd-pull", "board-hang", "bm-density-hang", "bm-sloper-hang"],
+        bm2000: ["bm-max-hang", "bm-rfd-pull", "board-hang", "bm-density-hang", "bm-sloper-hang"],
         bar: ["strict-pull-up", "scapular-pull-up", "lock-off-pull-up", "chin-up", "hanging-knee-to-bar", "bar-dip"],
         pinch: ["pinch-lift", "pinch-hold", "plate-pinch"],
         bench: ["bench-dip", "bench-hip-thrust", "bench-reverse-crunch", "bench-dragon-flag", "decline-bench-crunch"],

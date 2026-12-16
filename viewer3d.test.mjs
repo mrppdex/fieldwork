@@ -196,12 +196,12 @@ test('lost WebGL replaces the viewer with its preserved SVG fallback and respect
 
 test('every motion-ids.txt exercise mounts a valid 3D scene and all Beastmaker hangs draw the 3D board, highlights, and gripDetail', () => {
   const bmIds = [
-    'board-hang', 'bm-ramp-hang', 'bm-max-hang', 'bm-density-hang', 'bm-repeaters',
+    'board-hang', 'bm-ramp-hang', 'bm-max-hang', 'bm-rfd-pull', 'bm-density-hang', 'bm-repeaters',
     'bm-min-edge', 'bm-pocket', 'bm-3f-drag', 'bm-sloper-hang', 'bm-front2-pocket',
     'bm-shallow-pocket', 'bm-offset-hang', 'bm-one-arm-hang', 'bm-mono-hang',
     'bm-back2-pocket', 'bm-center-edge',
   ];
-  assert.equal(ids.length, 149, 'expected all 149 exercises in motion-ids.txt');
+  assert.equal(ids.length, 150, 'expected all 150 exercises in motion-ids.txt');
   for (const id of ids) {
     const { container, draws } = harness({ reduce: true });
     const cleanup = mountDemo3D(container, id);
@@ -664,7 +664,7 @@ test('M1 guardrails: Beastmaker front-side orientation & rail/holds/ramp/camera,
   // 1. All 16 Beastmaker exercises: front-side pelvis/chest/head (z > 14.2), facing -Z (cf[2] < -0.5),
   //    wrists on front side (z > 13.5), non-crossed arms, recessed rail (z <= 13.5), oblique initialYaw
   const bmIds = ids.filter(id => id === 'board-hang' || id.startsWith('bm-'));
-  assert.equal(bmIds.length, 16);
+  assert.equal(bmIds.length, 17);
   for (const id of bmIds) {
     const raw = MOTIONS_3D[id];
     for (const tr of [raw.frames, ...(raw.alternate ? [raw.alternate] : [])]) {
@@ -1503,7 +1503,7 @@ test('Tier 5 adversarial guardrail: all 177 3D tracks maintain minAnkleDeg >= 38
       }
     }
   }
-  assert.equal(trackCount, 177, `expected 177 total 3D tracks (149 primary + 28 alternate), got ${trackCount}`);
+  assert.equal(trackCount, 178, `expected 178 total 3D tracks (150 primary + 28 alternate), got ${trackCount}`);
 });
 
 let cachedGlbGltfPromise = null;

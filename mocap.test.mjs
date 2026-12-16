@@ -142,12 +142,12 @@ describe('Mocap overlay integration', () => {
     Object.assign(MOCAP_EXERCISES, initialExercises);
   });
 
-  it('keeps baseline 149 exercises unchanged when overlay is empty', () => {
+  it('keeps baseline 150 exercises unchanged when overlay is empty', () => {
     assert.equal(MOCAP_SCHEMA_VERSION, '1.0.0');
     assert.equal(Object.keys(MOCAP_MOTIONS_3D).length, 0);
     assert.equal(Object.keys(MOCAP_EXERCISES).length, 0);
-    assert.equal(getExerciseCatalog().length, 149 + initialExtraCount);
-    assert.equal(Object.keys(EXERCISE_PROFILES).length, 149 + Object.keys(initialExercises).filter(k => initialExercises[k]?.profile).length);
+    assert.equal(getExerciseCatalog().length, 150 + initialExtraCount);
+    assert.equal(Object.keys(EXERCISE_PROFILES).length, 150 + Object.keys(initialExercises).filter(k => initialExercises[k]?.profile).length);
 
     const pushUp3D = demoMotion3D('push-up');
     assert.ok(pushUp3D);
@@ -204,7 +204,7 @@ describe('Mocap overlay integration', () => {
     assert.match(svg, new RegExp(`data-exercise-demo="${id}"`));
 
     // engine
-    assert.equal(getExerciseCatalog().length, 149 + initialExtraCount + 1);
+    assert.equal(getExerciseCatalog().length, 150 + initialExtraCount + 1);
     const item = getExerciseById(id);
     assert.equal(item.name, 'Mocap test squat');
     assert.equal(item.gear, 'Bodyweight');

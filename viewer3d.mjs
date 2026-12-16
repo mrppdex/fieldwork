@@ -21,7 +21,7 @@ const prone = new Set(['prone-w-pull', 'prone-t-raise', 'scorpions', 'prone-y-ra
 const stacked = new Set(['side-plank', 'side-lying-hip-abduction', 'open-book']);
 const oblique = new Set(['bear-weight-shift', 'pike-shoulder-tap', 'shadow-boxing']);
 const boardHangs = new Set([
-  'board-hang', 'bm-ramp-hang', 'bm-max-hang', 'bm-density-hang', 'bm-repeaters',
+  'board-hang', 'bm-ramp-hang', 'bm-max-hang', 'bm-rfd-pull', 'bm-density-hang', 'bm-repeaters',
   'bm-min-edge', 'bm-pocket', 'bm-3f-drag', 'bm-sloper-hang', 'bm-front2-pocket',
   'bm-shallow-pocket', 'bm-offset-hang', 'bm-one-arm-hang', 'bm-mono-hang',
   'bm-back2-pocket', 'bm-center-edge',
@@ -264,6 +264,7 @@ export const BOARD_HOLD_SPECS = {
   'board-hang':        [[-26, 142, 13, 9, 2.2, 2.2, orange], [26, 142, 13, 9, 2.2, 2.2, orange]],
   'bm-ramp-hang':      [[-28, 149, 13, 9, 2.2, 2.2, orange], [28, 149, 13, 9, 2.2, 2.2, orange]],
   'bm-max-hang':       [[-26, 142, 13, 9, 2.2, 2.2, orange], [26, 142, 13, 9, 2.2, 2.2, orange]],
+  'bm-rfd-pull':       [[-26, 142, 13, 9, 2.2, 2.2, orange], [26, 142, 13, 9, 2.2, 2.2, orange]],
   'bm-density-hang':   [[-28, 149, 13, 9, 2.2, 2.2, orange], [28, 149, 13, 9, 2.2, 2.2, orange]],
   'bm-repeaters':      [[-26, 142, 13, 9, 2.2, 2.2, orange], [26, 142, 13, 9, 2.2, 2.2, orange]],
   'bm-min-edge':       [[-24, 136, 13, 9, 2.0, 2.2, orange], [24, 136, 13, 9, 2.0, 2.2, orange]],

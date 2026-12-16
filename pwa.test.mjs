@@ -5228,7 +5228,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
 
       const totalCount = app.main.querySelectorAll('.library-grid .exercise-card').length;
       assert.equal(totalCount, getExerciseCatalog().length);
-      assert.equal(totalCount, 159);
+      assert.equal(totalCount, 160);
 
       const newMocapIds = [
         'tibialis-raise',

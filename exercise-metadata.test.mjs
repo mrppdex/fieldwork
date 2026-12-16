@@ -24,14 +24,14 @@ const TIER_SET = new Set(EXERCISE_TIERS);
 const REGION_SET = new Set(BODY_REGIONS);
 const STIMULUS_SET = new Set(PRIMARY_STIMULI);
 
-test('149/149 exercise coverage matches getExerciseCatalog() and EXERCISE_PROFILES', () => {
+test('150/150 exercise coverage matches getExerciseCatalog() and EXERCISE_PROFILES', () => {
   const catalogIds = getExerciseCatalog().map(ex => ex.id);
   const profileIds = Object.keys(EXERCISE_PROFILES);
   const metaIds = Object.keys(EXERCISE_METADATA);
 
-  assert.equal(catalogIds.length, 149 + __EXTRA);
-  assert.equal(profileIds.length, 149 + __EXTRA);
-  assert.equal(metaIds.length, 149 + __EXTRA);
+  assert.equal(catalogIds.length, 150 + __EXTRA);
+  assert.equal(profileIds.length, 150 + __EXTRA);
+  assert.equal(metaIds.length, 150 + __EXTRA);
 
   assert.deepEqual(
     catalogIds.filter(id => !Object.hasOwn(EXERCISE_METADATA, id)),
@@ -50,7 +50,7 @@ test('149/149 exercise coverage matches getExerciseCatalog() and EXERCISE_PROFIL
   );
 });
 
-test('all 149 metadata entries satisfy schema, canonical muscle IDs, stimulus enums, and doseEnvelope', () => {
+test('all 150 metadata entries satisfy schema, canonical muscle IDs, stimulus enums, and doseEnvelope', () => {
   for (const [id, meta] of Object.entries(EXERCISE_METADATA)) {
     assert.equal(validateExerciseMetadataEntry(meta), true, `Schema validation failed for ${id}`);
     assert.equal(TIER_SET.has(meta.tier), true, `Invalid tier for ${id}`);

@@ -177,6 +177,7 @@ const HANG_DRILL_IDS = new Set([
   'board-hang',
   'bm-ramp-hang',
   'bm-max-hang',
+  'bm-rfd-pull',
   'bm-density-hang',
   'bm-repeaters',
   'bm-min-edge',
@@ -194,6 +195,7 @@ const HANG_DRILL_IDS = new Set([
 
 const HEAVY_FINGER_IDS = new Set([
   'bm-max-hang',
+  'bm-rfd-pull',
   'bm-density-hang',
   'bm-repeaters',
   'bm-min-edge',
@@ -226,6 +228,7 @@ export const EXERCISE_PROFILES = {
   'board-hang': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows', 'shoulders'], unit: 'kg_hang', defaultHoldSec: 5, pctOfMax: 0.65, metabolicWeight: 0.7, gripAxis: 'half_crimp', regressions: ['forearm-release'], progressions: ['bm-density-hang', 'bm-max-hang'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', shoulders: 'dead-bug', wrists: 'prone-w-pull' } },
   'bm-ramp-hang': { pattern: 'grip', stressZones: ['fingers', 'wrists'], unit: 'kg_hang', defaultHoldSec: 10, pctOfMax: 0.6, metabolicWeight: 0.6, gripAxis: 'half_crimp', regressions: ['forearm-release'], progressions: ['bm-density-hang', 'bm-max-hang'], jointFriendlySwaps: { fingers: 'forearm-release', wrists: 'forearm-release' } },
   'bm-max-hang': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows', 'shoulders'], unit: 'kg_hang', defaultHoldSec: 10, pctOfMax: 0.92, metabolicWeight: 0.8, gripAxis: 'half_crimp', regressions: ['bm-density-hang', 'board-hang'], progressions: ['bm-min-edge'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull', shoulders: 'dead-bug' } },
+  'bm-rfd-pull': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows', 'shoulders'], unit: 'kg_hang', defaultHoldSec: 3, pctOfMax: 0.82, metabolicWeight: 0.75, gripAxis: 'half_crimp', regressions: ['bm-density-hang', 'board-hang'], progressions: ['bm-max-hang'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull', shoulders: 'dead-bug' } },
   'bm-density-hang': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows', 'shoulders'], unit: 'kg_hang', defaultHoldSec: 25, pctOfMax: 0.68, metabolicWeight: 0.9, gripAxis: 'half_crimp', regressions: ['board-hang', 'bm-ramp-hang'], progressions: ['bm-repeaters', 'bm-max-hang'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull', shoulders: 'dead-bug' } },
   'bm-repeaters': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows'], unit: 'kg_hang', defaultHoldSec: 60, pctOfMax: 0.72, metabolicWeight: 1.0, gripAxis: 'half_crimp', regressions: ['bm-density-hang', 'board-hang'], progressions: ['bm-max-hang'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull' } },
   'bm-min-edge': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows'], unit: 'kg_hang', defaultHoldSec: 10, pctOfMax: 0.85, metabolicWeight: 0.8, gripAxis: 'half_crimp', regressions: ['bm-max-hang', 'board-hang'], progressions: ['bm-one-arm-hang'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull' } },
@@ -4074,7 +4077,7 @@ function getWeekStart(timestamp) {
 }
 
 const GRIP_AXIS_EXERCISES = [
-  { id: 'half_crimp', label: 'Half-Crimp', offset: 4, ids: new Set(['bm-max-hang', 'bm-density-hang', 'bm-repeaters', 'bm-min-edge', 'bm-center-edge', 'bm-offset-hang', 'bm-one-arm-hang', 'board-hang', 'bm-ramp-hang']) },
+  { id: 'half_crimp', label: 'Half-Crimp', offset: 4, ids: new Set(['bm-max-hang', 'bm-rfd-pull', 'bm-density-hang', 'bm-repeaters', 'bm-min-edge', 'bm-center-edge', 'bm-offset-hang', 'bm-one-arm-hang', 'board-hang', 'bm-ramp-hang']) },
   { id: 'open_drag',  label: '3F Drag',    offset: 1, ids: new Set(['bm-3f-drag', 'bm-mono-hang', 'bm-one-arm-hang']) },
   { id: 'sloper',     label: 'Slopers',    offset: -3, ids: new Set(['bm-sloper-hang']) },
   { id: 'pocket_2f',  label: '2F Pockets', offset: -2, ids: new Set(['bm-pocket', 'bm-front2-pocket', 'bm-back2-pocket', 'bm-shallow-pocket']) },
@@ -4084,7 +4087,7 @@ const GRIP_AXIS_EXERCISES = [
 const HOLD_KEY_EXERCISES = {
   'jug': ['bm-ramp-hang', 'board-hang'],
   'deep-edge': ['bm-ramp-hang', 'bm-density-hang', 'board-hang', 'bm-max-hang'],
-  'large-edge': ['bm-max-hang', 'bm-repeaters', 'board-hang'],
+  'large-edge': ['bm-max-hang', 'bm-rfd-pull', 'bm-repeaters', 'board-hang'],
   'small-edge': ['bm-min-edge'],
   'center-top-edge': ['bm-center-edge', 'bm-one-arm-hang'],
   'center-bottom-edge': ['bm-center-edge', 'bm-one-arm-hang'],
