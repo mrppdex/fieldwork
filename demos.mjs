@@ -1391,22 +1391,25 @@ add('kneeling-lat-stretch', rep(
     return rep(pose(alt ? 162 : 158), pose(alt ? 204 : 116));
   };
   add('band-external-rotation', erSeq(false), {
-    alternate: erSeq(true), view: 'front', seconds: 3.4, still: 1,
-    scenery: `${anchorPost(86)}${anchorPost(234)}`,
-    gear: ({ line }) => line(p => p[0][2][1] < 95 ? [[234, 86], p[0][2]] : [[86, 86], p[2][2]], 2.5, orange),
+    view: 'front', seconds: 3.4, still: 1,
+    scenery: anchorPost(234),
+    gear: ({ line }) => line(p => [[234, 86], p[0][2]], 2.5, orange),
   });
 
   const mwPose = (cx, lStep, rStep) => figure(
-    [cx - 17, 72, cx - 18, 93, cx - 6, 97],
+    [cx - 17, 72, cx - 22, 93, cx - 14, 102],
     [cx - 9, 112, cx - 15 - lStep, 141, cx - 14 - lStep, 169, cx - 23 - lStep, 170],
-    [cx + 17, 72, cx + 18, 93, cx + 6, 97],
+    [cx + 17, 72, cx + 22, 93, cx + 14, 102],
     [cx + 9, 112, cx + 15 + rStep, 141, cx + 14 + rStep, 169, cx + 23 + rStep, 170],
   );
   add('banded-monster-walk', [
     mwPose(160, 0, 0), mwPose(142, 12, 0), mwPose(160, 0, 0), mwPose(178, 0, 12), mwPose(160, 0, 0),
   ], {
     view: 'front', seconds: 3.6, still: 1,
-    gear: ({ line }) => line(p => [p[1][1], p[3][1]], 3, orange),
+    gear: ({ line }) => line(p => [
+      [p[1][0][0] * 0.25 + p[1][1][0] * 0.75 - 4, p[1][0][1] * 0.25 + p[1][1][1] * 0.75],
+      [p[3][0][0] * 0.25 + p[3][1][0] * 0.75 + 4, p[3][0][1] * 0.25 + p[3][1][1] * 0.75],
+    ], 3.5, orange),
   });
 
   const boundSeq = (alt = false) => {

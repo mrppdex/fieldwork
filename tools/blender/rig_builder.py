@@ -399,9 +399,11 @@ def build_props():
 
     # 6: mat
     col_mat = group('Prop_mat')
-    m_obj = link_only(_make_box_mesh('exercise_mat', 106 / SCALE, 38 / SCALE, 0.75 / SCALE, mats['mat']), col_mat)
+    m_obj = link_only(_make_box_mesh('exercise_mat', 1.0, 1.0, 0.75 / SCALE, mats['mat']), col_mat)
     m_obj.location = v2b(0, -0.8, 0)
+    m_obj.scale = (106 / SCALE, 38 / SCALE, 1.0)
     props['mat'] = col_mat
+    props['mat_obj'] = m_obj
 
     # 7: band (static placeholder rod for render; updated per frame in render/export)
     col_band = group('Prop_band')
@@ -511,7 +513,7 @@ def set_props_visibility(props, exercise_id, surface, pose_extra=None):
     show_roller = exercise_id == 'calf-roll'
     show_plate = exercise_id == 'plate-sit-up'
     show_dumbbell = exercise_id == 'dumbbell-crunch'
-    show_mat = (surface == 'floor')
+    show_mat = (surface == 'floor') and exercise_id != 'pulley-lat-pulldown'
     show_band = exercise_id == 'band-row'
     box_9_specs = {
         'box-squat': ((-24, 16, 0), (20, 16, 24)),
@@ -554,6 +556,15 @@ def set_props_visibility(props, exercise_id, surface, pose_extra=None):
         if col is not None:
             col.hide_viewport = not vis
             col.hide_render = not vis
+
+    if show_mat and 'mat_obj' in props:
+        mo = props['mat_obj']
+        if exercise_id in {'archer-push-up', 'prone-w-pull', 'prone-t-raise', 'prone-y-raise', 'scorpions'}:
+            mo.location = v2b(0, -0.8, 0)
+            mo.scale = (44 / SCALE, 106 / SCALE, 1.0)
+        else:
+            mo.location = v2b(0, -0.8, 0)
+            mo.scale = (106 / SCALE, 38 / SCALE, 1.0)
 
     if show_box and 'step_box_obj' in props:
         sb = props['step_box_obj']

@@ -918,7 +918,10 @@ function mount3DInto(container, exerciseId, slot = "stage", opts = {}) {
   else if (slot === "player") clearPlayer3D();
   else clearViewer3D();
 
-  const disposer = mountDemo3D(container, exerciseId);
+  const disposer = mountDemo3D(container, exerciseId, {
+    difficultyScalePct: sessionDifficultyScalePct,
+    targetRpe: opts?.targetRpe ?? null,
+  });
 
   container.querySelector(".vitruvian-muscle-hud")?.remove();
   const hud = document.createElement("div");

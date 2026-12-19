@@ -2,4 +2,6 @@ node_modules/
 tools/blender/exports/
 tools/blender/renders/
 tools/blender/__pycache__/
+tools/colab/out/
+tools/colab/__pycache__/
 .DS_Store

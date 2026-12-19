@@ -8,9 +8,10 @@ import { demoSVG, getDemoMotion } from './demos.mjs';
 import { MOTIONS_3D, MOTIONS_3D_VERSION } from './motions3d.mjs';
 import { MOCAP_MOTIONS_3D } from './mocap-exercises.mjs';
 import {
-  BOARD_HOLD_SPECS, captureMixamoRest, computeDumbbellBasis, computeThreeCameraDist,
+  BOARD_HOLD_SPECS, buildMuscleIntensityVector, captureMixamoRest, classifyRigMaterialRole,
+  computeDumbbellBasis, computeThighMiniBandRing, computeThreeCameraDist, configureRigMaterials,
   curlMixamoFingers, demoMotion3D, getBenchPadSpecs, getBoxSpecs, getExerciseGripProfile,
-  getInitialOrbit, getPulleySpecs, getWallSpecs, mountDemo3D, poseMixamoHumanoid,
+  getInitialOrbit, getMatSpec, getPulleySpecs, getWallSpecs, mountDemo3D, poseMixamoHumanoid,
 } from './viewer3d.mjs';
 
 const progressions = ['strict-pull-up', 'tempo-push-up', 'split-squat', 'hardstyle-plank'];
@@ -2526,5 +2527,194 @@ test('M5b 21-item biomechanical, parallel-bar, floor-contact, head-clearance & M
     curlMixamoFingers(bones, fingerRest, mot.gripDetail, 'bar-dip', mot.still, null, false);
     assert.ok(rigData.lastGrips.Left.palmNormal.x < -0.5 && rigData.lastGrips.Right.palmNormal.x > 0.5,
       'bar-dip palms do not face inward toward parallel bars');
+  }
+});
+
+test('buildMuscleIntensityVector produces 18-channel finite primary/secondary intensities across all 159 exercises', () => {
+  for (const id of allIds) {
+    const res = buildMuscleIntensityVector(id);
+    assert.equal(res.vector.length, 18, `${id} should return 18 canonical muscle channels`);
+    assert.ok([...res.vector].every(v => Number.isFinite(v) && v >= 0 && v <= 1), `${id} non-finite or out-of-range weight`);
+    assert.ok(res.primaryCount >= 1, `${id} should activate at least one primary muscle`);
+    assert.ok(res.activeCount >= res.primaryCount, `${id} activeCount < primaryCount`);
+  }
+  // Targeted anatomical checks: pecs=5, quads=13, glutes=12, finger_flexors=0, triceps=8
+  const bench = buildMuscleIntensityVector('db-bench-press');
+  assert.ok(bench.vector[5] >= 0.76, 'db-bench-press should strongly activate pecs');
+  assert.ok(bench.vector[8] >= 0.26, 'db-bench-press should activate triceps');
+  const squat = buildMuscleIntensityVector('bodyweight-squat');
+  assert.ok(squat.vector[13] >= 0.76, 'bodyweight-squat should strongly activate quads');
+  const hang = buildMuscleIntensityVector('bm-max-hang');
+  assert.ok(hang.vector[0] >= 0.76, 'bm-max-hang should strongly activate finger_flexors');
+  // Scaling upward increases activation intensity cleanly
+  const easy = buildMuscleIntensityVector('push-up', { difficultyScalePct: -40 });
+  const hard = buildMuscleIntensityVector('push-up', { difficultyScalePct: 40, targetRpe: 9.5 });
+  assert.ok(hard.vector[5] >= easy.vector[5], 'higher difficultyScalePct/RPE should not decrease primary muscle glow');
+  // Prototype/unknown safety
+  for (const bad of [null, undefined, '', '__proto__', 'constructor']) {
+    const res = buildMuscleIntensityVector(bad);
+    assert.equal(res.vector.length, 18);
+    assert.equal(res.activeCount, 0);
+  }
+});
+
+test('rotated Z-axis mats, wrapped 3D thigh mini-bands, horizontal unilateral bands, multi-material slots, and flat-foot grounding', async () => {
+  // 1. 90-degree rotated mats for all 5 Z-axis floor drills, no mat on seated pulley-lat-pulldown
+  for (const id of ['archer-push-up', 'prone-w-pull', 'prone-t-raise', 'prone-y-raise', 'scorpions']) {
+    const mot = demoMotion3D(id);
+    const spec = getMatSpec(id, mot);
+    assert.ok(spec && spec.rotated === true, `${id} should use 90-degree rotated mat`);
+    assert.equal(spec.radii[0], 44, `${id} rotated mat width radius should be 44u`);
+    assert.equal(spec.radii[2], 106, `${id} rotated mat length radius along Z should be 106u`);
+    const { container, draws } = harness({ reduce: true });
+    const cleanup = mountDemo3D(container, id);
+    const hasRotatedMat = draws.some(({ radii, vertexCount }) =>
+      vertexCount === 36 && radii[0] === 44 && radii[2] === 106);
+    assert.ok(hasRotatedMat, `${id} WebGL proxy missing 90-degree rotated mat`);
+    cleanup();
+  }
+  assert.equal(getMatSpec('pulley-lat-pulldown', demoMotion3D('pulley-lat-pulldown')), null, 'pulley-lat-pulldown must not render floor mat');
+  const pushMat = getMatSpec('push-up', demoMotion3D('push-up'));
+  assert.ok(pushMat && pushMat.rotated === false && pushMat.radii[0] === 106 && pushMat.radii[2] === 38);
+
+  // 2. Wrapped 3D thigh mini-band loop around BOTH posed Mixamo thighs (zero penetration + dynamic stretch)
+  const gltf = await loadMixamoRigTemplate();
+  const root = cloneSkinned(gltf.scene);
+  const rigData = captureMixamoRest(root);
+  const { bones, metrics } = rigData;
+  const rLat = (metrics.thighBandRLat ?? 0.066) + 0.007;
+  const rFb = (metrics.thighBandRFb ?? 0.072) + 0.007;
+
+  for (const id of ['banded-glute-bridge', 'banded-monster-walk']) {
+    const mot = demoMotion3D(id);
+    const { container, draws } = harness({ reduce: true });
+    const cleanup = mountDemo3D(container, id);
+    const orangeSegs = draws.filter(({ radii: [rx], color }) => rx === 1.35 && color && color[0] > 0.7);
+    assert.ok(orangeSegs.length >= 6, `${id} fallback proxy should draw wrapped thigh mini-band loop (>=6 segs, got ${orangeSegs.length})`);
+    cleanup();
+
+    let minDistR = Infinity, minDistL = Infinity;
+    for (let k = 0; k <= 8; k++) {
+      const p = mot.at((mot.seconds * k) / 8);
+      poseMixamoHumanoid(root, rigData, p, mot.extraAt((mot.seconds * k) / 8), id, mot, false);
+      root.updateMatrixWorld(true);
+      const upR = new THREE.Vector3(), knR = new THREE.Vector3();
+      const upL = new THREE.Vector3(), knL = new THREE.Vector3();
+      bones['mixamorig:RightUpLeg'].getWorldPosition(upR);
+      bones['mixamorig:RightLeg'].getWorldPosition(knR);
+      bones['mixamorig:LeftUpLeg'].getWorldPosition(upL);
+      bones['mixamorig:LeftLeg'].getWorldPosition(knL);
+      const cR = upR.clone().lerp(knR, 0.74);
+      const cL = upL.clone().lerp(knL, 0.74);
+      const aR = knR.clone().sub(upR).normalize();
+      const aL = knL.clone().sub(upL).normalize();
+      const ring = computeThighMiniBandRing(cR, aR, cL, aL, rLat, rFb);
+      assert.equal(ring.length, 48, `${id} expected 48-station closed thigh mini-band loop`);
+      for (const s of ring) {
+        const dR = s.pt.clone().sub(cR); dR.addScaledVector(aR, -dR.dot(aR));
+        const dL = s.pt.clone().sub(cL); dL.addScaledVector(aL, -dL.dot(aL));
+        minDistR = Math.min(minDistR, dR.length());
+        minDistL = Math.min(minDistL, dL.length());
+      }
+    }
+    const minRad = Math.min(rLat, rFb);
+    assert.ok(minDistR >= minRad - 0.002 && minDistL >= minRad - 0.002,
+      `${id} thigh mini-band clipped thigh axis: minDistR=${minDistR.toFixed(4)}, minDistL=${minDistL.toFixed(4)} < ${minRad.toFixed(4)}`);
+  }
+
+  // 3. Multi-material positive character slot classification & configuration
+  assert.equal(classifyRigMaterialRole('FW_Skin', 'Body'), 'skin');
+  assert.equal(classifyRigMaterialRole('FW_Top', 'Tank'), 'garment');
+  assert.equal(classifyRigMaterialRole('FW_Shorts', 'Shorts'), 'garment');
+  for (const slot of ['FW_Hair', 'FW_Brows', 'FW_EyeWhite', 'FW_Iris', 'FW_EyePupil', 'FW_Accent', 'FW_Shoes', 'FW_ShoeSole']) {
+    assert.equal(classifyRigMaterialRole(slot, slot), 'native', `${slot} must stay native PBR`);
+  }
+  const mockChar = new THREE.Group();
+  const skinM = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), new THREE.MeshStandardMaterial({ name: 'FW_Skin', color: 0xe6b89c }));
+  const shortsM = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), new THREE.MeshStandardMaterial({ name: 'FW_Shorts', color: 0x2f5a4a }));
+  const hairM = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), new THREE.MeshStandardMaterial({ name: 'FW_Hair', color: 0x3b2618 }));
+  mockChar.add(skinM, shortsM, hairM);
+  const testUniforms = { uMuscles: { value: Array(18).fill(0) }, uMuscleOpacity: { value: 1.0 } };
+  const mats = configureRigMaterials(mockChar, testUniforms);
+  assert.equal(mats.length, 3);
+  assert.equal(typeof skinM.material.onBeforeCompile, 'function');
+  assert.equal(skinM.material.customProgramCacheKey(), 'fw-anatomical-muscle-v3-skin');
+  assert.equal(shortsM.material.customProgramCacheKey(), 'fw-anatomical-muscle-v3-garment');
+  assert.notEqual(hairM.material.customProgramCacheKey(), 'fw-anatomical-muscle-v3-skin');
+  assert.equal(hairM.material.color.getHex(), 0x3b2618, 'native hair material color must be preserved');
+  assert.equal(skinM.material.color.getHex(), 0xe6b89c, 'warm skin base color must be preserved');
+  assert.equal(shortsM.material.color.getHex(), 0x2f5a4a, 'athletic shorts base color must be preserved');
+  for (const m of mats) m.dispose();
+
+  // 4. Systemic flat-foot grounding verification across BOTH start & peak phases (u=0 and u=0.5):
+  // planted standing/squatting/rocking/bridging feet sit flat near Y=0 (zero hovering/upward-pitched toes!)
+  const v = new THREE.Vector3();
+  const S = 1 / 80;
+  for (const id of ['ankle-rock', 'bodyweight-squat', 'banded-glute-bridge', 'banded-monster-walk', 'band-external-rotation']) {
+    const mot = demoMotion3D(id);
+    for (const u of [0, 0.5]) {
+      const p = mot.at(mot.seconds * u);
+      poseMixamoHumanoid(root, rigData, p, mot.extraAt(mot.seconds * u), id, mot, false);
+      root.updateMatrixWorld(true);
+      let lfMin = Infinity, ltMin = Infinity, rfMin = Infinity, rtMin = Infinity;
+      root.traverse((o) => {
+        if (!o.isSkinnedMesh) return;
+        o.skeleton.update();
+        const pos = o.geometry.attributes.position;
+        const si = o.geometry.attributes.skinIndex;
+        const sk = o.skeleton.bones;
+        for (let i = 0; i < pos.count; i++) {
+          const bn = (sk[si.getX(i)]?.name || '').replace(/^mixamorig:?/, '');
+          if (!bn.includes('Foot') && !bn.includes('Toe')) continue;
+          v.fromBufferAttribute(pos, i);
+          o.applyBoneTransform(i, v);
+          v.applyMatrix4(o.matrixWorld);
+          const uy = v.y / S;
+          if (bn === 'LeftFoot') lfMin = Math.min(lfMin, uy);
+          else if (bn === 'LeftToeBase') ltMin = Math.min(ltMin, uy);
+          else if (bn === 'RightFoot') rfMin = Math.min(rfMin, uy);
+          else if (bn === 'RightToeBase') rtMin = Math.min(rtMin, uy);
+        }
+      });
+      assert.ok(lfMin >= -0.6 && lfMin <= 2.0 && ltMin <= 2.4,
+        `${id} u=${u} Left foot not flat on floor: heel=${lfMin.toFixed(2)}u, toe=${ltMin.toFixed(2)}u`);
+      assert.ok(rfMin >= -0.6 && rfMin <= 2.0 && rtMin <= 2.4,
+        `${id} u=${u} Right foot not flat on floor: heel=${rfMin.toFixed(2)}u, toe=${rtMin.toFixed(2)}u`);
+      assert.ok(Math.abs(ltMin - lfMin) <= 2.0 && Math.abs(rtMin - rfMin) <= 2.0,
+        `${id} u=${u} toes pitched off floor: L diff=${(ltMin - lfMin).toFixed(2)}u, R diff=${(rtMin - rfMin).toFixed(2)}u`);
+    }
+  }
+
+  // 5. Unoccluded initial camera orbits for -X wall drills, alternating wall-lat-stretch, and pallof-press
+  assert.ok(getInitialOrbit('tibialis-raise').yaw > 0.4, 'tibialis-raise must open in front of -X wall');
+  assert.ok(getInitialOrbit('bent-knee-soleus-hold').yaw > 0.4, 'bent-knee-soleus-hold must open in front of -X wall');
+  assert.equal(getInitialOrbit('wall-lat-stretch').yaw, 0.0, 'wall-lat-stretch must stay unoccluded on both ±X wall sides');
+  assert.ok(getInitialOrbit('pallof-press').yaw >= 0.45, 'pallof-press must reveal anchor post and stretched band');
+
+  // 6. Round-2 prop/hand polish: wall-lat-stretch flush palm, open-book palm-up bottom/far hand, scorpions flat T-palms
+  for (const alt of [false, true]) {
+    const mW = demoMotion3D('wall-lat-stretch');
+    const tW = (alt ? mW.seconds : 0) + mW.seconds * 0.5;
+    poseMixamoHumanoid(root, rigData, mW.at(tW), null, 'wall-lat-stretch', mW, alt);
+    const wSide = alt ? 'Left' : 'Right';
+    const wp = new THREE.Vector3();
+    bones[`mixamorig:${wSide}Hand`].getWorldPosition(wp);
+    assert.ok(Math.abs(wp.x / S) >= 40.5 && Math.abs(wp.x / S) <= 41.6,
+      `wall-lat-stretch alt=${alt} wall wrist X=${(wp.x / S).toFixed(2)}u not flush against ±43 wall`);
+  }
+  for (const alt of [false, true]) {
+    const mO = demoMotion3D('open-book');
+    const baseT = alt ? mO.seconds : 0;
+    const botSide = alt ? 'Left' : 'Right';
+    poseMixamoHumanoid(root, rigData, mO.at(baseT + mO.seconds * 0.5), null, 'open-book', mO, alt);
+    assert.ok(rigData.lastGrips[botSide].palmNormal.y > 0.8, `open-book alt=${alt} u=0.5 bottom arm should rest palm-up`);
+  }
+  {
+    const mS = demoMotion3D('scorpions');
+    poseMixamoHumanoid(root, rigData, mS.at(0), null, 'scorpions', mS, false);
+    const wl = new THREE.Vector3(), wr = new THREE.Vector3();
+    bones['mixamorig:LeftHand'].getWorldPosition(wl);
+    bones['mixamorig:RightHand'].getWorldPosition(wr);
+    assert.ok(wl.y / S <= 3.6 && wr.y / S <= 3.6, `scorpions T-palms not seated on mat: L=${(wl.y / S).toFixed(2)}, R=${(wr.y / S).toFixed(2)}`);
   }
 });

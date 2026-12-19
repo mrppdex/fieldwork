@@ -2636,6 +2636,11 @@ dialog[open]::backdrop {
 .demo3d-button:hover {
   border-color: var(--mint);
 }
+.demo3d-button.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
 
 .board-guide {
   margin: 0 0 12px;
@@ -4105,12 +4110,12 @@ dialog[open]::backdrop {
   min-width: 0;
   border-radius: var(--r-lg);
   overflow: hidden;
-  background: #f8efe0;
+  background: radial-gradient(circle at 50% 38%, #fffef9 0%, #f8f3e9 52%, #eae1d2 100%);
 }
 .player-stage-wrap #player-3d {
   position: relative;
   min-height: 0;
-  background: #f8efe0;
+  background: transparent;
   border: 0;
   padding-bottom: 54px;
   align-items: start;

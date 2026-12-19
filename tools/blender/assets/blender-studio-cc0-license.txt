@@ -1,0 +1,12 @@
+Blender Studio Human Base Meshes Bundle v1.4.1 — Stylized Male (`GEO-body_male_stylized` + `.eye.L` / `.eye.R`)
+License: CC0 1.0 Universal (Public Domain Dedication)
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Source:
+- Official Blender Foundation / Blender Studio Asset Bundle:
+  https://www.blender.org/download/demo-files/
+  https://download.blender.org/demo/asset-bundles/human-base-meshes/human-base-meshes-bundle-v1.4.1.zip
+- Extracted subset stored in `blender_stylized_male.blend` (compressed, 728 KB):
+  `GEO-body_male_stylized`, `GEO-body_male_stylized.eye.L`, `GEO-body_male_stylized.eye.R`.
+
+All meshes in the Blender Studio Human Base Meshes bundle are dedicated to the public domain under CC0 1.0.

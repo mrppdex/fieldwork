@@ -708,24 +708,24 @@ def build_all_recipes():
         seconds=3.4, times=hkt_times, key_times=hkt_times,
         view='oblique', surface='bar', still=hkt_still, sample_count=61)
 
-    # 23. bar-dip (parallel bars at x=±22, y=100, running along Z; centered torso, top lockout >=165 deg, bottom shoulders < elbows)
+    # 23. bar-dip (parallel bars at x=±22, y=100, running along Z; centered torso, top lockout >=165 deg, bottom shoulders < elbows, elbows cleanly behind/over bars never inside ribcage)
     dip_hi = pose(
         (0, 104.5, 0.0), (0, 147.7, 0.0),
-        (-22, 100, 0), (-24, 124, -12),
-        (22, 100, 0), (24, 124, -12),
+        (-22, 100, 0), (-26, 124, -14),
+        (22, 100, 0), (26, 124, -14),
         (-10, 64, -12), (-10, 84, 8),
         (10, 64, -12), (10, 84, 8),
         front=(0, 0, 1),
         toeL=(-10, 54, -24), toeR=(10, 54, -24),
     )
     dip_lo = pose(
-        (0, 55.5, -4.0), (0, 96.5, 4.0),
-        (-22, 100, 0), (-24, 126, -16),
-        (22, 100, 0), (24, 126, -16),
-        (-10, 24, -14), (-10, 40, 4),
-        (10, 24, -14), (10, 40, 4),
-        front=(0, -0.18, 0.98),
-        toeL=(-10, 14, -26), toeR=(10, 14, -26),
+        (0, 75.5, 9.0), (0, 116.5, 22.5),
+        (-22, 100, 0), (-24, 136, -8),
+        (22, 100, 0), (24, 136, -8),
+        (-10, 40, -10), (-10, 56, 18),
+        (10, 40, -10), (10, 56, 18),
+        front=(0, -0.30, 0.95),
+        toeL=(-10, 30, -20), toeR=(10, 30, -20),
     )
     dip_seq, dip_times, dip_still = _pin_pose_sequence(_rep(dip_hi, dip_lo), still=1, substeps=8)
     add('bar-dip', 'bar dip', dip_seq,
@@ -955,7 +955,7 @@ def build_all_recipes():
             front=(0, 0, -1), head_dir=(0, -1, 0), head_front=(0, 0, -1),
             toeL=(x - 9.5, 175.8, -19.0), toeR=(x + 9.5, 175.8, -19.0),
         )
-    add('wall-handstand-shift', [whss(0), whss(-6, 4.5, 9.5), whss(0), whss(6, 9.5, 4.5), whss(0)],
+    add('wall-handstand-shift', [whss(0), whss(-6, 4.5, 8.2), whss(0), whss(6, 8.2, 4.5), whss(0)],
         seconds=5.0, view='back', surface='wall', still=1, sample_count=21)
 
     # 31. wall-hspu (NEW: chest-to-wall inverted push-up, elbows tuck forward/lateral without posterior hyperextension, tripod head descent)
@@ -1029,24 +1029,24 @@ def build_all_recipes():
     # GROUP 6: RESISTANCE BAND (1 exercise)
     # =========================================================================
 
-    # 34. band-row
+    # 34. band-row (seated grounded on mat, zero UpLeg floor-clamp lift, flat heels)
     br0 = pose(
-        (-46, 10, 0), (-42, 53, 0),
-        (0, 34, 14), (-22, 36, 17),
-        (0, 34, -14), (-22, 36, -17),
-        (26, 4.8, 9), (-8, 12, 10),
-        (26, 4.8, -9), (-8, 12, -10),
+        (-46, 11.6, 0), (-42, 54.6, 0),
+        (0, 35.6, 14), (-22, 37.6, 17),
+        (0, 35.6, -14), (-22, 37.6, -17),
+        (26, 4.1, 9), (-8, 12.5, 10),
+        (26, 4.1, -9), (-8, 12.5, -10),
         front=(1, 0, 0),
-        toeL=(34, 16, 9), toeR=(34, 16, -9),
+        toeL=(34, 15.0, 9), toeR=(34, 15.0, -9),
     )
     br1 = pose(
-        (-46, 10, 0), (-48, 53, 0),
-        (-34, 34, 16), (-64, 36, 18),
-        (-34, 34, -16), (-64, 36, -18),
-        (26, 4.8, 9), (-8, 12, 10),
-        (26, 4.8, -9), (-8, 12, -10),
+        (-46, 11.6, 0), (-48, 54.6, 0),
+        (-34, 35.6, 16), (-64, 37.6, 18),
+        (-34, 35.6, -16), (-64, 37.6, -18),
+        (26, 4.1, 9), (-8, 12.5, 10),
+        (26, 4.1, -9), (-8, 12.5, -10),
         front=(1, 0, 0),
-        toeL=(34, 16, 9), toeR=(34, 16, -9),
+        toeL=(34, 15.0, 9), toeR=(34, 15.0, -9),
     )
     add('band-row', _rep(br0, br1), seconds=2.8, view='side', surface='floor', still=1)
 
@@ -1118,16 +1118,34 @@ def build_all_recipes():
     add('scapular-push-up', spu_seq,
         seconds=2.6, times=spu_times, key_times=spu_times, view='side', surface='floor', still=spu_still)
 
-    # 39. ankle-rock
-    ar_a = stand_side(px=-6, py=66, handL=(22, 68, 14), poleL=(12, 90, 16), handR=(22, 68, -14), poleR=(12, 90, -16),
-                      footL=(22, 4.8, 9), poleLegL=(30, 38, 10), footR=(-34, 8.5, -9), poleLegR=(-16, 38, -10),
-                      toeL=(36, 4.0, 9), toeR=(-21.0, 4.5, -9))
-    ar_b = stand_side(px=7, py=65.5, handL=(36, 68, 14), poleL=(24, 90, 16), handR=(36, 68, -14), poleR=(24, 90, -16),
-                      footL=(22, 4.8, 9), poleLegL=(44, 34, 10), footR=(-32, 11.5, -9), poleLegR=(-8, 38, -10),
-                      toeL=(36, 4.0, 9), toeR=(-20.0, 4.5, -9))
-    ar_seq = _rep(ar_a, ar_b)
+    # 39. ankle-rock (standing split-stance dorsiflexion rock; BOTH feet planted 100% flat on floor throughout, pinned substeps eliminate Bezier dip)
+    ar_a = stand_side(
+        px=-4, py=65.5, lean_x=4,
+        handL=(-2, 72, 16), poleL=(-12, 92, 22),
+        handR=(-2, 72, -16), poleR=(-12, 92, -22),
+        footL=(16, 4.8, 9), poleLegL=(26, 36, 9),
+        footR=(-16, 4.8, -9), poleLegR=(-2, 36, -9),
+        toeL=(30.4, 4.0, 9), toeR=(-1.6, 4.0, -9),
+    )
+    ar_mid = stand_side(
+        px=2, py=63.2, lean_x=6,
+        handL=(4, 70, 16), poleL=(-6, 90, 22),
+        handR=(4, 70, -16), poleR=(-6, 90, -22),
+        footL=(16, 4.8, 9), poleLegL=(34, 34, 9),
+        footR=(-16, 4.8, -9), poleLegR=(4, 35, -9),
+        toeL=(30.4, 4.0, 9), toeR=(-1.6, 4.0, -9),
+    )
+    ar_b = stand_side(
+        px=8, py=60.5, lean_x=8,
+        handL=(10, 67, 16), poleL=(0, 87, 22),
+        handR=(10, 67, -16), poleR=(0, 87, -22),
+        footL=(16, 4.8, 9), poleLegL=(42, 31, 9),
+        footR=(-16, 4.8, -9), poleLegR=(8, 34, -9),
+        toeL=(30.4, 4.0, 9), toeR=(-1.6, 4.0, -9),
+    )
+    ar_seq, ar_t, ar_s = _pin_pose_sequence([ar_a, ar_mid, ar_b, ar_b, ar_mid, ar_a], times=[0.0, 0.22, 0.44, 0.56, 0.78, 1.0], still=2, substeps=4)
     add('ankle-rock', ar_seq, alternate=[_swap_sides_sideview(p) for p in ar_seq],
-        seconds=2.8, view='side', surface='none', still=1)
+        seconds=3.0, times=ar_t, key_times=ar_t, view='side', surface='none', still=ar_s, sample_count=49)
 
     # 40. bodyweight-squat (forward torso lean over midfoot)
     sq_hi = stand_side()
@@ -1154,13 +1172,13 @@ def build_all_recipes():
     # 42. prone-w-pull
     def prone_pose(hand_x, hand_z, el_x, el_z, lift_y=6):
         return pose(
-            (0, 9, -14), (0, 12, 29),
+            (0, 9.0, -14), (0, 12.0, 29),
             (-hand_x, lift_y, hand_z), (-el_x, lift_y + 4, el_z),
             (hand_x, lift_y, hand_z), (el_x, lift_y + 4, el_z),
-            (-10, 7, -81.0), (-10, 4.5, -47),
-            (10, 7, -81.0), (10, 4.5, -47),
+            (-10, 7.2, -81.5), (-10, 8.2, -47.5),
+            (10, 7.2, -81.5), (10, 8.2, -47.5),
             front=(0, -1, 0.1), head_dir=(0, 0.25, 0.96),
-            toeL=(-10, 4.2, -95.1), toeR=(10, 4.2, -95.1),
+            toeL=(-10, 4.2, -95.5), toeR=(10, 4.2, -95.5),
         )
     add('prone-w-pull', _rep(prone_pose(20, 74, 18, 52, 5), prone_pose(36, 20, 38, 10, 14), prone_pose(34, 46, 36, 28, 10)),
         seconds=3.0, view='back', surface='floor', still=2)
@@ -1177,15 +1195,15 @@ def build_all_recipes():
     add('reverse-lunge', rl_seq, alternate=[_swap_sides_sideview(p) for p in rl_seq],
         seconds=3.2, times=rl_t, key_times=rl_t, view='side', surface='none', still=rl_s, sample_count=33)
 
-    # 44. single-leg-bridge
-    slb_lo = supine_side(hip_x=-8, hip_y=12, sh_x=-51, sh_y=15,
-                         handL=(-5, 4.8, 16), poleL=(-28, 12.0, 16), handR=(-5, 4.8, -16), poleR=(-28, 12.0, -16),
+    # 44. single-leg-bridge (supine, arms relaxed flat palms-down at sides with outward-up elbow poles so ForeArm rests flat without dipping, glutes grounded at bottom)
+    slb_lo = supine_side(hip_x=-8, hip_y=8.2, sh_x=-51, sh_y=8.8,
+                         handL=(-5.0, 3.2, 22.0), poleL=(-28.0, 9.0, 36.0), handR=(-5.0, 3.2, -22.0), poleR=(-28.0, 9.0, -36.0),
                          footL=(42, 4.8, 9), poleLegL=(18, 38, 10), footR=(42, 54, -9), poleLegR=(16, 42, -10),
-                         toeL=(56, 4.2, 9), toeR=(52, 62, -9))
-    slb_hi = supine_side(hip_x=-14, hip_y=36, sh_x=-51, sh_y=15,
-                         handL=(-5, 4.8, 16), poleL=(-28, 12.0, 16), handR=(-5, 4.8, -16), poleR=(-28, 12.0, -16),
+                         toeL=(56.4, 4.0, 9), toeR=(52, 62, -9))
+    slb_hi = supine_side(hip_x=-14, hip_y=36, sh_x=-51, sh_y=9.2,
+                         handL=(-5.0, 3.2, 22.0), poleL=(-28.0, 9.0, 36.0), handR=(-5.0, 3.2, -22.0), poleR=(-28.0, 9.0, -36.0),
                          footL=(42, 4.8, 9), poleLegL=(18, 42, 10), footR=(32, 76, -9), poleLegR=(10, 62, -10),
-                         toeL=(56, 4.2, 9), toeR=(42, 84, -9))
+                         toeL=(56.4, 4.0, 9), toeR=(42, 84, -9))
     slb_seq = _rep(slb_lo, slb_hi)
     add('single-leg-bridge', slb_seq, alternate=[_swap_sides_sideview(p) for p in slb_seq],
         seconds=2.8, view='side', surface='floor', still=1)
@@ -1230,15 +1248,15 @@ def build_all_recipes():
         seconds=5.5, times=tpu_t, key_times=tpu_t,
         view='side', surface='floor', still=tpu_s, sample_count=45)
 
-    # 49. dead-bug (full ~165 deg reaching leg extension)
-    db_r = supine_side(hip_x=-8, hip_y=12, sh_x=-51, sh_y=14,
-                       handL=(-50, 56, 14), poleL=(-50, 34, 16), handR=(-50, 56, -14), poleR=(-50, 34, -16),
-                       footL=(28, 52, 9), poleLegL=(-4, 44, 10), footR=(28, 52, -9), poleLegR=(-4, 44, -10),
-                       toeL=(30, 65, 9), toeR=(30, 65, -9))
-    db_1 = supine_side(hip_x=-8, hip_y=12, sh_x=-51, sh_y=14,
-                       handL=(-92, 22, 14), poleL=(-72, 14, 16), handR=(-50, 56, -14), poleR=(-50, 34, -16),
-                       footL=(28, 52, 9), poleLegL=(-4, 44, 10), footR=(58.0, 20, -9), poleLegR=(25, 22, -9),
-                       toeL=(30, 65, 9), toeR=(68, 30, -9))
+    # 49. dead-bug (full ~165 deg reaching leg extension, lower back & sacrum pressed cleanly to mat)
+    db_r = supine_side(hip_x=-8, hip_y=9.2, sh_x=-51, sh_y=9.8,
+                       handL=(-50, 53, 14), poleL=(-50, 31, 16), handR=(-50, 53, -14), poleR=(-50, 31, -16),
+                       footL=(28, 49, 9), poleLegL=(-4, 41, 10), footR=(28, 49, -9), poleLegR=(-4, 41, -10),
+                       toeL=(30, 62, 9), toeR=(30, 62, -9))
+    db_1 = supine_side(hip_x=-8, hip_y=9.2, sh_x=-51, sh_y=9.8,
+                       handL=(-92, 18, 14), poleL=(-72, 10, 16), handR=(-50, 53, -14), poleR=(-50, 31, -16),
+                       footL=(28, 49, 9), poleLegL=(-4, 41, 10), footR=(58.0, 17, -9), poleLegR=(25, 19, -9),
+                       toeL=(30, 62, 9), toeR=(68, 27, -9))
     db_2 = _swap_sides_sideview(db_1)
     add('dead-bug', [db_r, db_1, db_r, db_2, db_r], seconds=5.0, view='side', surface='floor', still=1)
 
@@ -1257,21 +1275,45 @@ def build_all_recipes():
         times=[0.0, 0.22, 0.38, 0.62, 0.78, 1.0],
         seconds=2.8, view='oblique', surface='floor', still=1)
 
-    # 51. pike-shoulder-tap
+    # 51. pike-shoulder-tap (crisp inverted-V pike with straight legs & straight support arms, grounded palms & feet, tapping fingertips land cleanly on anterior opposite shoulder with zero back/side poke-through)
     def pike_tap(shift_z, tap='none'):
-        hL = (28, 4.5, 14) if tap != 'L' else (28, 50, -14)
-        pL = (20, 28, 16) if tap != 'L' else (18, 34, 14)
-        hR = (28, 4.5, -14) if tap != 'R' else (28, 50, 14)
-        pR = (20, 28, -16) if tap != 'R' else (18, 34, -14)
+        hL = (17.5, 4.2, 14.0) if tap != 'L' else (13.0, 27.5, -3.5)
+        pL = (12.0, 24.0, 16.0) if tap != 'L' else (7.0, 19.0, 14.0)
+        hR = (17.5, 4.2, -14.0) if tap != 'R' else (13.0, 27.5, 3.5)
+        pR = (12.0, 24.0, -16.0) if tap != 'R' else (7.0, 19.0, -14.0)
         return pose(
-            (-13.1, 64.8, shift_z), (28.0, 51.4, shift_z),
+            (-9.0, 69.5, shift_z), (20.5, 39.5, shift_z),
             hL, pL, hR, pR,
-            (-41.4, 4.8, 9), (-16, 30, 9 + shift_z * 0.5),
-            (-41.4, 4.8, -9), (-16, 30, -9 + shift_z * 0.5),
-            front=(-0.310, -0.951, 0), toeL=(-28, 4.2, 9), toeR=(-28, 4.2, -9),
+            (-30.5, 4.8, 9.5), (-16.5, 38.5, 9.5 + shift_z * 0.4),
+            (-30.5, 4.8, -9.5), (-16.5, 38.5, -9.5 + shift_z * 0.4),
+            front=(-0.714, -0.700, 0), head_dir=(0.70, -0.71, 0),
+            toeL=(-17.0, 4.0, 9.5), toeR=(-17.0, 4.0, -9.5),
         )
-    add('pike-shoulder-tap', [pike_tap(0), pike_tap(-5, 'L'), pike_tap(0), pike_tap(5, 'R'), pike_tap(0)],
-        seconds=4.5, view='oblique', surface='floor', still=1, sample_count=41)
+    def pike_tap_mid(shift_z, tap):
+        hL = (17.5, 4.2, 14.0) if tap != 'L' else (15.0, 17.5, 5.0)
+        pL = (12.0, 24.0, 16.0) if tap != 'L' else (10.0, 21.0, 16.0)
+        hR = (17.5, 4.2, -14.0) if tap != 'R' else (15.0, 17.5, -5.0)
+        pR = (12.0, 24.0, -16.0) if tap != 'R' else (10.0, 21.0, -16.0)
+        return pose(
+            (-9.0, 69.5, shift_z), (20.5, 39.5, shift_z),
+            hL, pL, hR, pR,
+            (-30.5, 4.8, 9.5), (-16.5, 38.5, 9.5 + shift_z * 0.4),
+            (-30.5, 4.8, -9.5), (-16.5, 38.5, -9.5 + shift_z * 0.4),
+            front=(-0.714, -0.700, 0), head_dir=(0.70, -0.71, 0),
+            toeL=(-17.0, 4.0, 9.5), toeR=(-17.0, 4.0, -9.5),
+        )
+    pkt_0 = pike_tap(0.0, 'none')
+    pkt_Lm = pike_tap_mid(-1.5, 'L')
+    pkt_L = pike_tap(-3.0, 'L')
+    pkt_Rm = pike_tap_mid(1.5, 'R')
+    pkt_R = pike_tap(3.0, 'R')
+    pkt_seq, pkt_t, pkt_s = _pin_pose_sequence(
+        [pkt_0, pkt_Lm, pkt_L, pkt_L, pkt_Lm, pkt_0, pkt_Rm, pkt_R, pkt_R, pkt_Rm, pkt_0],
+        times=[0.0, 0.11, 0.21, 0.29, 0.39, 0.50, 0.61, 0.71, 0.79, 0.89, 1.0],
+        still=2, substeps=4,
+    )
+    add('pike-shoulder-tap', pkt_seq, times=pkt_t, key_times=pkt_t,
+        seconds=4.5, view='oblique', surface='floor', still=pkt_s, sample_count=65)
 
     # 52. handstand-step (once: true, freestanding hand steps + straight-arm push-off bail, chest stays >=50 until foot plants)
     def hs_inv(x, lx, ly, rx, ry):
@@ -1378,32 +1420,55 @@ def build_all_recipes():
     bd_2 = _swap_sides_sideview(bd_1)
     add('bird-dog', [bd_r, bd_1, bd_r, bd_2, bd_r], seconds=5.0, view='side', surface='floor', still=1)
 
-    # 58. open-book (smooth 140° thoracic rotation with headward poleR offset so no arm twist)
-    def ob_pose(angle_deg):
-        rad = math.radians(angle_deg)
-        fx = 0.0
-        fy = math.sin(rad)
-        fz = math.cos(rad)
-        hx = -37.0
-        hy = 20.0 + 40.0 * math.sin(rad)
-        hz = 40.0 * math.cos(rad)
-        px = -43.0
-        py = 20.0 + 22.0 * math.sin(rad)
-        pz = 22.0 * math.cos(rad)
+    # 58. open-book (true side-lying 90° stacked knees on mat, calm straight bottom arm aligned with shoulder, palm-to-palm closed start wrD<=5u, smooth dense 22° straight-arm >=162° 175° thoracic sweep to far floor as chest rotates 5°->100°)
+    def ob_pose(sweep_deg):
+        # Chest rotates smoothly 5° -> 100° (avoids exact fy=0 singularity at u=0 and never passes supine!)
+        u = sweep_deg / 175.0
+        chest_rad = math.radians(5.0 + 95.0 * u)
+        fy = math.sin(chest_rad)
+        fz = math.cos(chest_rad)
+        # Side-lying ribcage starts tall on shoulder (21.1u) and settles gently onto back (19.6u) -> maxRy <= 1.0u across all 20 phases!
+        py_pelv = 18.0 - 1.5 * u
+        py_chest = 21.1 - 1.5 * u
+        # Bottom arm pinned at X=-23.5 extends straight forward (39.5 -> 51.0) meeting top palm at u=0 (wrD<=6u)
+        bot_z = 39.5 + 11.5 * u
+        # Exact top shoulder trajectory in rig_builder as chest rotates 5° -> 100°
+        sh_top_y = py_chest + 15.0 * math.cos(chest_rad)
+        sh_top_z = -15.0 * math.sin(chest_rad)
+        # Full 48.0u rig_builder radius (*0.88 = 42.24u Mixamo arm!) sweeps cleanly from palm-on-palm (-31°, hy>=10.4 so floorPlant never steals top hand at u=0) over ceiling to far floor (+188°)
+        s_rad = math.radians(-31.0 + 219.0 * u)
+        arm_r = 48.0
+        hy = max(10.4 if u < 0.2 else 6.8, sh_top_y + arm_r * math.sin(s_rad))
+        hz = sh_top_z + arm_r * math.cos(s_rad)
+        # Consistent -2.5u X pole offset keeps elbow >=162° straight AND non-singular across entire arc
+        px = -39.0
+        py = max(9.0, sh_top_y + 24.0 * math.sin(s_rad) + 1.2)
+        pz = sh_top_z + 24.0 * math.cos(s_rad)
+        # Head follows opening hand smoothly
+        h_front = (0.0, math.sin(chest_rad * 0.9), math.cos(chest_rad * 0.9))
         return pose(
-            (6, 18, 0), (-37, 20, 0),
-            (-35, 5.8, 38), (-46, 8.5, 20),
-            (hx, max(8.0, hy), hz), (px, max(10.0, py), pz),
-            (32, 6, 14), (12, 8, 36),
-            (32, 16, 14), (12, 22, 36),
-            front=(fx, fy, fz),
-            pelvis_front=(0, 0, 1),
-            pelvis_up=(-1, 0, 0),
-            toeL=(30, 5, 28), toeR=(30, 15, 28),
+            (6.0, py_pelv, 0.0), (-37.0, py_chest, 0.0),
+            (-23.5, 4.4, bot_z), (-29.5, 9.5, bot_z * 0.52),
+            (-36.5, hy, hz), (px, py, pz),
+            (36.0, 5.2, 29.0), (6.0, 6.0, 40.0),
+            (36.0, 12.2, 29.0), (6.0, 13.0, 40.0),
+            front=(0.0, fy, fz),
+            pelvis_front=(0.0, 0.0, 1.0),
+            pelvis_up=(-1.0, 0.0, 0.0),
+            head_dir=(-0.98, 0.10, 0.0),
+            head_front=h_front,
+            toeL=(36.0, 4.4, 43.0), toeR=(36.0, 11.4, 43.0),
         )
-    ob_seq = [ob_pose(0), ob_pose(35), ob_pose(70), ob_pose(105), ob_pose(140), ob_pose(105), ob_pose(70), ob_pose(35), ob_pose(0)]
+    ob_degs = [0, 22, 44, 66, 88, 110, 132, 154, 175, 175, 154, 132, 110, 88, 66, 44, 22, 0]
+    ob_keys = [ob_pose(d) for d in ob_degs]
+    ob_times = [0.0, 0.055, 0.11, 0.165, 0.22, 0.275, 0.33, 0.385, 0.44, 0.56, 0.615, 0.67, 0.725, 0.78, 0.835, 0.89, 0.945, 1.0]
+    ob_seq, ob_t, ob_s = _pin_pose_sequence(
+        ob_keys,
+        times=ob_times,
+        still=8, substeps=2,
+    )
     add('open-book', ob_seq, alternate=[_mirror_x_spec(p) for p in ob_seq],
-        seconds=5.0, view='oblique', surface='floor', still=4, sample_count=41)
+        times=ob_t, key_times=ob_t, seconds=5.0, view='oblique', surface='floor', still=ob_s, sample_count=65)
 
     # 59. standing-knee-hug
     skh_0 = stand_side()
@@ -1412,18 +1477,23 @@ def build_all_recipes():
     skh_2 = _swap_sides_sideview(skh_1)
     add('standing-knee-hug', [skh_0, skh_1, skh_0, skh_2, skh_0], seconds=5.0, view='side', surface='none', still=1)
 
-    # 60. lateral-lunge (UPGRADED: true 3D posterior hip sit-back -Z & knee-forward +Z, alternate)
-    ll_0 = stand_front(footL=(-10, 5.4, 0), footR=(10, 5.4, 0), toeL=(-10, 4.8, 14.4), toeR=(10, 4.8, 14.4))
-    ll_stepL = stand_front(px=-16, py=64, lean_z=4, footL=(-44, 5.4, 6), poleLegL=(-44, 38, 22),
-                           footR=(12, 5.4, 0), poleLegR=(12, 38, 18),
-                           toeL=(-44, 4.8, 20.4), toeR=(12, 4.8, 14.4))
+    # 60. lateral-lunge (UPGRADED: true 3D posterior hip sit-back -Z & knee-forward +Z, hands forward & cleanly separated >=18u, flat feet, alternate)
+    ll_0 = stand_front(footL=(-10, 4.8, 0), footR=(10, 4.8, 0), toeL=(-10, 4.0, 14.4), toeR=(10, 4.0, 14.4))
+    ll_stepL = stand_front(
+        px=-16, py=64, lean_z=4,
+        handL=(-28, 80, 18), poleL=(-40, 82, 2),
+        handR=(-4, 80, 18), poleR=(8, 82, 2),
+        footL=(-44, 4.8, 6), poleLegL=(-44, 38, 22),
+        footR=(12, 4.8, 0), poleLegR=(12, 38, 18),
+        toeL=(-44, 4.0, 20.4), toeR=(12, 4.0, 14.4),
+    )
     ll_L = stand_front(
         px=-36, py=46, lean_z=14,
-        handL=(-42, 56, 20), poleL=(-64, 74, 4),
-        handR=(-22, 56, 20), poleR=(-8, 74, 4),
-        footL=(-46, 5.4, 8), poleLegL=(-48, 36, 28),
-        footR=(18, 5.4, 0), poleLegR=(0, 26, 12),
-        toeL=(-46, 4.8, 22.4), toeR=(18, 4.8, 14.4),
+        handL=(-47, 76, 38), poleL=(-49, 72, 16),
+        handR=(-25, 76, 38), poleR=(-23, 72, 16),
+        footL=(-46, 4.8, 8), poleLegL=(-48, 36, 28),
+        footR=(18, 4.8, 0), poleLegR=(0, 26, 12),
+        toeL=(-46, 4.0, 22.4), toeR=(18, 4.0, 14.4),
     )
     ll_seq, ll_times, ll_still = _pin_pose_sequence(
         [ll_0, ll_stepL, ll_L, ll_stepL, ll_0],
@@ -1465,12 +1535,12 @@ def build_all_recipes():
     add('bent-knee-calf-raise', _rep(bkc_0, bkc_1), seconds=3.0, view='side', surface='none', still=1)
 
     # 63. side-lying-hip-abduction (L is bottom resting cleanly on mat, R top arm rests stably on top hip; alternate)
-    sha_0 = pose((-4, 16.5, 0), (-47, 24.5, 0), (-68, 6.8, 2), (-58, 8.8, 10), (-4, 30.0, 2), (-24, 46.5, -4),
-                 (44, 6.0, 8), (24, 6.5, 28), (64.4, 20.0, 0), (31, 22.5, 3),
-                 front=(0, 0, 1), head_dir=(-0.95, 0.25, 0), toeL=(48, 7.0, 21), toeR=(66, 21.0, 13))
-    sha_1 = pose((-4, 16.5, 0), (-47, 24.5, 0), (-68, 6.8, 2), (-58, 8.8, 10), (-4, 30.0, 2), (-24, 46.5, -4),
-                 (44, 6.0, 8), (24, 6.5, 28), (60.2, 48.5, 0), (29, 37.0, 3),
-                 front=(0, 0, 1), head_dir=(-0.95, 0.25, 0), toeL=(48, 7.0, 21), toeR=(62, 50.0, 13))
+    sha_0 = pose((-4, 12.5, 0), (-47, 20.5, 0), (-68, 5.5, 2), (-58, 7.5, 10), (-4, 26.5, 2), (-24, 42.5, -4),
+                 (44, 5.5, 8), (24, 6.0, 28), (64.4, 16.0, 0), (31, 18.5, 3),
+                 front=(0, 0, 1), head_dir=(-0.95, 0.25, 0), toeL=(48, 6.2, 21), toeR=(66, 17.0, 13))
+    sha_1 = pose((-4, 12.5, 0), (-47, 20.5, 0), (-68, 5.5, 2), (-58, 7.5, 10), (-4, 26.5, 2), (-24, 42.5, -4),
+                 (44, 5.5, 8), (24, 6.0, 28), (60.2, 44.5, 0), (29, 33.0, 3),
+                 front=(0, 0, 1), head_dir=(-0.95, 0.25, 0), toeL=(48, 6.2, 21), toeR=(62, 46.0, 13))
     sha_seq = _rep(sha_0, sha_1)
     add('side-lying-hip-abduction', sha_seq, alternate=[_mirror_x_spec(p) for p in sha_seq],
         seconds=3.4, view='front', surface='floor', still=1)
@@ -1486,10 +1556,22 @@ def build_all_recipes():
     add('supine-hamstring-stretch', shs_seq, alternate=[_swap_sides_sideview(p) for p in shs_seq],
         seconds=6.0, times=[0.0, 0.25, 0.80, 1.0], view='side', surface='floor', still=1)
 
-    # 65. good-morning
-    gm_0 = stand_side(handL=(-2, 106, 12), poleL=(12, 88, 18), handR=(-2, 106, -12), poleR=(12, 88, -18))
-    gm_1 = stand_side(px=-16, py=68, lean_x=38, handL=(24, 78, 12), poleL=(28, 66, 18), handR=(24, 78, -12), poleR=(28, 66, -18),
-                      footL=(0, 4.8, 9), poleLegL=(8, 38, 10), footR=(0, 4.8, -9), poleLegR=(8, 38, -10))
+    # 65. good-morning (textbook prisoner good morning: fingertips lightly behind ears/head, elbows flared wide, clean hip hinge)
+    gm_0 = stand_side(
+        handL=(-4, 132, 14.5), poleL=(-8, 116, 40),
+        handR=(-4, 132, -14.5), poleR=(-8, 116, -40),
+        footL=(0, 4.8, 9), poleLegL=(10, 38, 9),
+        footR=(0, 4.8, -9), poleLegR=(10, 38, -9),
+        toeL=(14.4, 4.0, 9), toeR=(14.4, 4.0, -9),
+    )
+    gm_1 = stand_side(
+        px=-16, py=68, lean_x=38,
+        handL=(22, 118, 14.5), poleL=(10, 104, 40),
+        handR=(22, 118, -14.5), poleR=(10, 104, -40),
+        footL=(0, 4.8, 9), poleLegL=(8, 38, 9),
+        footR=(0, 4.8, -9), poleLegR=(8, 38, -9),
+        toeL=(14.4, 4.0, 9), toeR=(14.4, 4.0, -9),
+    )
     add('good-morning', _rep(gm_0, gm_1), seconds=3.4, view='side', surface='none', still=1)
 
     # 66. pike-push-up (straight legs throughout; full-ROM straight-arm to deep pike push-up; front perpendicular to spine_dir)
@@ -1514,17 +1596,17 @@ def build_all_recipes():
     add('tuck-hollow-hold', [th_0, th_1, th_1, th_0], seconds=5.0, times=[0.0, 0.2, 0.8, 1.0],
         view='side', surface='floor', still=1)
 
-    # 68. hamstring-walkout
-    hw_0 = supine_side(hip_x=-8, hip_y=14, sh_x=-51, sh_y=15,
-                       handL=(-5, 4.8, 16), poleL=(-28, 12.0, 16), handR=(-5, 4.8, -16), poleR=(-28, 12.0, -16),
+    # 68. hamstring-walkout (supine, arms relaxed flat at sides with outward-up elbow poles so ForeArm rests flat without dipping, glutes grounded at bottom, minAnkleY >= 3.5)
+    hw_0 = supine_side(hip_x=-8, hip_y=8.2, sh_x=-51, sh_y=8.8,
+                       handL=(-5.0, 3.2, 22.0), poleL=(-28.0, 9.0, 36.0), handR=(-5.0, 3.2, -22.0), poleR=(-28.0, 9.0, -36.0),
                        footL=(36, 4.8, 9), poleLegL=(14, 36, 10), footR=(36, 4.8, -9), poleLegR=(14, 36, -10),
-                       toeL=(50, 4.2, 9), toeR=(50, 4.2, -9))
-    hw_1 = supine_side(hip_x=-8, hip_y=28, sh_x=-51, sh_y=15,
-                       handL=(-5, 4.8, 16), poleL=(-28, 12.0, 16), handR=(-5, 4.8, -16), poleR=(-28, 12.0, -16),
+                       toeL=(50.4, 4.0, 9), toeR=(50.4, 4.0, -9))
+    hw_1 = supine_side(hip_x=-8, hip_y=28, sh_x=-51, sh_y=9.2,
+                       handL=(-5.0, 3.2, 22.0), poleL=(-28.0, 9.0, 36.0), handR=(-5.0, 3.2, -22.0), poleR=(-28.0, 9.0, -36.0),
                        footL=(52, 4.8, 9), poleLegL=(26, 34, 10), footR=(40, 4.8, -9), poleLegR=(18, 36, -10),
                        toeL=(64, 12, 9), toeR=(54, 6, -9))
-    hw_2 = supine_side(hip_x=-8, hip_y=22, sh_x=-51, sh_y=15,
-                       handL=(-5, 4.8, 16), poleL=(-28, 12.0, 16), handR=(-5, 4.8, -16), poleR=(-28, 12.0, -16),
+    hw_2 = supine_side(hip_x=-8, hip_y=22, sh_x=-51, sh_y=9.2,
+                       handL=(-5.0, 3.2, 22.0), poleL=(-28.0, 9.0, 36.0), handR=(-5.0, 3.2, -22.0), poleR=(-28.0, 9.0, -36.0),
                        footL=(56.5, 5.0, 9), poleLegL=(26, 24, 9), footR=(54.0, 5.0, -9), poleLegR=(25, 24, -9),
                        toeL=(66.5, 15.0, 9), toeR=(64.0, 15.0, -9))
     hw_seq, hw_t, hw_s = _pin_pose_sequence([hw_0, hw_1, hw_2, hw_1, hw_0], still=2, substeps=4)
@@ -1620,8 +1702,8 @@ def build_all_recipes():
     add('pogo-hop', [pg_0, pg_air, pg_0], seconds=0.65, view='side', surface='none', still=1)
 
     slp_0 = stand_side(px=0, py=65, lean_x=4, handL=(16, 80, 14), poleL=(-4, 90, 16), handR=(16, 80, -14), poleR=(-4, 90, -16),
-                       footL=(2, 6.0, 9), poleLegL=(14, 38, 10), footR=(-10, 34, -9), poleLegR=(18, 52, -10),
-                       toeL=(14, 4.0, 9), toeR=(-20, 26, -9))
+                       footL=(2, 4.8, 9), poleLegL=(14, 38, 10), footR=(-10, 34, -9), poleLegR=(18, 52, -10),
+                       toeL=(16.4, 4.0, 9), toeR=(-20, 26, -9))
     slp_air = stand_side(px=0, py=86, lean_x=4, handL=(18, 100, 14), poleL=(-4, 110, 16), handR=(18, 100, -14), poleR=(-4, 110, -16),
                          footL=(2, 22, 9), poleLegL=(12, 56, 10), footR=(-10, 52, -9), poleLegR=(18, 70, -10),
                          toeL=(10, 12, 9), toeR=(-20, 44, -9))
@@ -1634,8 +1716,8 @@ def build_all_recipes():
                        handL=(12, 90, 15), poleL=(-10, 90, 16),
                        handR=(28, 112, -15), poleR=(12, 90, -16),
                        footL=(22, 48, 9), poleLegL=(34, 80, 10),
-                       footR=(0, 7.0, -9), poleLegR=(12, 40, -10),
-                       toeL=(30, 38, 9), toeR=(12, 4.0, -9))
+                       footR=(0, 4.8, -9), poleLegR=(12, 40, -10),
+                       toeL=(30, 38, 9), toeR=(14.4, 4.0, -9))
     hks_mid = stand_side(px=0, py=72, lean_x=8,
                          handL=(18, 96, 15), poleL=(2, 90, 16),
                          handR=(18, 96, -15), poleR=(2, 90, -16),
@@ -1736,47 +1818,63 @@ def build_all_recipes():
     scc_R = _mirror_x_spec(scc_L)
     add('standing-cross-crunch', [scc_0, scc_L, scc_0, scc_R, scc_0], seconds=3.2, view='front', surface='none', still=1)
 
-    # 86. nordic-hamstring (NEW: kneeling, heels anchored behind, rigid eccentric forward lean + mat catch)
+    # 86. nordic-hamstring (NEW: kneeling, heels anchored behind, rigid eccentric forward lean + mat catch, zero knee floor-clamp lift)
     nh_0 = pose((0, 43, 0), (0, 86, 0), (18, 72, 12), (8, 66, 16), (18, 72, -12), (8, 66, -16),
                 (-31, 4.8, 9), (0, 10, 10), (-31, 4.8, -9), (0, 10, -10),
                 front=(1, 0, 0), toeL=(-42, 4.0, 9), toeR=(-42, 4.0, -9))
     nh_mid = pose((16, 38, 0), (40, 74, 0), (44, 56, 14), (34, 56, 16), (44, 56, -14), (34, 56, -16),
-                  (-31, 4.8, 9), (0, 10, 10), (-31, 4.8, -9), (0, 10, -10),
+                  (-31, 4.8, 9), (0, 11, 10), (-31, 4.8, -9), (0, 11, -10),
                   front=(0.8, -0.6, 0), toeL=(-42, 4.0, 9), toeR=(-42, 4.0, -9))
-    nh_lo = pose((30, 23, 0), (67, 43, 0), (72, 4.5, 14), (58, 22, 18), (72, 4.5, -14), (58, 22, -18),
-                 (-31, 4.8, 9), (0, 10, 10), (-31, 4.8, -9), (0, 10, -10),
+    nh_lo = pose((30, 26.5, 0), (67, 46.5, 0), (72, 4.2, 14), (58, 24, 18), (72, 4.2, -14), (58, 24, -18),
+                 (-31, 4.8, 9), (0, 12.5, 10), (-31, 4.8, -9), (0, 12.5, -10),
                  front=(0.475, -0.88, 0), toeL=(-42, 4.0, 9), toeR=(-42, 4.0, -9))
     add('nordic-hamstring', _rep(nh_0, nh_lo, nh_mid), seconds=4.2, view='side', surface='floor', still=1, sample_count=23)
 
-    # 87. jump-lunge (NEW: split lunge -> mid-air leg switch -> opposite lunge)
-    jl_L = stand_side(px=0, py=44, handL=(12, 68, 14), poleL=(-6, 76, 16), handR=(-10, 62, -14), poleR=(-18, 78, -16),
-                      footL=(24, 4.8, 9), poleLegL=(30, 34, 10), footR=(-33, 16.5, -9), poleLegR=(-12, 14, -10),
-                      toeL=(38, 4.0, 9), toeR=(-26.0, 4.0, -9))
-    jl_air = stand_side(px=0, py=84, handL=(10, 128, 14), poleL=(0, 114, 16), handR=(10, 128, -14), poleR=(0, 114, -16),
-                        footL=(6, 24, 9), poleLegL=(14, 56, 10), footR=(-6, 24, -9), poleLegR=(4, 56, -10),
-                        toeL=(16, 14, 9), toeR=(4, 14, -9))
+    # 87. jump-lunge (textbook contralateral ~90° arm swing: opposite arm drives forward as front leg lands, explosive switch)
+    jl_L = stand_side(
+        px=0, py=44, lean_x=6,
+        handL=(2, 54, 15), poleL=(-20, 68, 18),
+        handR=(26, 78, -14), poleR=(6, 62, -18),
+        footL=(24, 4.8, 9), poleLegL=(30, 34, 9),
+        footR=(-33, 16.5, -9), poleLegR=(-12, 14, -9),
+        toeL=(38.4, 4.0, 9), toeR=(-26.0, 4.0, -9),
+    )
+    jl_air = stand_side(
+        px=0, py=84, lean_x=4,
+        handL=(22, 114, 15), poleL=(0, 98, 18),
+        handR=(22, 114, -15), poleR=(0, 98, -18),
+        footL=(6, 24, 9), poleLegL=(14, 56, 9),
+        footR=(-6, 24, -9), poleLegR=(4, 56, -9),
+        toeL=(16, 14, 9), toeR=(4, 14, -9),
+    )
     jl_R = _swap_sides_sideview(jl_L)
     add('jump-lunge', [jl_L, jl_air, jl_R, jl_air, jl_L], seconds=2.0, view='side', surface='none', still=1, sample_count=25)
 
     # 88. jump-squat (NEW: parallel squat -> explosive vertical jump -> soft absorb)
     add('jump-squat', [sq_lo, burp_jump, sq_lo], seconds=1.8, view='side', surface='none', still=1, sample_count=21)
 
-    # 89. archer-push-up (view='front', wide hands x=±38, straight knees throughout, chest shifts over bent arm, alternate)
-    ap_c = pose((0, 32, -46), (0, 38, -4),
-                (-38, 4.5, 4), (-38, 22, -4), (38, 4.5, 4), (38, 22, -4),
-                (-10, 17.5, -111.5), (-9.5, 24.5, -78.8), (10, 17.5, -111.5), (9.5, 24.5, -78.8),
-                front=(0, -0.98, 0.14), head_dir=(0, 0.25, 0.96),
-                toeL=(-10, 4.2, -117.5), toeR=(10, 4.2, -117.5))
-    ap_mid = pose((-7, 29, -47), (-11, 30, -4),
-                  (-38, 4.5, 4), (-42, 22, -7), (38, 4.5, 4), (23, 19, -3),
-                  (-12.0, 17.5, -114.6), (-14.0, 23.0, -80.8), (7.0, 17.5, -114.6), (4.0, 23.0, -80.8),
-                  front=(0, -0.98, 0.14), head_dir=(0, 0.25, 0.96),
-                  toeL=(-12.0, 4.2, -120.0), toeR=(7.0, 4.2, -120.0))
-    ap_L = pose((-14, 24, -48), (-22, 22, -4),
-                (-38, 4.5, 4), (-46, 22, -10), (38, 4.5, 4), (8, 16, -2),
-                (-13.5, 17.5, -115.7), (-18.5, 20.5, -81.8), (4.5, 17.5, -115.7), (-0.5, 20.5, -81.8),
-                front=(0, -0.98, 0.14), head_dir=(0, 0.25, 0.96),
-                toeL=(-13.5, 4.2, -121.0), toeR=(4.5, 4.2, -121.0))
+    # 89. archer-push-up (view='front', Z-centered inside 90°-rotated mat, hands x=±32.5 z=25.5 under Mixamo shoulder line so BOTH straight & bent palms sit flush on mat, straight legs & straight off-arm <=15°, minToeY >= 2.0)
+    ap_c = pose(
+        (0, 27.5, -1.0), (0, 32.5, 41.8),
+        (-32.5, 4.0, 25.5), (-35, 20, 21.0), (32.5, 4.0, 25.5), (35, 20, 21.0),
+        (-10.0, 15.8, -69.5), (-9.5, 21.5, -35.3), (10.0, 15.8, -69.5), (9.5, 21.5, -35.3),
+        front=(0, -0.98, 0.14), head_dir=(0, 0.25, 0.96),
+        toeL=(-10.0, 3.2, -76.5), toeR=(10.0, 3.2, -76.5),
+    )
+    ap_mid = pose(
+        (-7.5, 24.0, -1.5), (-12.5, 25.0, 41.0),
+        (-32.5, 4.0, 25.5), (-39, 21, 19.0), (32.5, 4.0, 25.5), (15, 17, 27.5),
+        (-10.0, 15.8, -69.5), (-13.5, 19.8, -35.3), (10.0, 15.8, -69.5), (5.5, 19.8, -35.3),
+        front=(0, -0.98, 0.14), head_dir=(0, 0.25, 0.96),
+        toeL=(-10.0, 3.2, -76.5), toeR=(10.0, 3.2, -76.5),
+    )
+    ap_L = pose(
+        (-15.0, 20.5, -2.0), (-25.5, 17.5, 40.5),
+        (-32.5, 4.0, 25.5), (-43, 22, 16.0), (32.5, 4.0, 25.5), (3, 15, 32.0),
+        (-10.0, 15.8, -69.5), (-17.5, 18.0, -35.3), (10.0, 15.8, -69.5), (2.0, 18.0, -35.3),
+        front=(0, -0.98, 0.14), head_dir=(0, 0.25, 0.96),
+        toeL=(-10.0, 3.2, -76.5), toeR=(10.0, 3.2, -76.5),
+    )
     ap_push_seq, ap_push_t, ap_push_s = _pin_pose_sequence([ap_c, ap_mid, ap_L, ap_mid, ap_c], still=2, substeps=6)
     add('archer-push-up', ap_push_seq, alternate=[_mirror_x_spec(p) for p in ap_push_seq],
         seconds=3.4, times=ap_push_t, key_times=ap_push_t, view='front', surface='floor', still=ap_push_s, sample_count=49)
@@ -1800,76 +1898,86 @@ def build_all_recipes():
 
     # 91. pistol-squat (balance on one leg with forward torso lean over midfoot and free leg extended forward, alternate)
     ps_hi = stand_side(px=0, py=71.5, handL=(32, 110, 14), poleL=(12, 106, 16), handR=(32, 110, -14), poleR=(12, 106, -16),
-                       footL=(0, 5.8, 9), poleLegL=(16, 40, 9), footR=(46, 22.8, -9), poleLegR=(30, 54, -9),
-                       toeL=(14.4, 5.0, 9), toeR=(54, 34, -9))
+                       footL=(0, 4.8, 9), poleLegL=(16, 40, 9), footR=(46, 22.8, -9), poleLegR=(30, 54, -9),
+                       toeL=(14.4, 4.0, 9), toeR=(54, 34, -9))
     ps_mid = stand_side(px=-8, py=51.0, lean_x=20, handL=(35, 86, 14), poleL=(14, 80, 16), handR=(35, 86, -14), poleR=(14, 80, -16),
-                        footL=(0, 5.8, 9), poleLegL=(22, 32, 9), footR=(48.5, 16.8, -9), poleLegR=(26, 42, -9),
-                        toeL=(14.4, 5.0, 9), toeR=(56, 28, -9))
+                        footL=(0, 4.8, 9), poleLegL=(22, 32, 9), footR=(48.5, 16.8, -9), poleLegR=(26, 42, -9),
+                        toeL=(14.4, 4.0, 9), toeR=(56, 28, -9))
     ps_lo = stand_side(px=-12, py=32.0, lean_x=36, handL=(38, 66, 14), poleL=(16, 60, 16), handR=(38, 66, -14), poleR=(16, 60, -16),
-                       footL=(0, 5.8, 9), poleLegL=(24, 27, 9), footR=(51.0, 14.5, -9), poleLegR=(20, 30, -9),
-                       toeL=(14.4, 5.0, 9), toeR=(58.5, 26, -9))
+                       footL=(0, 4.8, 9), poleLegL=(24, 27, 9), footR=(51.0, 14.5, -9), poleLegR=(20, 30, -9),
+                       toeL=(14.4, 4.0, 9), toeR=(58.5, 26, -9))
     ps_raw, ps_t, ps_s = _pin_pose_sequence(_rep(ps_hi, ps_lo, ps_mid), still=2, substeps=4)
     add('pistol-squat', ps_raw, alternate=[_swap_sides_sideview(p) for p in ps_raw],
         seconds=4.0, times=ps_t, key_times=ps_t, view='side', surface='none', still=ps_s, sample_count=41)
 
-    # 92. v-up (NEW: supine hollow -> synchronous V-pike toe touch -> controlled lower, pure sagittal poles)
-    vu_lo = supine_side(hip_x=-6, hip_y=12.8, sh_x=-49, sh_y=16.8,
-                        handL=(-94, 26.8, 14), poleL=(-72, 24.8, 14), handR=(-94, 26.8, -14), poleR=(-72, 24.8, -14),
-                        footL=(61.0, 15.8, 9), poleLegL=(28, 16.8, 9), footR=(61.0, 15.8, -9), poleLegR=(28, 16.8, -9),
-                        toeL=(71, 25.8, 9), toeR=(71, 25.8, -9))
-    vu_mid = pose((-5, 12.8, 0), (-40, 37.8, 0),
-                  (-22, 74.8, 14), (-36, 56.8, 14), (-22, 74.8, -14), (-36, 56.8, -14),
-                  (44.2, 58.3, 9), (20, 38.8, 9), (44.2, 58.3, -9), (20, 38.8, -9),
+    # 92. v-up (NEW: supine hollow grounded -> synchronous V-pike toe touch -> controlled lower, pure sagittal poles)
+    vu_lo = supine_side(hip_x=-6, hip_y=9.4, sh_x=-49, sh_y=12.4,
+                        handL=(-94, 22.4, 14), poleL=(-72, 20.4, 14), handR=(-94, 22.4, -14), poleR=(-72, 20.4, -14),
+                        footL=(61.0, 13.0, 9), poleLegL=(28, 13.8, 9), footR=(61.0, 13.0, -9), poleLegR=(28, 13.8, -9),
+                        toeL=(72, 22.0, 9), toeR=(72, 22.0, -9))
+    vu_mid = pose((-5, 9.4, 0), (-40, 34.4, 0),
+                  (-22, 71.4, 14), (-36, 53.4, 14), (-22, 71.4, -14), (-36, 53.4, -14),
+                  (44.2, 55.0, 9), (20, 35.4, 9), (44.2, 55.0, -9), (20, 35.4, -9),
                   front=(0.581, 0.814, 0), head_dir=(-0.6, 0.8, 0),
-                  toeL=(52, 69.8, 9), toeR=(52, 69.8, -9))
-    vu_hi = pose((-4, 12.8, 0), (-16, 54.3, 0),
-                 (17.0, 87.3, 12), (4, 66.8, 14), (17.0, 87.3, -12), (4, 66.8, -14),
-                 (18.0, 76.1, 9), (5, 45.8, 9), (18.0, 76.1, -9), (5, 45.8, -9),
+                  toeL=(52, 66.5, 9), toeR=(52, 66.5, -9))
+    vu_hi = pose((-4, 9.4, 0), (-16, 50.9, 0),
+                 (17.0, 84.0, 12), (4, 63.4, 14), (17.0, 84.0, -12), (4, 63.4, -14),
+                 (18.0, 72.7, 9), (5, 42.4, 9), (18.0, 72.7, -9), (5, 42.4, -9),
                  front=(0.961, 0.278, 0), head_dir=(-0.3, 0.95, 0),
-                 toeL=(20, 89.8, 9), toeR=(20, 89.8, -9))
+                 toeL=(20, 86.4, 9), toeR=(20, 86.4, -9))
     add('v-up', _rep(vu_lo, vu_hi, vu_mid), seconds=2.8, view='side', surface='floor', still=2, sample_count=33)
 
-    # 93. l-sit-hold (NEW: seated palms beside hips, visible shoulder depression & +7.0u pelvis/+11.0u leg lift, minFootY >= 8.5)
-    ls_lo = pose((-8, 8.5, 0), (-8, 51.7, 0), (-8, 5.2, 16), (-16, 28, 18), (-8, 5.2, -16), (-16, 28, -18),
+    # 93. l-sit-hold (NEW: seated palms beside hips grounded cleanly, visible shoulder depression & +5.5u pelvis/+11.0u leg lift, minFootY >= 8.5)
+    ls_lo = pose((-8, 10.5, 0), (-8, 53.7, 0), (-8, 4.2, 16), (-16, 28, 18), (-8, 4.2, -16), (-16, 28, -18),
                  (59.0, 10.5, 9), (25, 11.5, 9), (59.0, 10.5, -9), (25, 11.5, -9),
-                 front=(1, 0, 0), clav_L=(0, 1.5, 15), clav_R=(0, 1.5, -15),
+                 front=(1, 0, 0), clav_L=(0, -2.0, 15), clav_R=(0, -2.0, -15),
                  toeL=(66, 22.5, 9), toeR=(66, 22.5, -9))
-    ls_hi = pose((-8, 15.5, 0), (-6, 58.65, 0), (-8, 4.8, 16), (-14, 28, 18), (-8, 4.8, -16), (-14, 28, -18),
+    ls_hi = pose((-8, 16.0, 0), (-6, 59.15, 0), (-8, 4.2, 16), (-14, 28, 18), (-8, 4.2, -16), (-14, 28, -18),
                  (58.5, 21.5, 9), (25, 21.0, 9), (58.5, 21.5, -9), (25, 21.0, -9),
-                 front=(1, 0, 0), clav_L=(0, -5.5, 15), clav_R=(0, -5.5, -15),
+                 front=(1, 0, 0), clav_L=(0, -7.2, 15), clav_R=(0, -7.2, -15),
                  toeL=(65.5, 33.5, 9), toeR=(65.5, 33.5, -9))
     ls_seq, ls_t, ls_s = _pin_pose_sequence([ls_lo, ls_hi, ls_hi, ls_lo], times=[0.0, 0.2, 0.8, 1.0], still=1, substeps=4)
     add('l-sit-hold', ls_seq, seconds=4.8, times=ls_t, key_times=ls_t,
         view='side', surface='floor', still=ls_s, sample_count=25)
 
-    # 95. scorpions (prone along +Z, arms in T, deep ~100° hip roll & sweeping heel near opposite outstretched palm)
+    # 95. scorpions (prone along +Z, BOTH shoulders & straight T-arms flat palms-down on floor throughout, elevated bend/unbend waypoint so ry<=0.3u, stationary leg straight flat on mat, sweeping bent foot crosses over behind outstretched T-wrist with clear separation)
     sc_0 = pose(
-        (0, 13.5, -14), (0, 14.0, 29),
-        (-58, 12.5, 22), (-32, 13.0, 24), (58, 12.5, 22), (32, 13.0, 24),
-        (-10, 10.5, -81.0), (-10, 10.5, -47), (10, 10.5, -81.0), (10, 10.5, -47),
-        front=(0, -1, 0.1), head_dir=(0, 0.25, 0.96),
-        toeL=(-10, 7.5, -94.5), toeR=(10, 7.5, -94.5),
+        (0.0, 9.2, -14.0), (0.0, 9.6, 29.0),
+        (-52.0, 4.2, 21.0), (-30.0, 5.6, 21.0), (52.0, 4.2, 21.0), (30.0, 5.6, 21.0),
+        (-8.5, 6.2, -81.8), (-8.5, 6.8, -47.0), (8.5, 6.2, -81.8), (8.5, 6.8, -47.0),
+        front=(0.0, -0.996, 0.08), head_dir=(0.0, 0.18, 0.98),
+        toeL=(-8.5, 5.2, -94.8), toeR=(8.5, 5.2, -94.8),
+    )
+    sc_lift = pose(
+        (1.2, 11.4, -14.0), (0.0, 9.6, 29.0),
+        (-52.0, 4.2, 21.0), (-30.0, 5.6, 21.0), (52.0, 4.2, 21.0), (30.0, 5.6, 21.0),
+        (-3.0, 24.0, -72.0), (-8.0, 18.0, -46.0), (7.5, 6.2, -82.5), (7.5, 7.0, -47.0),
+        front=(0.02, -0.996, 0.08), pelvis_front=(-0.55, -0.835, 0.0), pelvis_up=(0.0, 0.0, 1.0),
+        head_dir=(0.0, 0.18, 0.98),
+        toeL=(-1.0, 26.0, -84.0), toeR=(7.5, 5.2, -95.5),
     )
     sc_mid = pose(
-        (4, 18.5, -14), (0, 14.5, 29),
-        (-58, 12.5, 22), (-32, 13.0, 24), (58, 12.5, 22), (32, 13.0, 24),
-        (16, 28.0, -54.0), (2, 16.0, -46.0), (10.8, 11.0, -81.1), (10.8, 11.0, -47.0),
-        front=(0.12, -0.98, 0.1), pelvis_front=(-0.65, -0.76, 0.0), pelvis_up=(0.0, 0.0, 1.0),
-        head_dir=(0, 0.25, 0.96),
-        toeL=(22, 22.0, -64.0), toeR=(10.8, 7.5, -94.5),
+        (2.0, 12.4, -14.0), (0.0, 9.6, 29.0),
+        (-52.0, 4.2, 21.0), (-30.0, 5.6, 21.0), (52.0, 4.2, 21.0), (30.0, 5.6, 21.0),
+        (8.0, 28.0, -54.0), (0.0, 22.0, -42.0), (6.5, 6.2, -82.5), (6.5, 7.0, -47.0),
+        front=(0.04, -0.996, 0.08), pelvis_front=(-0.78, -0.625, 0.0), pelvis_up=(0.0, 0.0, 1.0),
+        head_dir=(0.0, 0.18, 0.98),
+        toeL=(16.0, 28.0, -64.0), toeR=(6.5, 5.2, -95.5),
     )
     sc_L = pose(
-        (6, 21.5, -14), (0, 15.0, 29),
-        (-58, 12.5, 22), (-32, 13.0, 24), (58, 12.5, 22), (32, 13.0, 24),
-        (44, 13.5, 10.0), (12, 22.0, -42.0), (4.2, 11.5, -81.1), (4.2, 11.5, -47.0),
-        front=(0.25, -0.96, 0.1), pelvis_front=(-0.98, 0.20, 0.0), pelvis_up=(0.0, 0.0, 1.0),
-        head_dir=(0, 0.25, 0.96),
-        toeL=(52, 14.0, 18.0), toeR=(4.2, 7.5, -94.5),
+        (3.0, 14.2, -14.0), (0.0, 9.6, 29.0),
+        (-52.0, 4.2, 21.0), (-30.0, 5.6, 21.0), (52.0, 4.2, 21.0), (30.0, 5.6, 21.0),
+        (40.5, 11.5, 5.0), (14.0, 23.0, -34.0), (5.8, 6.2, -83.0), (5.8, 7.0, -47.0),
+        front=(0.06, -0.995, 0.08), pelvis_front=(-0.99, -0.14, 0.0), pelvis_up=(0.0, 0.0, 1.0),
+        head_dir=(0.0, 0.18, 0.98),
+        toeL=(51.5, 5.5, 8.0), toeR=(5.8, 5.2, -96.0),
     )
+    sc_liftR = _mirror_x_spec(sc_lift)
     sc_midR = _mirror_x_spec(sc_mid)
     sc_R = _mirror_x_spec(sc_L)
-    add('scorpions', [sc_0, sc_mid, sc_L, sc_mid, sc_0, sc_midR, sc_R, sc_midR, sc_0],
-        seconds=4.4, view='oblique', surface='floor', still=2, sample_count=41)
+    add('scorpions', [sc_0, sc_lift, sc_mid, sc_L, sc_mid, sc_lift, sc_0, sc_liftR, sc_midR, sc_R, sc_midR, sc_liftR, sc_0],
+        times=[0.0, 0.07, 0.16, 0.25, 0.34, 0.43, 0.50, 0.57, 0.66, 0.75, 0.84, 0.93, 1.0],
+        seconds=4.4, view='oblique', surface='floor', still=3, sample_count=65)
 
     # 96. inchworm-push-up (feet stay planted at x=-53.6; hip-hinge fold -> pike -> walk hands out to plank -> straight-leg push-up -> walk back -> stand)
     iw_stand = stand_side(
@@ -1950,38 +2058,38 @@ def build_all_recipes():
     add('inchworm-push-up', iw_seq, seconds=5.4, times=iw_t, key_times=iw_t,
         view='side', surface='floor', still=iw_s, sample_count=85)
 
-    # 97. assisted-stand-up (start supine on mat with arms stretched overhead -> arc swing -> sit -> squat -> stand tall -> lower back supine)
+    # 97. assisted-stand-up (start supine grounded on mat with arms stretched overhead -> arc swing -> sit -> squat -> stand tall -> lower back supine)
     asu_lay = pose(
-        (-8, 14.5, 0), (-51, 16.5, 0),
-        (-92, 16.0, 14), (-72, 17.0, 22), (-92, 16.0, -14), (-72, 17.0, -22),
-        (56, 6.8, 10), (25, 12.0, 10), (56, 6.8, -10), (25, 12.0, -10),
+        (-8, 9.8, 0), (-51, 10.5, 0),
+        (-92, 11.5, 14), (-72, 12.5, 22), (-92, 11.5, -14), (-72, 12.5, -22),
+        (56, 5.2, 10), (25, 10.0, 10), (56, 5.2, -10), (25, 10.0, -10),
         front=(0, 1, 0), head_dir=(-0.98, 0.20, 0),
-        toeL=(66, 16.0, 10), toeR=(66, 16.0, -10),
+        toeL=(66, 15.0, 10), toeR=(66, 15.0, -10),
     )
     asu_swing = pose(
-        (-8, 14.5, 0), (-34, 41.0, 0),
-        (-10, 74, 14), (-24, 56, 22), (-10, 74, -14), (-24, 56, -22),
-        (36, 6.8, 10), (24, 24, 10), (36, 6.8, -10), (24, 24, -10),
+        (-8, 10.5, 0), (-34, 37.0, 0),
+        (-10, 70, 14), (-24, 52, 22), (-10, 70, -14), (-24, 52, -22),
+        (36, 4.8, 10), (24, 24, 10), (36, 4.8, -10), (24, 24, -10),
         front=(0.61, 0.79, 0),
-        toeL=(50.4, 7.0, 10), toeR=(50.4, 7.0, -10),
+        toeL=(50.4, 4.0, 10), toeR=(50.4, 4.0, -10),
     )
     asu_sit = pose(
-        (-10, 14.5, 0), (-4, 54.0, 0),
-        (24, 48, 14), (8, 42, 22), (24, 48, -14), (8, 42, -22),
-        (16, 6.8, 10), (22, 36, 10), (16, 6.8, -10), (22, 36, -10),
+        (-10, 10.5, 0), (-4, 50.0, 0),
+        (24, 44, 14), (8, 38, 22), (24, 44, -14), (8, 38, -22),
+        (16, 4.8, 10), (22, 36, 10), (16, 4.8, -10), (22, 36, -10),
         front=(0.71, 0.71, 0),
-        toeL=(30.4, 7.0, 10), toeR=(30.4, 7.0, -10),
+        toeL=(30.4, 4.0, 10), toeR=(30.4, 4.0, -10),
     )
     asu_sq = stand_side(
         px=-4, py=34, lean_x=22,
         handL=(28, 56, 14), poleL=(10, 50, 16), handR=(28, 56, -14), poleR=(10, 50, -16),
-        footL=(14, 6.8, 10), poleLegL=(34, 34, 10), footR=(14, 6.8, -10), poleLegR=(34, 34, -10),
-        toeL=(28.4, 7.0, 10), toeR=(28.4, 7.0, -10),
+        footL=(14, 4.8, 10), poleLegL=(34, 34, 10), footR=(14, 4.8, -10), poleLegR=(34, 34, -10),
+        toeL=(28.4, 4.0, 10), toeR=(28.4, 4.0, -10),
     )
     asu_hi = stand_side(
         px=14, py=71.5,
-        footL=(14, 6.8, 10), poleLegL=(30, 38, 10), footR=(14, 6.8, -10), poleLegR=(30, 38, -10),
-        toeL=(28.4, 7.0, 10), toeR=(28.4, 7.0, -10),
+        footL=(14, 4.8, 10), poleLegL=(30, 38, 10), footR=(14, 4.8, -10), poleLegR=(30, 38, -10),
+        toeL=(28.4, 4.0, 10), toeR=(28.4, 4.0, -10),
     )
     asu_seq, asu_t, asu_s = _pin_pose_sequence(
         [asu_lay, asu_swing, asu_sit, asu_sq, asu_hi, asu_sq, asu_sit, asu_swing, asu_lay],
@@ -2040,51 +2148,51 @@ def build_all_recipes():
 
     # 99. ground-superman (prone along +X, arms overhead, lift chest, arms & legs together)
     gs_0 = pose(
-        (-10, 10.5, 0), (33, 11.0, 0),
+        (-10, 9.5, 0), (33, 10.5, 0),
         (82, 7.5, 13), (58, 8.0, 14), (82, 7.5, -13), (58, 8.0, -14),
-        (-76, 9.5, 9), (-43, 8.5, 9), (-76, 9.5, -9), (-43, 8.5, -9),
+        (-77.5, 7.5, 9), (-44, 8.5, 9), (-77.5, 7.5, -9), (-44, 8.5, -9),
         front=(0, -1, 0.1), head_dir=(0.98, 0.2, 0),
-        toeL=(-90, 6.5, 9), toeR=(-90, 6.5, -9),
+        toeL=(-91.5, 5.0, 9), toeR=(-91.5, 5.0, -9),
     )
     gs_1 = pose(
-        (-10, 8.0, 0), (31, 20.0, 0),
+        (-10, 8.5, 0), (31, 20.5, 0),
         (78, 36.0, 13), (56, 27.0, 14), (78, 36.0, -13), (56, 27.0, -14),
-        (-74, 24.0, 9), (-42, 13.0, 9), (-74, 24.0, -9), (-42, 13.0, -9),
+        (-75.5, 24.0, 9), (-43, 16.0, 9), (-75.5, 24.0, -9), (-43, 16.0, -9),
         front=(0.28, -0.96, 0), head_dir=(0.88, 0.48, 0),
-        toeL=(-88, 22.0, 9), toeR=(-88, 22.0, -9),
+        toeL=(-89.5, 22.0, 9), toeR=(-89.5, 22.0, -9),
     )
     add('ground-superman', _rep(gs_0, gs_1), seconds=3.4, view='side', surface='floor', still=1, sample_count=33)
 
-    # 100. supine-side-stretch (supine along -X, arms flat on mat in T, twist hips ~80° so crossing bent knee touches mat)
+    # 100. supine-side-stretch (supine along -X grounded flush on mat, arms flat on mat in T, twist hips ~80° so crossing bent knee touches mat)
     sss_0 = pose(
-        (4, 13.8, 0), (-39, 13.5, 0),
-        (-39, 9.0, 61.5), (-41, 8.0, 38), (-39, 9.0, -61.5), (-41, 8.0, -38),
-        (70.5, 8.5, 10), (36, 18.0, 10), (70.5, 8.5, -10), (36, 18.0, -10),
+        (4, 9.2, 0), (-39, 9.2, 0),
+        (-39, 7.2, 61.5), (-43, 7.8, 38), (-39, 7.2, -61.5), (-43, 7.8, -38),
+        (70.5, 4.2, 10), (36, 14.0, 10), (70.5, 4.2, -10), (36, 14.0, -10),
         front=(0, 1, 0), pelvis_front=(0, 1, 0), pelvis_up=(-1, 0, 0), head_dir=(-0.98, 0.2, 0),
-        toeL=(76, 19.5, 10), toeR=(76, 19.5, -10),
+        toeL=(76, 15.2, 10), toeR=(76, 15.2, -10),
     )
     sss_lift = pose(
-        (4, 13.8, 0), (-39, 13.5, 0),
-        (-39, 9.0, 61.5), (-41, 8.0, 38), (-39, 9.0, -61.5), (-41, 8.0, -38),
-        (40, 12.0, 10), (16, 42.0, 10), (70.5, 8.5, -10), (36, 18.0, -10),
+        (4, 9.2, 0), (-39, 9.2, 0),
+        (-39, 7.2, 61.5), (-43, 7.8, 38), (-39, 7.2, -61.5), (-43, 7.8, -38),
+        (40, 9.5, 10), (16, 38.0, 10), (70.5, 4.2, -10), (36, 14.0, -10),
         front=(0, 1, 0), pelvis_front=(0, 1, 0), pelvis_up=(-1, 0, 0), head_dir=(-0.98, 0.2, 0),
-        toeL=(48, 10.0, 10), toeR=(76, 19.5, -10),
+        toeL=(48, 8.5, 10), toeR=(76, 15.2, -10),
     )
     sss_mid = pose(
-        (4, 15.0, 0), (-39, 13.5, 0),
-        (-39, 9.0, 61.5), (-41, 8.0, 38), (-39, 9.0, -61.5), (-41, 8.0, -38),
-        (42, 10.5, -8), (22, 26.0, -22), (70.5, 8.5, -14), (36, 15.0, -22),
+        (4, 10.6, 0), (-39, 9.2, 0),
+        (-39, 7.2, 61.5), (-43, 7.8, 38), (-39, 7.2, -61.5), (-43, 7.8, -38),
+        (42, 8.2, -8), (22, 22.0, -22), (70.5, 4.4, -14), (36, 11.5, -22),
         front=(0, 1, 0), pelvis_front=(0, 0.55, -0.835), pelvis_up=(-1, 0, 0),
         head_dir=(-0.98, 0.2, 0),
-        toeL=(50, 10.0, -14), toeR=(76, 19.0, -14),
+        toeL=(50, 9.2, -14), toeR=(76, 15.2, -14),
     )
     sss_1 = pose(
-        (4, 14.8, 0), (-39, 13.5, 0),
-        (-39, 9.0, 61.5), (-41, 8.0, 38), (-39, 9.0, -61.5), (-41, 8.0, -38),
-        (42, 9.2, -14), (18, 6.0, -34), (68.0, 9.0, -14), (36, 16.0, -24),
+        (4, 10.6, 0), (-39, 9.2, 0),
+        (-39, 7.2, 61.5), (-43, 7.8, 38), (-39, 7.2, -61.5), (-43, 7.8, -38),
+        (42, 6.8, -14), (18, 5.5, -34), (68.0, 4.6, -14), (36, 12.0, -24),
         front=(0, 1, 0), pelvis_front=(0, 0.05, -0.999), pelvis_up=(-1, 0, 0),
         head_dir=(-0.98, 0.2, 0),
-        toeL=(52, 8.0, -19), toeR=(74, 19.0, -14),
+        toeL=(52, 7.6, -19), toeR=(74, 15.0, -14),
     )
     sss_seq, sss_t, sss_s = _pin_pose_sequence(
         [sss_0, sss_lift, sss_mid, sss_1, sss_1, sss_mid, sss_lift, sss_0],
@@ -2094,74 +2202,101 @@ def build_all_recipes():
     add('supine-side-stretch', sss_seq, alternate=[_swap_sides_sideview(p) for p in sss_seq],
         seconds=5.0, times=sss_t, key_times=sss_t, view='oblique', surface='floor', still=sss_s, sample_count=41)
 
-    # 101. cobra-stretch (prone -> press chest up with hands under shoulders)
+    # 101. cobra-stretch (prone -> press chest up with hands flat under shoulders, straight legs resting flush on mat)
     cob_0 = pose(
-        (-12, 10.5, 0), (31, 12.0, 0),
-        (20, 5.5, 16), (10, 18.0, 18), (20, 5.5, -16), (10, 18.0, -18),
-        (-78, 9.5, 9), (-45, 8.5, 9), (-78, 9.5, -9), (-45, 8.5, -9),
+        (-12, 9.5, 0), (31, 11.0, 0),
+        (20, 4.2, 16), (10, 18.0, 18), (20, 4.2, -16), (10, 18.0, -18),
+        (-79.5, 7.5, 9), (-46, 8.5, 9), (-79.5, 7.5, -9), (-46, 8.5, -9),
         front=(0.05, -0.999, 0.0), head_dir=(0.95, 0.3, 0),
-        toeL=(-92, 6.5, 9), toeR=(-92, 6.5, -9),
+        toeL=(-93.5, 4.8, 9), toeR=(-93.5, 4.8, -9),
     )
     cob_1 = pose(
-        (-12, 10.5, 0), (18, 40.5, 0),
-        (20, 5.5, 16), (8, 22.0, 18), (20, 5.5, -16), (8, 22.0, -18),
-        (-78, 9.5, 9), (-45, 8.5, 9), (-78, 9.5, -9), (-45, 8.5, -9),
+        (-12, 9.5, 0), (18, 39.5, 0),
+        (20, 4.2, 16), (8, 22.0, 18), (20, 4.2, -16), (8, 22.0, -18),
+        (-79.5, 7.5, 9), (-46, 8.5, 9), (-79.5, 7.5, -9), (-46, 8.5, -9),
         front=(0.72, -0.69, 0), head_dir=(0.55, 0.83, 0),
-        toeL=(-92, 6.5, 9), toeR=(-92, 6.5, -9),
+        toeL=(-93.5, 4.8, 9), toeR=(-93.5, 4.8, -9),
     )
     cob_seq, cob_t, cob_s = _pin_pose_sequence(_rep(cob_0, cob_1), still=1, substeps=5)
     add('cobra-stretch', cob_seq, seconds=4.4, times=cob_t, key_times=cob_t,
         view='side', surface='floor', still=cob_s, sample_count=33)
 
-    # 102. worlds-greatest-stretch (deep runner's lunge -> elbow to instep -> thoracic rotation overhead; unilateral)
+    # 102. worlds-greatest-stretch (mirror-symmetric Z=0 torso with wide athletic front foot Z=20 outside hand so ZERO knee-in-chest clipping on BOTH sides, straight strong back leg, deep elbow-to-instep dip, smooth wide-arm arc through rise & return, dead-straight 175° peak sky reach centered at f=0.50; unilateral)
     wgs_0 = pose(
-        (-8, 32, 0), (28, 44, 0),
-        (28, 12.0, 16), (14, 28, 18), (28, 4.8, -8), (24, 24, -12),
-        (32, 5.5, 10), (34, 34, 10), (-58, 17.5, -10), (-28, 17.5, -10),
-        front=(0.4, -0.9, 0), pelvis_front=(0.35, -0.94, 0.0), pelvis_up=(0.94, 0.34, 0.0),
-        head_dir=(0.9, 0.1, 0),
-        toeL=(46.4, 6.2, 10), toeR=(-66, 7.0, -10),
+        (-8.0, 35.0, 0.0), (26.0, 46.0, 0.0),
+        (21.0, 4.2, 9.5), (16.0, 24.0, 15.0), (21.0, 4.2, -12.0), (16.0, 24.0, -15.0),
+        (30.0, 4.8, 20.0), (30.0, 38.0, 23.0), (-75.0, 16.5, -10.0), (-41.0, 20.0, -10.0),
+        front=(0.31, -0.95, 0.0), pelvis_front=(0.31, -0.95, 0.0), pelvis_up=(0.95, 0.31, 0.0),
+        head_dir=(0.94, 0.22, 0.0),
+        toeL=(44.4, 4.0, 20.0), toeR=(-81.5, 4.2, -10.0),
     )
     wgs_dip = pose(
-        (-8, 30, 0), (28, 36, 0),
-        (28, 8.5, 15), (16, 16, 18), (28, 4.8, -8), (24, 22, -12),
-        (32, 5.5, 10), (34, 34, 10), (-58, 17.5, -10), (-28, 17.5, -10),
-        front=(0.3, -0.95, 0), pelvis_front=(0.35, -0.94, 0.0), pelvis_up=(0.94, 0.34, 0.0),
-        head_dir=(0.9, 0.1, 0),
-        toeL=(46.4, 6.2, 10), toeR=(-66, 7.0, -10),
+        (-8.0, 31.5, 0.0), (25.0, 34.5, 0.0),
+        (35.0, 9.5, 11.5), (16.0, 4.5, 14.5), (21.0, 4.2, -12.0), (14.0, 21.0, -16.0),
+        (30.0, 4.8, 20.0), (30.0, 38.0, 23.0), (-75.0, 16.5, -10.0), (-41.0, 19.0, -10.0),
+        front=(0.14, -0.99, 0.0), pelvis_front=(0.31, -0.95, 0.0), pelvis_up=(0.95, 0.31, 0.0),
+        head_dir=(0.94, 0.06, 0.0),
+        toeL=(44.4, 4.0, 20.0), toeR=(-81.5, 4.2, -10.0),
+    )
+    wgs_out = pose(
+        (-8.0, 34.5, 0.0), (25.5, 43.0, 0.0),
+        (24.0, 38.0, 60.0), (22.0, 38.0, 36.0), (21.0, 4.2, -12.0), (16.0, 23.0, -15.0),
+        (30.0, 4.8, 20.0), (30.0, 38.0, 23.0), (-75.0, 16.5, -10.0), (-41.0, 20.0, -10.0),
+        front=(0.24, -0.84, 0.48), pelvis_front=(0.31, -0.95, 0.0), pelvis_up=(0.95, 0.31, 0.0),
+        head_dir=(0.68, 0.18, 0.71),
+        toeL=(44.4, 4.0, 20.0), toeR=(-81.5, 4.2, -10.0),
     )
     wgs_mid = pose(
-        (-8, 31, 0), (28, 41, 0),
-        (46, 52.0, 26), (34, 46, 24), (28, 4.8, -8), (24, 23, -12),
-        (32, 5.5, 10), (34, 34, 10), (-58, 17.5, -10), (-28, 17.5, -10),
-        front=(0.3, -0.65, 0.70), pelvis_front=(0.35, -0.94, 0.0), pelvis_up=(0.94, 0.34, 0.0),
-        head_dir=(0.3, 0.2, 0.90),
-        toeL=(46.4, 6.2, 10), toeR=(-66, 7.0, -10),
+        (-8.0, 36.2, 0.0), (25.0, 49.5, 0.0),
+        (22.0, 76.0, 54.0), (21.0, 64.0, 30.0), (21.0, 4.2, -12.0), (16.5, 25.0, -14.0),
+        (30.0, 4.8, 20.0), (30.0, 38.0, 23.0), (-75.0, 16.5, -10.0), (-41.0, 20.5, -10.0),
+        front=(0.22, -0.62, 0.75), pelvis_front=(0.31, -0.95, 0.0), pelvis_up=(0.95, 0.31, 0.0),
+        head_dir=(0.45, 0.30, 0.84),
+        toeL=(44.4, 4.0, 20.0), toeR=(-81.5, 4.2, -10.0),
+    )
+    wgs_hi = pose(
+        (-8.0, 37.0, 0.0), (24.5, 52.5, 0.0),
+        (21.0, 108.0, 32.0), (20.5, 86.0, 21.0), (21.0, 4.2, -12.0), (17.0, 25.5, -14.0),
+        (30.0, 4.8, 20.0), (30.0, 38.0, 23.0), (-75.0, 16.5, -10.0), (-41.0, 20.8, -10.0),
+        front=(0.21, -0.50, 0.84), pelvis_front=(0.31, -0.95, 0.0), pelvis_up=(0.95, 0.31, 0.0),
+        head_dir=(0.36, 0.38, 0.85),
+        toeL=(44.4, 4.0, 20.0), toeR=(-81.5, 4.2, -10.0),
     )
     wgs_open = pose(
-        (-8, 32, 0), (28, 44, 0),
-        (22, 96, 16), (26, 70, 16), (28, 4.8, -8), (24, 24, -12),
-        (32, 5.5, 10), (34, 34, 10), (-58, 17.5, -10), (-28, 17.5, -10),
-        front=(0.25, -0.30, 0.92), pelvis_front=(0.35, -0.94, 0.0), pelvis_up=(0.94, 0.34, 0.0),
-        head_dir=(0.3, 0.4, 0.86),
-        toeL=(46.4, 6.2, 10), toeR=(-66, 7.0, -10),
+        (-8.0, 37.5, 0.0), (24.0, 54.5, 0.0),
+        (20.0, 121.0, 5.0), (20.0, 93.0, 10.0), (21.0, 4.2, -12.0), (17.0, 26.0, -14.0),
+        (30.0, 4.8, 20.0), (30.0, 38.0, 23.0), (-75.0, 16.5, -10.0), (-41.0, 21.0, -10.0),
+        front=(0.20, -0.40, 0.895), pelvis_front=(0.31, -0.95, 0.0), pelvis_up=(0.95, 0.31, 0.0),
+        head_dir=(0.30, 0.45, 0.84),
+        toeL=(44.4, 4.0, 20.0), toeR=(-81.5, 4.2, -10.0),
     )
-    wgs_seq, wgs_t, wgs_s = _pin_pose_sequence([wgs_0, wgs_dip, wgs_mid, wgs_open, wgs_open, wgs_mid, wgs_0],
-                                               times=[0.0, 0.20, 0.34, 0.48, 0.72, 0.86, 1.0], still=3, substeps=5)
+    wgs_low = pose(
+        (-8.0, 35.0, 0.0), (26.0, 45.5, 0.0),
+        (22.0, 14.0, 44.0), (20.0, 27.0, 28.0), (21.0, 4.2, -12.0), (16.0, 24.0, -15.0),
+        (30.0, 4.8, 20.0), (30.0, 38.0, 23.0), (-75.0, 16.5, -10.0), (-41.0, 20.0, -10.0),
+        front=(0.29, -0.93, 0.22), pelvis_front=(0.31, -0.95, 0.0), pelvis_up=(0.95, 0.31, 0.0),
+        head_dir=(0.88, 0.20, 0.43),
+        toeL=(44.4, 4.0, 20.0), toeR=(-81.5, 4.2, -10.0),
+    )
+    wgs_seq, wgs_t, wgs_s = _pin_pose_sequence(
+        [wgs_0, wgs_dip, wgs_dip, wgs_out, wgs_mid, wgs_hi, wgs_open, wgs_open, wgs_hi, wgs_mid, wgs_out, wgs_low, wgs_0],
+        times=[0.0, 0.14, 0.24, 0.31, 0.37, 0.43, 0.48, 0.64, 0.70, 0.77, 0.85, 0.92, 1.0],
+        still=6, substeps=3,
+    )
     add('worlds-greatest-stretch', wgs_seq, alternate=[_swap_sides_sideview(p) for p in wgs_seq],
-        seconds=5.2, times=wgs_t, key_times=wgs_t, view='side', surface='floor', still=wgs_s, sample_count=41)
+        seconds=5.4, times=wgs_t, key_times=wgs_t, view='side', surface='floor', still=wgs_s, sample_count=65)
 
-    # 103. forearm-stretch (kneeling quadruped, palms planted, shift hips back with straight elbows)
+    # 103. forearm-stretch (kneeling quadruped, palms planted, shift hips back with straight elbows, knees resting cleanly on mat)
     fs_0 = pose(
-        (-24, 44, 0), (18, 46, 0),
-        (22, 4.5, 14), (20, 25, 16), (22, 4.5, -14), (20, 25, -16),
-        (-58, 5.5, 9), (-24, 9.0, 9), (-58, 5.5, -9), (-24, 9.0, -9),
+        (-24, 44.5, 0), (18, 46.5, 0),
+        (22, 4.2, 14), (20, 25, 16), (22, 4.2, -14), (20, 25, -16),
+        (-58, 6.5, 9), (-24, 11.5, 9), (-58, 6.5, -9), (-24, 11.5, -9),
         front=(0.1, -0.98, 0), toeL=(-68, 4.2, 9), toeR=(-68, 4.2, -9),
     )
     fs_1 = pose(
-        (-40, 38, 0), (2, 43, 0),
-        (22, 4.5, 14), (12, 24, 16), (22, 4.5, -14), (12, 24, -16),
-        (-58, 5.5, 9), (-24, 9.0, 9), (-58, 5.5, -9), (-24, 9.0, -9),
+        (-40, 41.2, 0), (2, 46.2, 0),
+        (22, 4.2, 14), (12, 24, 16), (22, 4.2, -14), (12, 24, -16),
+        (-58, 6.5, 9), (-24, 12.5, 9), (-58, 6.5, -9), (-24, 12.5, -9),
         front=(0.15, -0.98, 0), toeL=(-68, 4.2, 9), toeR=(-68, 4.2, -9),
     )
     fs_seq, fs_t, fs_s = _pin_pose_sequence(_rep(fs_0, fs_1), still=1, substeps=5)
@@ -2185,22 +2320,22 @@ def build_all_recipes():
     add('calf-roll', cr_seq, alternate=[_swap_sides_sideview(p) for p in cr_seq],
         seconds=4.2, times=cr_t, key_times=cr_t, view='side', surface='floor', still=cr_s, sample_count=33)
 
-    # 105. wall-lat-stretch (standing beside left wall x=-46, L arm overhead on wall, lean hips right; unilateral)
+    # 105. wall-lat-stretch (standing tall beside wall X=-43 front face, high overhead straight L arm at Y=135 flush at X=-40.8 pulling taut 162°->178° across all 20 phases during monotonic +10.5u lateral hip shift peaking at f=0.50; unilateral)
     wls_0 = stand_front(
-        px=-14, py=68.5, lean_x=-2,
-        handL=(-39.5, 148, 2), poleL=(-31, 132, -2),
-        handR=(6, 67, 4), poleR=(12, 89, -4),
-        footL=(-14, 4.8, 4), poleLegL=(-14, 38, 22),
-        footR=(4, 4.8, 0), poleLegR=(4, 38, 20),
-        toeL=(-14, 4.0, 18.4), toeR=(4, 4.0, 14.4),
+        px=1.5, py=75.0, lean_x=2.5,
+        handL=(-41.5, 141.0, 0.0), poleL=(-21.0, 124.0, -10.0),
+        handR=(15.5, 76.0, 3.0), poleR=(23.5, 96.0, -3.0),
+        footL=(-1.0, 4.8, 0.0), poleLegL=(-1.0, 39.0, 18.0),
+        footR=(13.0, 4.8, 0.0), poleLegR=(13.0, 39.0, 18.0),
+        toeL=(-1.0, 4.0, 14.4), toeR=(13.0, 4.0, 14.4),
     )
     wls_1 = stand_front(
-        px=2, py=68.5, lean_x=-14,
-        handL=(-39.5, 148, 2), poleL=(-28, 132, -2),
-        handR=(20, 67, 4), poleR=(26, 89, -4),
-        footL=(-14, 4.8, 4), poleLegL=(-12, 38, 22),
-        footR=(4, 4.8, 0), poleLegR=(6, 38, 20),
-        toeL=(-14, 4.0, 18.4), toeR=(4, 4.0, 14.4),
+        px=12.5, py=74.0, lean_x=-11.0,
+        handL=(-41.5, 141.0, 0.0), poleL=(-23.0, 122.0, -10.0),
+        handR=(23.5, 76.5, 4.0), poleR=(30.5, 93.0, -2.0),
+        footL=(-1.0, 4.8, 0.0), poleLegL=(5.5, 39.0, 18.0),
+        footR=(13.0, 4.8, 0.0), poleLegR=(17.5, 39.0, 18.0),
+        toeL=(-1.0, 4.0, 14.4), toeR=(13.0, 4.0, 14.4),
     )
     wls_seq, wls_t, wls_s = _pin_pose_sequence(_rep(wls_0, wls_1), still=1, substeps=5)
     add('wall-lat-stretch', wls_seq, alternate=[_mirror_x_spec(p) for p in wls_seq],
@@ -2224,67 +2359,67 @@ def build_all_recipes():
     cc_seq, cc_t, cc_s = _pin_pose_sequence(_rep(cc_cat, cc_cow), still=0, substeps=4)
     add('cat-cow', cc_seq, seconds=4.2, times=cc_t, key_times=cc_t, view='side', surface='floor', still=cc_s, sample_count=33)
 
-    # 107. down-dog-to-cobra (inverted-V down dog -> plank -> cobra -> plank -> down dog)
+    # 107. down-dog-to-cobra (inverted-V down dog -> plank -> cobra -> plank -> down dog; grounded palms & straight legs)
     dd_dog = pose(
         (-20, 70, 0), (10, 44, 0),
-        (42, 4.8, 14), (26, 24, 16), (42, 4.8, -14), (26, 24, -16),
+        (42, 4.2, 14), (26, 24, 16), (42, 4.2, -14), (26, 24, -16),
         (-54, 14.0, 9), (-30, 36, 9), (-54, 14.0, -9), (-30, 36, -9),
         front=(0.55, -0.83, 0), head_dir=(0.7, -0.7, 0),
-        toeL=(-63, 5.5, 9), toeR=(-63, 5.5, -9),
+        toeL=(-63, 4.2, 9), toeR=(-63, 4.2, -9),
     )
     dd_plank = plank_side(
         hip_x=-14, hip_y=40, sh_x=29, sh_y=48,
-        handL=(42, 4.8, 14), poleL=(34, 26, 18), handR=(42, 4.8, -14), poleR=(34, 26, -18),
-        footL=(-74, 17.5, 9), poleLegL=(-44, 4, 9), footR=(-74, 17.5, -9), poleLegR=(-44, 4, -9),
-        toeL=(-80, 8.5, 9), toeR=(-80, 8.5, -9),
+        handL=(42, 4.2, 14), poleL=(34, 26, 18), handR=(42, 4.2, -14), poleR=(34, 26, -18),
+        footL=(-74, 17.5, 9), poleLegL=(-44, 18, 9), footR=(-74, 17.5, -9), poleLegR=(-44, 18, -9),
+        toeL=(-80, 4.2, 9), toeR=(-80, 4.2, -9),
     )
     dd_cobra = pose(
-        (-8, 12.0, 0), (24, 41, 0),
-        (42, 4.8, 14), (28, 22, 16), (42, 4.8, -14), (28, 22, -16),
-        (-74, 11.0, 9), (-44, 6.0, 9), (-74, 11.0, -9), (-44, 6.0, -9),
+        (-8, 11.5, 0), (24, 40.5, 0),
+        (42, 4.2, 14), (28, 22, 16), (42, 4.2, -14), (28, 22, -16),
+        (-75.5, 10.5, 9), (-42, 8.5, 9), (-75.5, 10.5, -9), (-42, 8.5, -9),
         front=(0.70, -0.71, 0), head_dir=(0.55, 0.83, 0),
-        toeL=(-88, 8.5, 9), toeR=(-88, 8.5, -9),
+        toeL=(-89.5, 6.5, 9), toeR=(-89.5, 6.5, -9),
     )
     dd_seq, dd_t, dd_s = _pin_pose_sequence([dd_dog, dd_plank, dd_cobra, dd_plank, dd_dog], still=2, substeps=6)
     add('down-dog-to-cobra', dd_seq, seconds=5.0, times=dd_t, key_times=dd_t,
         view='side', surface='floor', still=dd_s, sample_count=49)
 
-    # 108. lunge-and-reach (runner's lunge with clean forward sweep arc overhead; unilateral)
+    # 108. lunge-and-reach (runner's lunge with clean thoracic rotation & straight overhead reach arc, flat front foot, grounded support palm & back toes; unilateral)
     lr_0 = pose(
-        (-8, 34, 0), (28, 46, 0),
-        (28, 4.8, 14), (20, 25, 18), (28, 4.8, -12), (20, 25, -16),
-        (30, 5.5, 10), (34, 34, 10), (-54, 16.0, -10), (-26, 14, -10),
+        (-8, 33, 0), (28, 45, 0),
+        (28, 4.1, 13), (16, 24, 19), (26, 4.1, -13), (14, 24, -19),
+        (30, 4.8, 10), (34, 34, 10), (-64, 16.5, -10), (-36, 20.0, -10),
         front=(0.35, -0.94, 0), pelvis_front=(0.35, -0.94, 0.0), pelvis_up=(0.94, 0.34, 0.0),
         head_dir=(0.9, 0.1, 0),
-        toeL=(44.4, 6.2, 10), toeR=(-62, 6.2, -10),
+        toeL=(44.4, 4.0, 10), toeR=(-71, 4.2, -10),
     )
     lr_mid = pose(
-        (-8, 34, 0), (28, 46, 0),
-        (56, 48, 28), (38, 42, 26), (28, 4.8, -12), (20, 25, -16),
-        (30, 5.5, 10), (34, 34, 10), (-54, 16.0, -10), (-26, 14, -10),
+        (-8, 33, 0), (28, 45, 0),
+        (54, 52, 24), (38, 48, 22), (26, 4.1, -13), (14, 24, -19),
+        (30, 4.8, 10), (34, 34, 10), (-64, 16.5, -10), (-36, 20.0, -10),
         front=(0.42, -0.85, 0.31), pelvis_front=(0.35, -0.94, 0.0), pelvis_up=(0.94, 0.34, 0.0),
         head_dir=(0.75, 0.3, 0.3),
-        toeL=(44.4, 6.2, 10), toeR=(-62, 6.2, -10),
+        toeL=(44.4, 4.0, 10), toeR=(-71, 4.2, -10),
     )
     lr_1 = pose(
-        (-8, 34, 0), (28, 46, 0),
-        (34, 92, 14), (26, 68, 22), (28, 4.8, -12), (20, 25, -16),
-        (30, 5.5, 10), (34, 34, 10), (-54, 16.0, -10), (-26, 14, -10),
+        (-8, 33, 0), (28, 45, 0),
+        (29, 102, 18), (28, 74, 17), (26, 4.1, -13), (14, 24, -19),
+        (30, 4.8, 10), (34, 34, 10), (-64, 16.5, -10), (-36, 20.0, -10),
         front=(0.48, -0.72, 0.50), pelvis_front=(0.35, -0.94, 0.0), pelvis_up=(0.94, 0.34, 0.0),
         head_dir=(0.6, 0.5, 0.5),
-        toeL=(44.4, 6.2, 10), toeR=(-62, 6.2, -10),
+        toeL=(44.4, 4.0, 10), toeR=(-71, 4.2, -10),
     )
     lr_seq, lr_t, lr_s = _pin_pose_sequence([lr_0, lr_mid, lr_1, lr_mid, lr_0], still=2, substeps=5)
     add('lunge-and-reach', lr_seq, alternate=[_swap_sides_sideview(p) for p in lr_seq],
         seconds=3.8, times=lr_t, key_times=lr_t, view='side', surface='floor', still=lr_s, sample_count=41)
 
-    # 109. bicycle-crunch (supine, hands cleanly behind head/occiput not covering eyes, alternating knee tuck & extension)
+    # 109. bicycle-crunch (supine, sacrum grounded at y=8.2u, fingertips cleanly behind temples/occiput >=16u apart, wide elbows, alternating knee tuck)
     bc_L = pose(
-        (-4, 11.0, 0), (-42, 28.0, 0),
-        (-60, 35.0, 11), (-52, 20.0, 28), (-60, 35.0, -11), (-52, 20.0, -28),
-        (2, 44.0, 9), (-2, 46.0, 10), (58, 18.0, -9), (28, 16.0, -9),
+        (-4, 8.2, 0), (-42, 24.0, 0),
+        (-57.5, 36.5, 14.5), (-48, 21.0, 36.0), (-57.5, 36.5, -14.5), (-48, 21.0, -36.0),
+        (2, 42.0, 9), (-2, 44.0, 10), (58, 16.0, -9), (28, 14.0, -9),
         front=(0.45, 0.85, 0.26), head_dir=(-0.5, 0.86, 0),
-        toeL=(14, 38.0, 9), toeR=(68, 26.0, -9),
+        toeL=(14, 36.0, 9), toeR=(71, 20.0, -9),
     )
     bc_R = _swap_sides_sideview(bc_L)
     add('bicycle-crunch', [bc_L, bc_R, bc_L], seconds=2.6, view='side', surface='floor', still=0, sample_count=37)
@@ -2367,73 +2502,76 @@ def build_all_recipes():
     add('plate-sit-up', _rep(psu_0, psu_hi, psu_mid), seconds=3.8, view='side', surface='floor', still=2, sample_count=41)
 
     # 114. squat-reverse-lunge (squat with forward torso lean -> stand -> R reverse lunge -> stand -> squat -> L reverse lunge -> stand)
-    srl_0 = stand_side(footL=(0, 6.5, 9), footR=(0, 6.5, -9), toeL=(14.4, 7.0, 9), toeR=(14.4, 7.0, -9))
+    srl_0 = stand_side(footL=(0, 4.8, 9), footR=(0, 4.8, -9), toeL=(14.4, 4.0, 9), toeR=(14.4, 4.0, -9))
     srl_sq = stand_side(
         px=-14, py=40, lean_x=36,
         handL=(34, 72, 14), poleL=(14, 68, 16), handR=(34, 72, -14), poleR=(14, 68, -16),
-        footL=(0, 6.5, 9), poleLegL=(24, 34, 9), footR=(0, 6.5, -9), poleLegR=(24, 34, -9),
-        toeL=(14.4, 7.0, 9), toeR=(14.4, 7.0, -9),
+        footL=(0, 4.8, 9), poleLegL=(24, 34, 9), footR=(0, 4.8, -9), poleLegR=(24, 34, -9),
+        toeL=(14.4, 4.0, 9), toeR=(14.4, 4.0, -9),
     )
     srl_lunge_midR = stand_side(
         px=-14, py=56, lean_x=10,
         handL=(12, 74, 14), poleL=(-2, 86, 16), handR=(12, 74, -14), poleR=(-2, 86, -16),
-        footL=(6, 6.5, 9), poleLegL=(20, 36, 9), footR=(-42, 18.0, -9), poleLegR=(-14, 34, -9),
-        toeL=(20, 7.0, 9), toeR=(-34.0, 7.0, -9),
+        footL=(6, 4.8, 9), poleLegL=(20, 36, 9), footR=(-42, 18.0, -9), poleLegR=(-14, 34, -9),
+        toeL=(20.4, 4.0, 9), toeR=(-34.0, 6.0, -9),
     )
     srl_lunge_R = stand_side(
         px=-16, py=41, lean_x=12,
         handL=(18, 66, 14), poleL=(-2, 74, 16), handR=(18, 66, -14), poleR=(-2, 74, -16),
-        footL=(6, 6.5, 9), poleLegL=(24, 34, 9), footR=(-46, 17.0, -9), poleLegR=(-20, 14, -9),
-        toeL=(20, 7.0, 9), toeR=(-39.0, 5.5, -9),
+        footL=(6, 4.8, 9), poleLegL=(24, 34, 9), footR=(-46, 17.0, -9), poleLegR=(-20, 14, -9),
+        toeL=(20.4, 4.0, 9), toeR=(-39.0, 4.5, -9),
     )
     srl_lunge_midL = _swap_sides_sideview(srl_lunge_midR)
     srl_lunge_L = _swap_sides_sideview(srl_lunge_R)
-    add('squat-reverse-lunge',
+    srl_seq, srl_t, srl_s = _pin_pose_sequence(
         [srl_0, srl_sq, srl_0, srl_lunge_midR, srl_lunge_R, srl_lunge_midR, srl_0, srl_sq, srl_0, srl_lunge_midL, srl_lunge_L, srl_lunge_midL, srl_0],
-        seconds=5.6, view='side', surface='none', still=4, sample_count=65)
+        still=4, substeps=3,
+    )
+    add('squat-reverse-lunge', srl_seq,
+        seconds=5.6, times=srl_t, key_times=srl_t, view='side', surface='none', still=srl_s, sample_count=65)
 
-    # 115. diving-push-up (downward dog -> smooth swoop -> low swoop -> upward cobra -> smooth swoop -> downward dog; knees off floor throughout)
+    # 115. diving-push-up (downward dog -> smooth swoop -> low swoop -> upward cobra -> smooth swoop -> downward dog; knees >= 14u & straight <=15° throughout, hands & toes grounded flush)
     dp_0 = pose(
-        (-15.0, 67.3, 0), (15.0, 39.0, 0),
-        (41, 5.5, 14), (27, 25, 16), (41, 5.5, -14), (27, 25, -16),
-        (-57.5, 15.5, 9), (-29.0, 35.0, 9), (-57.5, 15.5, -9), (-29.0, 35.0, -9),
+        (-15.0, 65.5, 0), (15.0, 37.2, 0),
+        (41, 4.2, 14), (27, 25, 16), (41, 4.2, -14), (27, 25, -16),
+        (-56.5, 11.5, 9), (-29.0, 33.0, 9), (-56.5, 11.5, -9), (-29.0, 33.0, -9),
         front=(0.67, -0.74, 0), head_dir=(0.7, -0.7, 0),
-        toeL=(-65, 6.5, 9), toeR=(-65, 6.5, -9),
+        toeL=(-68.8, 4.5, 9), toeR=(-68.8, 4.5, -9),
     )
     dp_dive0 = pose(
-        (-14.0, 59.0, 0), (19.0, 31.5, 0),
-        (42, 5.6, 14.5), (24, 28, 18), (42, 5.6, -14.5), (24, 28, -18),
-        (-65.4, 16.2, 9), (-34.0, 34.0, 9), (-65.4, 16.2, -9), (-34.0, 34.0, -9),
+        (-14.0, 58.0, 0), (19.0, 30.5, 0),
+        (42, 4.2, 14.5), (24, 28, 18), (42, 4.2, -14.5), (24, 28, -18),
+        (-64.5, 13.5, 9), (-34.0, 32.0, 9), (-64.5, 13.5, -9), (-34.0, 32.0, -9),
         front=(0.56, -0.83, 0), head_dir=(0.78, -0.62, 0),
-        toeL=(-73, 7.5, 9), toeR=(-73, 7.5, -9),
+        toeL=(-76.0, 4.8, 9), toeR=(-76.0, 4.8, -9),
     )
     dp_dive1 = pose(
         (-12.5, 49.5, 0), (22.5, 25.5, 0),
-        (42, 5.7, 15), (21, 31, 19), (42, 5.7, -15), (21, 31, -19),
-        (-71.0, 17.0, 9), (-38.0, 30.0, 9), (-71.0, 17.0, -9), (-38.0, 30.0, -9),
+        (42, 4.2, 15), (21, 31, 19), (42, 4.2, -15), (21, 31, -19),
+        (-70.5, 15.5, 9), (-38.0, 29.0, 9), (-70.5, 15.5, -9), (-38.0, 29.0, -9),
         front=(0.43, -0.90, 0), head_dir=(0.84, -0.54, 0),
-        toeL=(-79, 8.2, 9), toeR=(-79, 8.2, -9),
+        toeL=(-80.5, 5.2, 9), toeR=(-80.5, 5.2, -9),
     )
     dp_dive2 = pose(
         (-11.0, 38.0, 0), (26.0, 22.5, 0),
-        (42, 5.8, 15), (19, 33, 21), (42, 5.8, -15), (19, 33, -21),
+        (42, 4.2, 15), (19, 33, 21), (42, 4.2, -15), (19, 33, -21),
         (-74.7, 17.5, 9), (-41.0, 26.0, 9), (-74.7, 17.5, -9), (-41.0, 26.0, -9),
         front=(0.25, -0.97, 0), head_dir=(0.92, -0.38, 0),
-        toeL=(-83, 9.5, 9), toeR=(-83, 9.5, -9),
+        toeL=(-82.7, 5.5, 9), toeR=(-82.7, 5.5, -9),
     )
     dp_lo = pose(
         (-10.0, 26.0, 0), (28.0, 22.0, 0),
-        (42, 5.8, 15), (18, 34.0, 22), (42, 5.8, -15), (18, 34.0, -22),
-        (-76.4, 17.5, 9), (-43.0, 21.5, 9), (-76.4, 17.5, -9), (-43.0, 21.5, -9),
+        (42, 4.2, 15), (18, 34.0, 22), (42, 4.2, -15), (18, 34.0, -22),
+        (-76.4, 17.5, 9), (-43.0, 19.5, 9), (-76.4, 17.5, -9), (-43.0, 19.5, -9),
         front=(0.0, -1.0, 0), head_dir=(1.0, 0.0, 0),
-        toeL=(-86, 10.5, 9), toeR=(-86, 10.5, -9),
+        toeL=(-84.4, 5.5, 9), toeR=(-84.4, 5.5, -9),
     )
     dp_up = pose(
-        (-10.0, 22.0, 0), (24.0, 48.0, 0),
-        (42, 5.5, 14), (28, 24, 16), (42, 5.5, -14), (28, 24, -16),
-        (-76.8, 17.5, 9), (-43.5, 19.0, 9), (-76.8, 17.5, -9), (-43.5, 19.0, -9),
-        front=(0.70, -0.71, 0), head_dir=(0.55, 0.83, 0),
-        toeL=(-88, 11.0, 9), toeR=(-88, 11.0, -9),
+        (-10.0, 20.5, 0), (26.0, 43.0, 0),
+        (42, 4.2, 14), (28, 22, 16), (42, 4.2, -14), (28, 22, -16),
+        (-76.8, 17.5, 9), (-43.5, 16.5, 9), (-76.8, 17.5, -9), (-43.5, 16.5, -9),
+        front=(0.64, -0.77, 0), head_dir=(0.55, 0.83, 0),
+        toeL=(-84.8, 5.5, 9), toeR=(-84.8, 5.5, -9),
     )
     dp_seq, dp_t, dp_s = _pin_pose_sequence(
         [dp_0, dp_dive0, dp_dive1, dp_dive2, dp_lo, dp_up, dp_lo, dp_dive2, dp_dive1, dp_dive0, dp_0],
@@ -2441,30 +2579,30 @@ def build_all_recipes():
     )
     add('diving-push-up', dp_seq, seconds=4.2, times=dp_t, key_times=dp_t, view='side', surface='floor', still=dp_s, sample_count=49)
 
-    # 116. 90-to-90 (seated hip rotation L -> center -> R -> center -> L; knees drop to floor level, torso turns ~80-90°)
+    # 116. 90-to-90 (seated hip switch L -> center -> R -> center -> L; pelvis at Z=-12 fits inside mat, zero UpLeg floor-clamp lift, side-resting shoes grounded flush on Y=0)
     n90_L = pose(
-        (0, 14.5, 0), (-2, 57.5, 0),
-        (-26, 48, -14), (-14, 44, -28), (-26, 48, 16), (-14, 44, 30),
-        (-20, 7.5, 24), (-32, 9.0, -4), (30, 7.5, 22), (0, 9.0, 34),
-        front=(-0.98, 0.0, 0.18), pelvis_front=(-0.25, 0.0, 0.97), pelvis_up=(-0.92, 0.39, 0.0),
+        (0, 10.7, -12), (-2, 53.8, -12),
+        (-26, 44.5, -26), (-14, 40.5, -40), (-26, 44.5, 4), (-14, 40.5, 18),
+        (-18, 3.0, 16), (-38, 8.2, -12), (32, 3.0, 10), (4, 8.0, 28),
+        front=(-0.97, 0.0, 0.24), pelvis_front=(-0.25, 0.0, 0.97), pelvis_up=(-0.92, 0.39, 0.0),
         head_dir=(0.0, 1.0, 0),
-        toeL=(-10, 6.5, 34), toeR=(36, 6.5, 12),
+        toeL=(-8, 2.6, 26), toeR=(42, 2.6, 0),
     )
     n90_midL = pose(
-        (0, 14.5, 0), (-1, 57.6, 0),
-        (-28, 48, 14), (-30, 44, -8), (-8, 48, 28), (10, 44, 24),
-        (-18, 7.5, 30), (-24, 24.0, 18), (22, 7.5, 30), (8, 24.0, 34),
+        (0, 9.6, -12), (-1, 52.8, -12),
+        (-28, 44, 2), (-30, 40, -20), (-8, 44, 16), (10, 40, 12),
+        (-18, 4.2, 19), (-26, 22.5, 6), (22, 4.2, 18), (10, 22.5, 24),
         front=(-0.64, 0.0, 0.77), pelvis_front=(-0.14, 0.0, 0.99), pelvis_up=(-0.50, 0.87, 0.0),
         head_dir=(0.0, 1.0, 0),
-        toeL=(-14, 6.5, 42), toeR=(26, 6.5, 40),
+        toeL=(-14, 3.4, 32), toeR=(26, 3.4, 30),
     )
     n90_mid = pose(
-        (0, 14.5, 0), (0, 57.7, 0),
-        (-14, 48, 26), (-26, 44, 14), (14, 48, 26), (26, 44, 14),
-        (-16, 7.5, 32), (-14, 38.0, 28), (16, 7.5, 32), (14, 38.0, 28),
+        (0, 8.6, -12), (0, 51.8, -12),
+        (-14, 44, 14), (-26, 40, 2), (14, 44, 14), (26, 40, 2),
+        (-18, 4.8, 20), (-16, 38.0, 14), (18, 4.8, 20), (16, 38.0, 14),
         front=(0.0, 0.0, 1.0), pelvis_front=(0.0, 0.0, 1.0), pelvis_up=(0.0, 1.0, 0.0),
         head_dir=(0.0, 1.0, 0),
-        toeL=(-16, 6.5, 45), toeR=(16, 6.5, 45),
+        toeL=(-18, 4.0, 34), toeR=(18, 4.0, 34),
     )
     n90_midR = _mirror_x_spec(n90_midL)
     n90_R = _mirror_x_spec(n90_L)
@@ -2489,35 +2627,47 @@ def build_all_recipes():
     )
     add('kb-swing', _rep(kbs_0, kbs_1), seconds=2.8, view='side', surface='none', still=1, sample_count=33)
 
-    # 118. kb-goblet-squat (forward torso lean over midfoot)
+    # 118. kb-goblet-squat (forward torso lean over midfoot, horn grip cleanly separated, flat grounded feet)
     kbg_0 = stand_side(
         px=-4, py=70, lean_x=4,
-        handL=(18, 102, 8), poleL=(8, 86, 16), handR=(18, 102, -8), poleR=(8, 86, -16),
-        footL=(0, 6.5, 11), poleLegL=(12, 36, 11), footR=(0, 6.5, -11), poleLegR=(12, 36, -11),
-        toeL=(14.4, 7.0, 11), toeR=(14.4, 7.0, -11),
+        handL=(18, 102, 9.5), poleL=(8, 86, 17), handR=(18, 102, -9.5), poleR=(8, 86, -17),
+        footL=(0, 4.8, 11), poleLegL=(12, 36, 11), footR=(0, 4.8, -11), poleLegR=(12, 36, -11),
+        toeL=(14.4, 4.0, 11), toeR=(14.4, 4.0, -11),
     )
     kbg_1 = stand_side(
         px=-15, py=39, lean_x=34,
-        handL=(25, 67, 8), poleL=(11, 52, 16), handR=(25, 67, -8), poleR=(11, 52, -16),
-        footL=(0, 6.5, 11), poleLegL=(24, 34, 11), footR=(0, 6.5, -11), poleLegR=(24, 34, -11),
-        toeL=(14.4, 7.0, 11), toeR=(14.4, 7.0, -11),
+        handL=(25, 67, 9.5), poleL=(11, 52, 17), handR=(25, 67, -9.5), poleR=(11, 52, -17),
+        footL=(0, 4.8, 11), poleLegL=(24, 34, 11), footR=(0, 4.8, -11), poleLegR=(24, 34, -11),
+        toeL=(14.4, 4.0, 11), toeR=(14.4, 4.0, -11),
     )
-    add('kb-goblet-squat', _rep(kbg_0, kbg_1), seconds=3.4, view='side', surface='none', still=1, sample_count=37)
+    kbg_seq, kbg_t, kbg_s = _pin_pose_sequence(_rep(kbg_0, kbg_1), still=1, substeps=4)
+    add('kb-goblet-squat', kbg_seq, seconds=3.4, times=kbg_t, key_times=kbg_t, view='side', surface='none', still=kbg_s, sample_count=37)
 
-    # 119. kb-rdl
-    kbr_0 = stand_side(
-        px=-4, py=70, lean_x=4,
-        handL=(17, 65, 8), poleL=(4, 84, 14), handR=(17, 65, -8), poleR=(4, 84, -14),
-        footL=(0, 6.5, 9), poleLegL=(10, 36, 9), footR=(0, 6.5, -9), poleLegR=(10, 36, -9),
-        toeL=(14.4, 7.0, 9), toeR=(14.4, 7.0, -9),
+    # 119. kb-rdl (pinned 3-keyframe true 68° flat-spine hip hinge using exact 43.2u torso length, soft athletic knees, straight vertical arms, hands locked continuously on vertical KB handle Z=±5.6u clear of thighs/shins)
+    kbr_0 = pose(
+        (0.0, 74.0, 0.0), (3.0, 117.1, 0.0),
+        (17.5, 71.0, 5.6), (6.0, 94.0, 14.0), (17.5, 71.0, -5.6), (6.0, 94.0, -14.0),
+        (0.0, 4.8, 9.5), (6.0, 39.0, 9.5), (0.0, 4.8, -9.5), (6.0, 39.0, -9.5),
+        front=(0.998, -0.07, 0.0), pelvis_front=(1.0, 0.0, 0.0),
+        toeL=(14.4, 4.0, 9.5), toeR=(14.4, 4.0, -9.5),
     )
-    kbr_1 = stand_side(
-        px=-26, py=60, lean_x=44,
-        handL=(28, 52, 8), poleL=(18, 76, 12), handR=(28, 52, -8), poleR=(18, 76, -12),
-        footL=(0, 6.5, 9), poleLegL=(10, 36, 9), footR=(0, 6.5, -9), poleLegR=(10, 36, -9),
-        toeL=(14.4, 7.0, 9), toeR=(14.4, 7.0, -9),
+    kbr_mid = pose(
+        (-11.0, 71.0, 0.0), (14.4, 105.9, 0.0),
+        (24.0, 58.5, 5.6), (14.0, 82.0, 14.0), (24.0, 58.5, -5.6), (14.0, 82.0, -14.0),
+        (0.0, 4.8, 9.5), (5.0, 38.0, 9.5), (0.0, 4.8, -9.5), (5.0, 38.0, -9.5),
+        front=(0.809, -0.588, 0.0), pelvis_front=(0.809, -0.588, 0.0),
+        toeL=(14.4, 4.0, 9.5), toeR=(14.4, 4.0, -9.5),
     )
-    add('kb-rdl', _rep(kbr_0, kbr_1), seconds=3.6, view='side', surface='none', still=1, sample_count=37)
+    kbr_1 = pose(
+        (-19.5, 66.5, 0.0), (20.5, 82.7, 0.0),
+        (26.5, 35.0, 5.6), (17.0, 58.0, 14.0), (26.5, 35.0, -5.6), (17.0, 58.0, -14.0),
+        (0.0, 4.8, 9.5), (4.5, 37.0, 9.5), (0.0, 4.8, -9.5), (4.5, 37.0, -9.5),
+        front=(0.375, -0.927, 0.0), pelvis_front=(0.375, -0.927, 0.0),
+        head_dir=(0.93, 0.37, 0.0),
+        toeL=(14.4, 4.0, 9.5), toeR=(14.4, 4.0, -9.5),
+    )
+    kbr_seq, kbr_t, kbr_s = _pin_pose_sequence(_rep(kbr_0, kbr_1, kbr_mid), still=2, substeps=4)
+    add('kb-rdl', kbr_seq, times=kbr_t, key_times=kbr_t, seconds=3.6, view='side', surface='none', still=kbr_s, sample_count=49)
 
     # 120. kb-row (single-arm staggered hinge row, contralateral brace on front thigh)
     kbrow_0 = stand_side(
@@ -2621,95 +2771,111 @@ def build_all_recipes():
     )
     add('plate-halo', ph_seq, times=ph_t, key_times=ph_t, seconds=4.2, view='front', surface='none', still=ph_s, sample_count=49)
 
-    # 126. pulley-lat-pulldown
+    # 126. pulley-lat-pulldown (seated solidly on machine seat topY=31.5u with <=0.4u penetration, flat feet, surface='none' without floor mat)
     plp_0 = pose(
-        (0, 43.2, 0), (0, 85.2, 0),
-        (-22, 137.2, 6), (-22, 109.2, 12), (22, 137.2, 6), (22, 109.2, 12),
-        (-10, 6.5, 28), (-10, 43.2, 30), (10, 6.5, 28), (10, 43.2, 30),
+        (0, 39.8, 0), (0, 81.8, 0),
+        (-22, 133.8, 6), (-22, 105.8, 12), (22, 133.8, 6), (22, 105.8, 12),
+        (-10, 4.8, 28), (-10, 39.8, 30), (10, 4.8, 28), (10, 39.8, 30),
         front=(0.0, 0.0, 1.0), head_dir=(0.0, 1.0, 0),
-        toeL=(-10, 6.5, 42), toeR=(10, 6.5, 42),
+        toeL=(-10, 4.0, 42.4), toeR=(10, 4.0, 42.4),
     )
     plp_1 = pose(
-        (0, 43.2, 0), (0, 85.2, -2),
-        (-22, 93.2, 10), (-30, 69.2, 2), (22, 93.2, 10), (30, 69.2, 2),
-        (-10, 6.5, 28), (-10, 43.2, 30), (10, 6.5, 28), (10, 43.2, 30),
+        (0, 39.8, 0), (0, 81.8, -2),
+        (-22, 89.8, 10), (-30, 65.8, 2), (22, 89.8, 10), (30, 65.8, 2),
+        (-10, 4.8, 28), (-10, 39.8, 30), (10, 4.8, 28), (10, 39.8, 30),
         front=(0.0, 0.0, 1.0), head_dir=(0.0, 1.0, 0),
-        toeL=(-10, 6.5, 42), toeR=(10, 6.5, 42),
+        toeL=(-10, 4.0, 42.4), toeR=(10, 4.0, 42.4),
     )
-    add('pulley-lat-pulldown', _rep(plp_0, plp_1), seconds=3.4, view='front', surface='floor', still=1, sample_count=37)
+    add('pulley-lat-pulldown', _rep(plp_0, plp_1), seconds=3.4, view='front', surface='none', still=1, sample_count=37)
 
-    # 127. pulley-cable-row
+    # 127. pulley-cable-row (seated grounded on floor, zero floor-clamp lift, shoes braced solidly against X=52 footplate)
     pcr_0 = pose(
-        (-22, 11.5, 0), (-16, 54.0, 4),
-        (26, 48.0, 12), (4, 48.0, 14), (26, 48.0, -12), (4, 48.0, -14),
-        (40, 7.0, 10), (14, 24.0, 10), (40, 7.0, -10), (14, 24.0, -10),
+        (-18.5, 11.2, 0), (-12.5, 53.7, 4),
+        (29.5, 47.7, 12), (7.5, 47.7, 14), (29.5, 47.7, -12), (7.5, 47.7, -14),
+        (44.0, 5.2, 10), (17.5, 23.0, 10), (44.0, 5.2, -10), (17.5, 23.0, -10),
         front=(1.0, 0.0, 0), head_dir=(0.0, 1.0, 0),
-        toeL=(48, 18.0, 10), toeR=(48, 18.0, -10),
+        toeL=(51.5, 16.5, 10), toeR=(51.5, 16.5, -10),
     )
     pcr_1 = pose(
-        (-22, 11.5, 0), (-24, 54.0, 0),
-        (-4, 44.0, 14), (-36, 40.0, 16), (-4, 44.0, -14), (-36, 40.0, -16),
-        (40, 7.0, 10), (14, 24.0, 10), (40, 7.0, -10), (14, 24.0, -10),
+        (-18.5, 11.2, 0), (-20.5, 53.7, 0),
+        (-0.5, 43.7, 14), (-32.5, 39.7, 16), (-0.5, 43.7, -14), (-32.5, 39.7, -16),
+        (44.0, 5.2, 10), (17.5, 23.0, 10), (44.0, 5.2, -10), (17.5, 23.0, -10),
         front=(1.0, 0.0, 0), head_dir=(0.0, 1.0, 0),
-        toeL=(48, 18.0, 10), toeR=(48, 18.0, -10),
+        toeL=(51.5, 16.5, 10), toeR=(51.5, 16.5, -10),
     )
     add('pulley-cable-row', _rep(pcr_0, pcr_1), seconds=3.2, view='side', surface='floor', still=1, sample_count=37)
 
-    # 128. wall-slides
+    # 128. wall-slides (back, glutes, head & wide-angel arms sliding flush along wall front face X=-21 with <=0.4u wall pen, flat feet)
     ws_0 = stand_side(
-        px=6.5, py=70, lean_x=-0.5,
-        handL=(-4.5, 118, 14), poleL=(-4.5, 94, 22), handR=(-4.5, 118, -14), poleR=(-4.5, 94, -22),
-        footL=(0, 6.5, 10), poleLegL=(10, 36, 10), footR=(0, 6.5, -10), poleLegR=(10, 36, -10),
-        toeL=(14.4, 7.0, 10), toeR=(14.4, 7.0, -10),
+        px=-9.2, py=70, lean_x=-0.4,
+        handL=(-10.5, 118, 28), poleL=(-11.0, 96, 36), handR=(-10.5, 118, -28), poleR=(-11.0, 96, -36),
+        footL=(-2.0, 4.8, 10), poleLegL=(6.0, 36, 10), footR=(-2.0, 4.8, -10), poleLegR=(6.0, 36, -10),
+        toeL=(12.4, 4.0, 10), toeR=(12.4, 4.0, -10),
+    )
+    ws_mid = stand_side(
+        px=-9.2, py=70, lean_x=-0.4,
+        handL=(-10.5, 134, 24), poleL=(-11.0, 112, 34), handR=(-10.5, 134, -24), poleR=(-11.0, 112, -34),
+        footL=(-2.0, 4.8, 10), poleLegL=(6.0, 36, 10), footR=(-2.0, 4.8, -10), poleLegR=(6.0, 36, -10),
+        toeL=(12.4, 4.0, 10), toeR=(12.4, 4.0, -10),
     )
     ws_1 = stand_side(
-        px=6.5, py=70, lean_x=-0.5,
-        handL=(-4.5, 152, 14), poleL=(-4.5, 128, 22), handR=(-4.5, 152, -14), poleR=(-4.5, 128, -22),
-        footL=(0, 6.5, 10), poleLegL=(10, 36, 10), footR=(0, 6.5, -10), poleLegR=(10, 36, -10),
-        toeL=(14.4, 7.0, 10), toeR=(14.4, 7.0, -10),
+        px=-9.2, py=70, lean_x=-0.4,
+        handL=(-10.5, 150, 20), poleL=(-11.0, 126, 30), handR=(-10.5, 150, -20), poleR=(-11.0, 126, -30),
+        footL=(-2.0, 4.8, 10), poleLegL=(6.0, 36, 10), footR=(-2.0, 4.8, -10), poleLegR=(6.0, 36, -10),
+        toeL=(12.4, 4.0, 10), toeR=(12.4, 4.0, -10),
     )
-    add('wall-slides', _rep(ws_0, ws_1), seconds=3.0, view='side', surface='none', still=1, sample_count=33)
+    add('wall-slides', _rep(ws_0, ws_1, ws_mid), seconds=3.0, view='side', surface='none', still=2, sample_count=33)
 
-    # 129. hollow-body-hold
+    # 129. hollow-body-hold (textbook gymnastics hollow: lower back pressed to mat at y=7.8u, straight arms extended overhead by ears, pointed toes)
     hbh_0 = pose(
-        (2, 10.5, 0), (-36, 20.0, 0),
-        (-56, 38.0, 16), (-48, 30.0, 20), (-56, 38.0, -16), (-48, 30.0, -20),
-        (68, 22.0, 10), (35, 22.0, 10), (68, 22.0, -10), (35, 22.0, -10),
-        front=(0.0, 1.0, 0), head_dir=(-1.0, 0.2, 0),
-        toeL=(78, 32.0, 10), toeR=(78, 32.0, -10),
+        (2, 7.8, 0), (-39.5, 16.8, 0),
+        (-85, 34.0, 12.5), (-62, 24.0, 14.5), (-85, 34.0, -12.5), (-62, 24.0, -14.5),
+        (67, 20.0, 8.5), (35, 16.0, 8.5), (67, 20.0, -8.5), (35, 16.0, -8.5),
+        front=(0.20, 0.98, 0), head_dir=(-0.92, 0.39, 0),
+        toeL=(80.5, 22.5, 8.5), toeR=(80.5, 22.5, -8.5),
     )
     hbh_1 = pose(
-        (2, 10.5, 0), (-34, 23.0, 0),
-        (-54, 42.0, 16), (-46, 33.0, 20), (-54, 42.0, -16), (-46, 33.0, -20),
-        (66, 27.0, 10), (34, 24.0, 10), (66, 27.0, -10), (34, 24.0, -10),
-        front=(0.0, 1.0, 0), head_dir=(-1.0, 0.2, 0),
-        toeL=(76, 37.0, 10), toeR=(76, 37.0, -10),
+        (2, 7.8, 0), (-38.0, 19.5, 0),
+        (-83, 38.5, 12.5), (-60, 27.5, 14.5), (-83, 38.5, -12.5), (-60, 27.5, -14.5),
+        (65, 24.5, 8.5), (34, 18.5, 8.5), (65, 24.5, -8.5), (34, 18.5, -8.5),
+        front=(0.26, 0.96, 0), head_dir=(-0.88, 0.47, 0),
+        toeL=(78.5, 27.5, 8.5), toeR=(78.5, 27.5, -8.5),
     )
     add('hollow-body-hold', _rep(hbh_0, hbh_1), seconds=3.0, view='side', surface='floor', still=1, sample_count=33)
 
-    # 130. plank-shoulder-tap
-    pst_0 = pose(
-        (-20, 32.0, 0), (20, 44.0, 0),
-        (22, 4.5, 14), (20, 24.0, 16), (22, 4.5, -14), (20, 24.0, -16),
-        (-81.5, 8.0, 11), (-50, 14.0, 10), (-81.5, 8.0, -11), (-50, 14.0, -10),
-        front=(0.0, -1.0, 0), head_dir=(1.0, 0.0, 0),
-        toeL=(-89.5, 4.5, 11), toeR=(-89.5, 4.5, -11),
+    # 130. plank-shoulder-tap (rigid straight high plank with locked knees & grounded toes/palms under shoulders, tapping fingertips land cleanly on anterior front face of opposite shoulder with zero torso or lateral poke-through)
+    def pst_pose(shift_z=0.0, tap='none', mid=False):
+        if tap == 'L':
+            hL = (24.0, 19.0, 5.0) if mid else (26.0, 33.5, -4.0)
+            pL = (16.0, 22.0, 17.0) if mid else (16.0, 19.0, 14.0)
+        else:
+            hL = (20.5, 4.2, 14.0)
+            pL = (16.0, 24.0, 16.0)
+        if tap == 'R':
+            hR = (24.0, 19.0, -5.0) if mid else (26.0, 33.5, 4.0)
+            pR = (16.0, 22.0, -17.0) if mid else (16.0, 19.0, -14.0)
+        else:
+            hR = (20.5, 4.2, -14.0)
+            pR = (16.0, 24.0, -16.0)
+        return pose(
+            (-14.0, 35.0, shift_z), (28.0, 44.5, shift_z),
+            hL, pL, hR, pR,
+            (-79.5, 17.5, 11.0), (-46.5, 25.5, 11.0),
+            (-79.5, 17.5, -11.0), (-46.5, 25.5, -11.0),
+            front=(0.22, -0.975, 0.0), head_dir=(0.975, 0.22, 0.0),
+            toeL=(-85.5, 4.2, 11.0), toeR=(-85.5, 4.2, -11.0),
+        )
+    pst_0 = pst_pose(0.0, 'none')
+    pst_Lm = pst_pose(-1.2, 'L', mid=True)
+    pst_L = pst_pose(-2.5, 'L', mid=False)
+    pst_Rm = pst_pose(1.2, 'R', mid=True)
+    pst_R = pst_pose(2.5, 'R', mid=False)
+    pst_seq, pst_t, pst_s = _pin_pose_sequence(
+        [pst_0, pst_Lm, pst_L, pst_L, pst_Lm, pst_0, pst_Rm, pst_R, pst_R, pst_Rm, pst_0],
+        times=[0.0, 0.11, 0.21, 0.29, 0.39, 0.50, 0.61, 0.71, 0.79, 0.89, 1.0],
+        still=2, substeps=4,
     )
-    pst_L = pose(
-        (-20, 32.0, 0), (20, 44.0, 0),
-        (18, 46.0, -10), (24, 28.0, 14), (22, 4.5, -14), (20, 24.0, -16),
-        (-81.5, 8.0, 11), (-50, 14.0, 10), (-81.5, 8.0, -11), (-50, 14.0, -10),
-        front=(0.0, -1.0, 0), head_dir=(1.0, 0.0, 0),
-        toeL=(-89.5, 4.5, 11), toeR=(-89.5, 4.5, -11),
-    )
-    pst_R = pose(
-        (-20, 32.0, 0), (20, 44.0, 0),
-        (22, 4.5, 14), (20, 24.0, 16), (18, 46.0, 10), (24, 28.0, -14),
-        (-81.5, 8.0, 11), (-50, 14.0, 10), (-81.5, 8.0, -11), (-50, 14.0, -10),
-        front=(0.0, -1.0, 0), head_dir=(1.0, 0.0, 0),
-        toeL=(-89.5, 4.5, 11), toeR=(-89.5, 4.5, -11),
-    )
-    add('plank-shoulder-tap', [pst_0, pst_L, pst_0, pst_R, pst_0], seconds=3.4, view='side', surface='floor', still=1, sample_count=41)
+    add('plank-shoulder-tap', pst_seq, times=pst_t, key_times=pst_t, seconds=3.6, view='oblique', surface='floor', still=pst_s, sample_count=65)
 
     # 131. bear-hover-switch
     bh_0 = pose(
@@ -2805,71 +2971,71 @@ def build_all_recipes():
     )
     add('hip-compression', _rep(hc_0, hc_1), alternate=_rep(hc_alt_0, hc_alt_1), seconds=2.8, view='side', surface='floor', still=1, sample_count=33)
 
-    # 134. db-bench-press (supine on flat bench y=34, top=37.5 -> >=12.5u clearance)
+    # 134. db-bench-press (supine solidly on flat bench topY=37.5u with <=0.4u pen, elbows clear of pad edges, flat planted feet)
     dbp_0 = pose(
-        (8, 50.0, 0), (-35.2, 50.0, 0),
-        (-26, 56.0, 26), (-28, 48.5, 22), (-26, 56.0, -26), (-28, 48.5, -22),
-        (50, 6.5, 14), (50, 42.0, 14), (50, 6.5, -14), (50, 42.0, -14),
+        (8, 48.0, 0), (-35.2, 48.0, 0),
+        (-26, 56.0, 26), (-28, 48.0, 26), (-26, 56.0, -26), (-28, 48.0, -26),
+        (50, 4.8, 14), (50, 41.0, 14), (50, 4.8, -14), (50, 41.0, -14),
         front=(0.0, 1.0, 0), head_dir=(-1.0, 0.0, 0),
-        toeL=(64, 6.5, 14), toeR=(64, 6.5, -14),
+        toeL=(64.4, 4.0, 14), toeR=(64.4, 4.0, -14),
     )
     dbp_1 = pose(
-        (8, 50.0, 0), (-35.2, 50.0, 0),
-        (-26, 90.0, 14), (-28, 68.0, 20), (-26, 90.0, -14), (-28, 68.0, -20),
-        (50, 6.5, 14), (50, 42.0, 14), (50, 6.5, -14), (50, 42.0, -14),
+        (8, 48.0, 0), (-35.2, 48.0, 0),
+        (-26, 88.0, 14), (-28, 66.0, 20), (-26, 88.0, -14), (-28, 66.0, -20),
+        (50, 4.8, 14), (50, 41.0, 14), (50, 4.8, -14), (50, 41.0, -14),
         front=(0.0, 1.0, 0), head_dir=(-1.0, 0.0, 0),
-        toeL=(64, 6.5, 14), toeR=(64, 6.5, -14),
+        toeL=(64.4, 4.0, 14), toeR=(64.4, 4.0, -14),
     )
     add('db-bench-press', _rep(dbp_0, dbp_1), seconds=3.0, view='side', surface='none', still=1, sample_count=33)
 
-    # 135. db-incline-press (-35 deg incline bench)
+    # 135. db-incline-press (-35 deg incline bench, seated & back cleanly on pads with <=0.4u pen, elbows clear of backrest, flat feet)
     dip_0 = pose(
-        (5.6, 48.8, 0), (-29.8, 73.6, 0),
-        (-16, 74.0, 26), (-22, 60.0, 22), (-16, 74.0, -26), (-22, 60.0, -22),
-        (42, 6.5, 14), (43, 41.5, 14), (42, 6.5, -14), (43, 41.5, -14),
+        (6.0, 46.5, 0), (-29.4, 71.3, 0),
+        (-15, 73.5, 26), (-19, 60.5, 26), (-15, 73.5, -26), (-19, 60.5, -26),
+        (42, 4.8, 14), (43, 40.5, 14), (42, 4.8, -14), (43, 40.5, -14),
         front=(0.574, 0.819, 0), head_dir=(-0.55, 0.83, 0),
-        toeL=(56, 6.5, 14), toeR=(56, 6.5, -14),
+        toeL=(56.4, 4.0, 14), toeR=(56.4, 4.0, -14),
     )
     dip_1 = pose(
-        (5.6, 48.8, 0), (-29.8, 73.6, 0),
-        (-14, 112.0, 14), (-18, 90.0, 20), (-14, 112.0, -14), (-18, 90.0, -20),
-        (42, 6.5, 14), (43, 41.5, 14), (42, 6.5, -14), (43, 41.5, -14),
+        (6.0, 46.5, 0), (-29.4, 71.3, 0),
+        (-14, 110.0, 14), (-18, 88.0, 20), (-14, 110.0, -14), (-18, 88.0, -20),
+        (42, 4.8, 14), (43, 40.5, 14), (42, 4.8, -14), (43, 40.5, -14),
         front=(0.574, 0.819, 0), head_dir=(-0.55, 0.83, 0),
-        toeL=(56, 6.5, 14), toeR=(56, 6.5, -14),
+        toeL=(56.4, 4.0, 14), toeR=(56.4, 4.0, -14),
     )
     add('db-incline-press', _rep(dip_0, dip_1), seconds=3.0, view='side', surface='none', still=1, sample_count=33)
 
-    # 136. db-chest-supported-row (prone on -35 deg incline bench, straddling seat z outside [-14, 14])
+    # 136. db-chest-supported-row (prone on -35 deg incline bench, straddling seat z outside [-14, 14], toes pointing forward -X cleanly on floor)
     dcr_0 = pose(
-        (4, 58.5, 0), (-31.4, 83.3, 0),
-        (-31, 37.5, -24.5), (-28, 59.5, -24.0), (-31, 37.5, 24.5), (-28, 59.5, 24.0),
-        (44, 6.5, -35), (19, 23.0, -32), (44, 6.5, 35), (19, 23.0, 32),
+        (4, 56.5, 0), (-31.4, 81.3, 0),
+        (-31, 35.5, -24.5), (-28, 57.5, -24.0), (-31, 35.5, 24.5), (-28, 57.5, 24.0),
+        (44, 8.5, -32), (22, 28.0, -30), (44, 8.5, 32), (22, 28.0, 30),
         front=(-0.574, -0.819, 0), head_dir=(-0.6, 0.8, 0),
-        toeL=(58, 6.5, -35), toeR=(58, 6.5, 35),
+        toeL=(31, 4.2, -32), toeR=(31, 4.2, 32),
     )
     dcr_1 = pose(
-        (4, 58.5, 0), (-31.4, 83.3, 0),
-        (-20, 61.5, -26.5), (-14, 75.5, -26.0), (-20, 61.5, 26.5), (-14, 75.5, 26.0),
-        (44, 6.5, -35), (19, 23.0, -32), (44, 6.5, 35), (19, 23.0, 32),
+        (4, 56.5, 0), (-31.4, 81.3, 0),
+        (-20, 59.5, -26.5), (-14, 73.5, -26.0), (-20, 59.5, 26.5), (-14, 73.5, 26.0),
+        (44, 8.5, -32), (22, 28.0, -30), (44, 8.5, 32), (22, 28.0, 30),
         front=(-0.574, -0.819, 0), head_dir=(-0.6, 0.8, 0),
-        toeL=(58, 6.5, -35), toeR=(58, 6.5, 35),
+        toeL=(31, 4.2, -32), toeR=(31, 4.2, 32),
     )
     add('db-chest-supported-row', _rep(dcr_0, dcr_1), seconds=3.0, view='side', surface='none', still=1, sample_count=33)
 
-    # 137. bench-dip (torso clear in front of x=34 edge)
+    # 137. bench-dip (torso clear in front of x=34 edge, heels planted flush on Y=0)
     bdp_0 = pose(
         (46, 36.5, 0), (43, 79.5, 0),
         (28, 40.5, 13), (14, 58.0, 16), (28, 40.5, -13), (14, 58.0, -16),
-        (95, 6.5, 10), (71, 24.0, 10), (95, 6.5, -10), (71, 24.0, -10),
+        (92, 4.0, 10), (70, 23.0, 10), (92, 4.0, -10), (70, 23.0, -10),
         front=(1.0, 0.0, 0), head_dir=(0.0, 1.0, 0),
-        toeL=(105, 16.0, 10), toeR=(105, 16.0, -10),
+        toeL=(102, 13.5, 10), toeR=(102, 13.5, -10),
     )
     bdp_1 = pose(
         (46, 19.5, 0), (43, 62.5, 0),
         (28, 40.5, 13), (12, 54.0, 16), (28, 40.5, -13), (12, 54.0, -16),
-        (95, 6.5, 10), (71, 22.0, 10), (95, 6.5, -10), (71, 22.0, -10),
+        (92, 4.0, 10), (70, 21.0, 10), (92, 4.0, -10), (70, 21.0, -10),
         front=(1.0, 0.0, 0), head_dir=(0.0, 1.0, 0),
-        toeL=(105, 16.0, 10), toeR=(105, 16.0, -10),
+        toeL=(102, 13.5, 10), toeR=(102, 13.5, -10),
     )
     add('bench-dip', _rep(bdp_0, bdp_1), seconds=2.8, view='side', surface='none', still=1, sample_count=33)
 
@@ -2890,54 +3056,54 @@ def build_all_recipes():
     )
     add('bench-hip-thrust', _rep(bht_0, bht_1), seconds=3.0, view='side', surface='none', still=1, sample_count=33)
 
-    # 139. bench-dragon-flag (chest + head clear >=13.5u above flat top y=37.5)
+    # 139. bench-dragon-flag (upper back solidly resting on flat top y=37.5u, head clear)
     bdf_0 = pose(
-        (-18, 83.0, 0), (-36, 51.0, 0),
-        (-58, 37.5, 14), (-50, 44.0, 18), (-58, 37.5, -14), (-50, 44.0, -18),
-        (6, 142.0, 10), (-9, 114.0, 10), (6, 142.0, -10), (-9, 114.0, -10),
-        front=(-0.86, 0.5, 0), head_dir=(-1.0, 0.0, 0),
-        toeL=(14, 152.0, 10), toeR=(14, 152.0, -10),
+        (-18, 78.0, 0), (-36, 46.5, 0),
+        (-58, 37.5, 14), (-50, 42.0, 18), (-58, 37.5, -14), (-50, 42.0, -18),
+        (6, 137.0, 10), (-9, 109.0, 10), (6, 137.0, -10), (-9, 109.0, -10),
+        front=(-0.86, 0.5, 0), head_dir=(-0.98, 0.18, 0),
+        toeL=(14, 147.0, 10), toeR=(14, 147.0, -10),
     )
     bdf_1 = pose(
-        (7, 51.5, 0), (-36, 51.0, 0),
-        (-58, 37.5, 14), (-50, 44.0, 18), (-58, 37.5, -14), (-50, 44.0, -18),
-        (72, 54.0, 10), (40, 54.0, 10), (72, 54.0, -10), (40, 54.0, -10),
-        front=(0.0, 1.0, 0), head_dir=(-1.0, 0.0, 0),
-        toeL=(82, 62.0, 10), toeR=(82, 62.0, -10),
+        (7, 47.0, 0), (-36, 46.5, 0),
+        (-58, 37.5, 14), (-50, 42.0, 18), (-58, 37.5, -14), (-50, 42.0, -18),
+        (72, 49.5, 10), (40, 49.5, 10), (72, 49.5, -10), (40, 49.5, -10),
+        front=(0.0, 1.0, 0), head_dir=(-0.98, 0.18, 0),
+        toeL=(82, 57.5, 10), toeR=(82, 57.5, -10),
     )
     add('bench-dragon-flag', _rep(bdf_0, bdf_1), seconds=3.4, view='side', surface='none', still=1, sample_count=37)
 
-    # 140. bench-reverse-crunch (on -35 deg incline bench)
+    # 140. bench-reverse-crunch (solidly on -35 deg incline bench, clean grip clearance outside Z=±14 pad)
     brc_0 = pose(
-        (5, 50.5, 0), (-30.4, 75.3, 0),
-        (-52, 68.0, 14), (-38, 72.0, 22), (-52, 68.0, -14), (-38, 72.0, -22),
-        (56, 28.0, 10), (36, 54.0, 10), (56, 28.0, -10), (36, 54.0, -10),
+        (5.5, 46.8, 0), (-29.9, 71.6, 0),
+        (-52, 69.0, 15), (-38, 71.0, 23), (-52, 69.0, -15), (-38, 71.0, -23),
+        (56, 24.0, 10), (36, 50.0, 10), (56, 24.0, -10), (36, 50.0, -10),
         front=(0.574, 0.819, 0), head_dir=(-0.55, 0.83, 0),
-        toeL=(66, 36.0, 10), toeR=(66, 36.0, -10),
+        toeL=(66, 32.0, 10), toeR=(66, 32.0, -10),
     )
     brc_1 = pose(
-        (2, 56.0, 0), (-30.4, 75.3, 0),
-        (-52, 68.0, 14), (-38, 72.0, 22), (-52, 68.0, -14), (-38, 72.0, -22),
-        (26, 78.0, 10), (-4, 86.0, 10), (26, 78.0, -10), (-4, 86.0, -10),
-        front=(0.5, 0.86, 0), head_dir=(-0.55, 0.83, 0),
-        toeL=(36, 86.0, 10), toeR=(36, 86.0, -10),
+        (3.5, 51.0, 0), (-31.9, 75.8, 0),
+        (-52, 69.0, 15), (-39, 73.0, 24), (-52, 69.0, -15), (-39, 73.0, -24),
+        (26, 74.0, 10), (-4, 82.0, 10), (26, 74.0, -10), (-4, 82.0, -10),
+        front=(0.55, 0.835, 0), head_dir=(-0.55, 0.83, 0),
+        toeL=(36, 82.0, 10), toeR=(36, 82.0, -10),
     )
     add('bench-reverse-crunch', _rep(brc_0, brc_1), seconds=3.0, view='side', surface='none', still=1, sample_count=33)
 
-    # 141. decline-bench-crunch (on +18 deg decline bench)
+    # 141. decline-bench-crunch (solidly on +18 deg decline bench with <=0.4u pad pen for both hips & anchored feet)
     dbc_0 = pose(
-        (-6, 55.5, 0), (-47.1, 42.1, 0),
-        (-42, 60.0, 14), (-30, 50.0, 20), (-42, 60.0, -14), (-30, 50.0, -20),
-        (30, 61.0, 12), (18, 82.0, 12), (30, 61.0, -12), (18, 82.0, -12),
+        (-6, 50.6, 0), (-47.1, 37.2, 0),
+        (-42, 55.0, 14), (-30, 45.0, 20), (-42, 55.0, -14), (-30, 45.0, -20),
+        (30, 56.4, 12), (18, 77.4, 12), (30, 56.4, -12), (18, 77.4, -12),
         front=(-0.309, 0.951, 0), head_dir=(-0.95, -0.31, 0),
-        toeL=(40, 70.0, 12), toeR=(40, 70.0, -12),
+        toeL=(40, 65.4, 12), toeR=(40, 65.4, -12),
     )
     dbc_1 = pose(
-        (-6, 55.5, 0), (-26.0, 79.5, 0),
-        (-14, 94.0, 14), (-6, 76.0, 20), (-14, 94.0, -14), (-6, 76.0, -20),
-        (30, 61.0, 12), (18, 82.0, 12), (30, 61.0, -12), (18, 82.0, -12),
+        (-6, 50.6, 0), (-26.0, 74.6, 0),
+        (-14, 89.0, 14), (-6, 71.0, 20), (-14, 89.0, -14), (-6, 71.0, -20),
+        (30, 56.4, 12), (18, 77.4, 12), (30, 56.4, -12), (18, 77.4, -12),
         front=(0.57, 0.82, 0), head_dir=(-0.5, 0.85, 0),
-        toeL=(40, 70.0, 12), toeR=(40, 70.0, -12),
+        toeL=(40, 65.4, 12), toeR=(40, 65.4, -12),
     )
     add('decline-bench-crunch', _rep(dbc_0, dbc_1), seconds=3.0, view='side', surface='none', still=1, sample_count=33)
 
@@ -2945,24 +3111,24 @@ def build_all_recipes():
     # GROUP 9: 40x50x60 cm PLYO BOX EXERCISES (9 exercises)
     # =========================================================================
 
-    # 142. box-squat (40 cm = 32 u box at [-24, 16, 0], topY=32; forward torso lean over midfoot)
+    # 142. box-squat (40 cm = 32 u box at [-24, 16, 0], topY=32; glutes cleanly touch box top at bottom, flat planted feet)
     bsq_hi = stand_side(
         px=2, py=71.5,
         handL=(14, 68, 15), poleL=(4, 92, 17), handR=(14, 68, -15), poleR=(4, 92, -17),
-        footL=(6, 6.5, 10), poleLegL=(18, 38, 10), footR=(6, 6.5, -10), poleLegR=(18, 38, -10),
-        toeL=(20.4, 7.0, 10), toeR=(20.4, 7.0, -10),
+        footL=(6, 4.8, 10), poleLegL=(18, 38, 10), footR=(6, 4.8, -10), poleLegR=(18, 38, -10),
+        toeL=(20.4, 4.0, 10), toeR=(20.4, 4.0, -10),
     )
     bsq_mid = stand_side(
-        px=-12, py=57, lean_x=28,
-        handL=(28, 86, 14), poleL=(12, 82, 16), handR=(28, 86, -14), poleR=(12, 82, -16),
-        footL=(6, 6.5, 10), poleLegL=(24, 36, 10), footR=(6, 6.5, -10), poleLegR=(24, 36, -10),
-        toeL=(20.4, 7.0, 10), toeR=(20.4, 7.0, -10),
+        px=-12, py=55, lean_x=28,
+        handL=(28, 84, 14), poleL=(12, 80, 16), handR=(28, 84, -14), poleR=(12, 80, -16),
+        footL=(6, 4.8, 10), poleLegL=(24, 36, 10), footR=(6, 4.8, -10), poleLegR=(24, 36, -10),
+        toeL=(20.4, 4.0, 10), toeR=(20.4, 4.0, -10),
     )
     bsq_lo = stand_side(
-        px=-16, py=44.0, lean_x=38,
-        handL=(34, 76, 14), poleL=(16, 70, 16), handR=(34, 76, -14), poleR=(16, 70, -16),
-        footL=(6, 6.5, 10), poleLegL=(24, 36, 11), footR=(6, 6.5, -10), poleLegR=(24, 36, -11),
-        toeL=(20.4, 7.0, 10), toeR=(20.4, 7.0, -10),
+        px=-18, py=39.4, lean_x=38,
+        handL=(32, 72, 14), poleL=(14, 66, 16), handR=(32, 72, -14), poleR=(14, 66, -16),
+        footL=(6, 4.8, 10), poleLegL=(24, 35, 11), footR=(6, 4.8, -10), poleLegR=(24, 35, -11),
+        toeL=(20.4, 4.0, 10), toeR=(20.4, 4.0, -10),
     )
     add('box-squat', _rep(bsq_hi, bsq_lo, bsq_mid), seconds=3.0, view='side', surface='box', still=2, sample_count=37)
 
@@ -3041,43 +3207,43 @@ def build_all_recipes():
     add('box-incline-push-up', bip_seq, seconds=3.0, times=bip_t, key_times=bip_t,
         view='side', surface='box', still=bip_s, sample_count=37)
 
-    # 146. box-decline-push-up (40 cm = 32 u box at [-66, 16, 0], topY=32; straight knees throughout)
+    # 146. box-decline-push-up (40 cm = 32 u box at [-66, 16, 0], topY=32; straight knees, flush palms on floor & toes on box topY=32)
     bdp_hi = plank_side(
-        hip_x=12, hip_y=41, sh_x=55, sh_y=43,
-        handL=(56, 5.8, 14), poleL=(48, 26, 16), handR=(56, 5.8, -14), poleR=(48, 26, -16),
-        footL=(-54.7, 48.6, 9), poleLegL=(-21.3, 44.5, 9), footR=(-54.7, 48.6, -9), poleLegR=(-21.3, 44.5, -9),
-        toeL=(-60.7, 38.6, 9), toeR=(-60.7, 38.6, -9),
+        hip_x=12, hip_y=40.0, sh_x=55, sh_y=42.0,
+        handL=(56, 4.2, 14), poleL=(48, 25, 16), handR=(56, 4.2, -14), poleR=(48, 25, -16),
+        footL=(-54.7, 46.2, 9), poleLegL=(-21.3, 43.0, 9), footR=(-54.7, 46.2, -9), poleLegR=(-21.3, 43.0, -9),
+        toeL=(-60.7, 35.8, 9), toeR=(-60.7, 35.8, -9),
     )
     bdp_mid = plank_side(
-        hip_x=12, hip_y=34, sh_x=55, sh_y=31,
-        handL=(56, 5.8, 14), poleL=(36, 23, 20), handR=(56, 5.8, -14), poleR=(36, 23, -20),
-        footL=(-53.5, 48.6, 9), poleLegL=(-20.7, 41.0, 9), footR=(-53.5, 48.6, -9), poleLegR=(-20.7, 41.0, -9),
-        toeL=(-60.7, 38.6, 9), toeR=(-60.7, 38.6, -9),
+        hip_x=12, hip_y=33.0, sh_x=55, sh_y=30.0,
+        handL=(56, 4.2, 14), poleL=(36, 22, 20), handR=(56, 4.2, -14), poleR=(36, 22, -20),
+        footL=(-53.5, 46.2, 9), poleLegL=(-20.7, 39.5, 9), footR=(-53.5, 46.2, -9), poleLegR=(-20.7, 39.5, -9),
+        toeL=(-60.7, 35.8, 9), toeR=(-60.7, 35.8, -9),
     )
     bdp_lo = plank_side(
-        hip_x=12.5, hip_y=27, sh_x=55, sh_y=20,
-        handL=(56, 5.8, 14), poleL=(30, 22, 22), handR=(56, 5.8, -14), poleR=(30, 22, -22),
-        footL=(-51.1, 48.6, 9), poleLegL=(-19.3, 37.5, 9), footR=(-51.1, 48.6, -9), poleLegR=(-19.3, 37.5, -9),
-        toeL=(-60.7, 38.6, 9), toeR=(-60.7, 38.6, -9),
+        hip_x=12.5, hip_y=26.0, sh_x=55, sh_y=19.0,
+        handL=(56, 4.2, 14), poleL=(30, 21, 22), handR=(56, 4.2, -14), poleR=(30, 21, -22),
+        footL=(-51.1, 46.2, 9), poleLegL=(-19.3, 36.0, 9), footR=(-51.1, 46.2, -9), poleLegR=(-19.3, 36.0, -9),
+        toeL=(-60.7, 35.8, 9), toeR=(-60.7, 35.8, -9),
     )
     bdp_seq, bdp_t, bdp_s = _pin_pose_sequence(_rep(bdp_hi, bdp_lo, bdp_mid), still=1, substeps=4)
     add('box-decline-push-up', bdp_seq, seconds=3.0, times=bdp_t, key_times=bdp_t,
         view='side', surface='box', still=bdp_s, sample_count=37)
 
-    # 147. box-dip (50 cm = 40 u box at [0, 20, 0], topY=40; torso clear in front of x=16 edge)
+    # 147. box-dip (50 cm = 40 u box at [0, 20, 0], topY=40; torso clear in front of x=16 edge, heels planted flush on Y=0)
     bxd_0 = pose(
         (32, 48.0, 0), (29, 91.0, 0),
         (9, 43.0, 13), (6, 66, 13.5), (9, 43.0, -13), (6, 66, -13.5),
-        (80, 6.5, 10), (56, 30, 10), (80, 6.5, -10), (56, 30, -10),
+        (78, 4.0, 10), (55, 29, 10), (78, 4.0, -10), (55, 29, -10),
         front=(1.0, 0.0, 0), head_dir=(0.0, 1.0, 0),
-        toeL=(90, 16.0, 10), toeR=(90, 16.0, -10),
+        toeL=(88, 13.5, 10), toeR=(88, 13.5, -10),
     )
     bxd_1 = pose(
         (32, 22.0, 0), (29, 65.0, 0),
         (9, 43.0, 13), (2, 62, 14.0), (9, 43.0, -13), (2, 62, -14.0),
-        (80, 6.5, 10), (56, 24, 10), (80, 6.5, -10), (56, 24, -10),
+        (78, 4.0, 10), (55, 23, 10), (78, 4.0, -10), (55, 23, -10),
         front=(1.0, 0.0, 0), head_dir=(0.0, 1.0, 0),
-        toeL=(90, 16.0, 10), toeR=(90, 16.0, -10),
+        toeL=(88, 13.5, 10), toeR=(88, 13.5, -10),
     )
     add('box-dip', _rep(bxd_0, bxd_1), seconds=2.8, view='side', surface='box', still=1, sample_count=33)
 
@@ -3245,3 +3411,318 @@ def build_all_recipes():
         seconds=4.4, view='front', surface='box', still=2, sample_count=65)
 
     return R
+
+
+def build_mocap_recipes():
+    """
+    Clean, textbook-accurate biomechanical IK recipes for the 9 full-body exercises
+    in mocap-exercises.mjs (preserving wrist-extensor-curl hand closeup separately).
+    """
+    M = {}
+
+    def add_m(
+        ex_id, label, frames, *,
+        seconds=4.0, times=None, key_times=None, once=False,
+        view='side', surface='none', still=0, alternate=None,
+        sample_count=49, gripDetail=None, fingers=False,
+    ):
+        M[ex_id] = {
+            'id': ex_id,
+            'label': label,
+            'frames': frames,
+            'alternate': alternate,
+            'seconds': seconds,
+            'times': times,
+            'key_times': key_times,
+            'once': once,
+            'view': view,
+            'surface': surface,
+            'still': still,
+            'sample_count': sample_count,
+            'gripDetail': gripDetail,
+            'fingers': fingers,
+        }
+
+    # 1. alternate-leg-bound (textbook contralateral ~90° sprint-bounding arm swing, seamless L<->R loop)
+    alb_0 = stand_side(
+        px=0, py=70.0, lean_x=5,
+        handL=(4, 78, 15), poleL=(-18, 92, 18),
+        handR=(26, 102, -14), poleR=(4, 86, -18),
+        footL=(2, 24.0, 9), poleLegL=(26, 46, 9),
+        footR=(0, 4.8, -9), poleLegR=(16, 38, -9),
+        toeL=(14, 16.0, 9), toeR=(14.4, 4.0, -9),
+    )
+    alb_load = stand_side(
+        px=-2, py=57.0, lean_x=14,
+        handL=(20, 82, 14), poleL=(0, 74, 18),
+        handR=(8, 70, -15), poleR=(-14, 80, -18),
+        footL=(-14, 20.0, 9), poleLegL=(10, 35, 9),
+        footR=(0, 4.8, -9), poleLegR=(24, 34, -9),
+        toeL=(-2, 12.0, 9), toeR=(14.4, 4.0, -9),
+    )
+    alb_takeoff = stand_side(
+        px=2, py=75.0, lean_x=11,
+        handL=(4, 84, 15), poleL=(-20, 98, 18),
+        handR=(36, 118, -14), poleR=(16, 94, -17),
+        footL=(18, 36.0, 9), poleLegL=(42, 64, 9),
+        footR=(-12, 13.5, -9), poleLegR=(0, 46, -9),
+        toeL=(30, 28.0, 9), toeR=(0.5, 6.5, -9),
+    )
+    alb_flight = stand_side(
+        px=0, py=87.0, lean_x=11,
+        handL=(2, 95, 15), poleL=(-22, 111, 18),
+        handR=(40, 130, -14), poleR=(18, 104, -17),
+        footL=(28, 36.0, 9), poleLegL=(42, 68, 9),
+        footR=(-34, 34.0, -9), poleLegR=(-12, 58, -9),
+        toeL=(40, 28.0, 9), toeR=(-24, 21.0, -9),
+    )
+    alb_land = stand_side(
+        px=-1, py=59.0, lean_x=11,
+        handL=(28, 94, 14), poleL=(6, 76, 18),
+        handR=(6, 68, -15), poleR=(-16, 82, -18),
+        footL=(0, 4.8, 9), poleLegL=(22, 34, 9),
+        footR=(-10, 22.0, -9), poleLegR=(16, 36, -9),
+        toeL=(14.4, 4.0, 9), toeR=(2, 14.0, -9),
+    )
+    alb_end = _swap_sides_sideview(alb_0)
+    alb_seq, alb_t, alb_s = _pin_pose_sequence(
+        [alb_0, alb_load, alb_takeoff, alb_flight, alb_land, alb_end],
+        times=[0.0, 0.20, 0.36, 0.54, 0.74, 1.0],
+        still=3, substeps=4,
+    )
+    add_m(
+        'alternate-leg-bound', 'Alternate-leg bound', alb_seq,
+        alternate=[_swap_sides_sideview(p) for p in alb_seq],
+        seconds=3.0, times=alb_t, key_times=alb_t,
+        view='side', surface='none', still=alb_s, sample_count=65,
+    )
+
+    # 2. band-external-rotation (single working Right arm at -X pulling away from +X anchor post; feet planted flat pointing +Z, NO alternate)
+    def ber_pose(rot_deg):
+        rad = math.radians(rot_deg)
+        # Elbow pinned cleanly beside ribs at (-17.5, 89.2, 0.0); forearm length 22.4u horizontal
+        hx = -17.5 - 22.4 * math.sin(rad)
+        hz = 22.4 * math.cos(rad)
+        return stand_front(
+            px=0, py=71.5, pz=0,
+            handL=(hx, 89.2, hz), poleL=(-19.5, 88.0, -14.0),
+            handR=(19.0, 68.0, 3.0), poleR=(22.0, 91.0, -4.0),
+            footL=(-12.0, 4.8, 0.0), poleLegL=(-12.0, 38.0, 22.0),
+            footR=(12.0, 4.8, 0.0), poleLegR=(12.0, 38.0, 22.0),
+            toeL=(-12.0, 4.0, 14.4), toeR=(12.0, 4.0, 14.4),
+        )
+
+    ber_seq, ber_t, ber_s = _pin_pose_sequence(
+        [ber_pose(-25.0), ber_pose(0.0), ber_pose(26.0), ber_pose(50.0), ber_pose(50.0), ber_pose(26.0), ber_pose(0.0), ber_pose(-25.0)],
+        times=[0.0, 0.14, 0.28, 0.42, 0.58, 0.72, 0.86, 1.0],
+        still=3, substeps=3,
+    )
+    add_m(
+        'band-external-rotation', 'Band external rotation (elbow at side)', ber_seq,
+        seconds=4.6, times=ber_t, key_times=ber_t,
+        view='front', surface='none', still=ber_s, sample_count=61,
+    )
+
+    # 3. banded-glute-bridge (supine, arms relaxed palms-down flush on floor at sides with outward-up elbow poles so ForeArm rests flat without dipping, grounded upper back & pelvis at bottom, flat feet)
+    def bgb_pose(pel_x, pel_y, ch_y):
+        return pose(
+            (pel_x, pel_y, 0.0), (-43.2, ch_y, 0.0),
+            (3.0, 3.2, 22.0), (-20.0, 9.0, 36.0),
+            (3.0, 3.2, -22.0), (-20.0, 9.0, -36.0),
+            (36.0, 4.8, 12.0), (26.0, 42.0, 14.5),
+            (36.0, 4.8, -12.0), (26.0, 42.0, -14.5),
+            front=(0.0, 1.0, 0.0),
+            head_dir=(-0.985, 0.17, 0.0),
+            toeL=(50.4, 4.0, 12.0), toeR=(50.4, 4.0, -12.0),
+        )
+
+    bgb_bot = bgb_pose(0.0, 7.6, 7.6)
+    bgb_mid = bgb_pose(-1.6, 19.0, 8.2)
+    bgb_top = bgb_pose(-4.5, 28.0, 8.8)
+    bgb_seq, bgb_t, bgb_s = _pin_pose_sequence(
+        [bgb_bot, bgb_mid, bgb_top, bgb_top, bgb_mid, bgb_bot],
+        times=[0.0, 0.20, 0.38, 0.62, 0.80, 1.0],
+        still=2, substeps=4,
+    )
+    add_m(
+        'banded-glute-bridge', 'Banded glute bridge', bgb_seq,
+        seconds=4.6, times=bgb_t, key_times=bgb_t,
+        view='side', surface='floor', still=bgb_s, sample_count=57,
+    )
+
+    # 4. banded-monster-walk (crisp quarter-squat, hands cleanly on hips 34u apart, taut mini-band lateral steps, flat grounded feet)
+    def bmw_pose(px, fxL, fyL, fxR, fyR, py=57.5):
+        pz = -10.0
+        tyL = max(4.0, fyL - 0.8)
+        tyR = max(4.0, fyR - 0.8)
+        return pose(
+            (px, py, pz), (px, py + 40.5, pz + 14.8),
+            (px - 17.5, py + 11.0, pz + 7.0), (px - 29.0, py + 23.0, pz - 4.0),
+            (px + 17.5, py + 11.0, pz + 7.0), (px + 29.0, py + 23.0, pz - 4.0),
+            (fxL, fyL, 0.0), (fxL - 1.5, 34.0 + (fyL - 4.8) * 0.4, 24.0),
+            (fxR, fyR, 0.0), (fxR + 1.5, 34.0 + (fyR - 4.8) * 0.4, 24.0),
+            front=(0.0, -0.34, 0.94),
+            head_dir=(0.0, 0.95, 0.31),
+            toeL=(fxL, tyL, 14.4), toeR=(fxR, tyR, 14.4),
+        )
+
+    bmw_c0   = bmw_pose(0.0,   -12.0, 4.8,  12.0, 4.8, 57.5)
+    bmw_l_up = bmw_pose(-5.0,  -19.0, 10.5, 12.0, 4.8, 58.2)
+    bmw_l_dn = bmw_pose(-10.0, -24.0, 4.8,  12.0, 4.8, 56.8)
+    bmw_r_in = bmw_pose(-12.0, -24.0, 4.8,   6.0, 10.2, 57.8)
+    bmw_left = bmw_pose(-12.0, -24.0, 4.8,   0.0, 4.8, 57.5)
+    bmw_r_up = bmw_pose(-7.0,  -24.0, 4.8,   7.0, 10.5, 58.2)
+    bmw_r_dn = bmw_pose(-2.0,  -24.0, 4.8,  12.0, 4.8, 56.8)
+    bmw_l_in = bmw_pose(0.0,   -18.0, 10.2, 12.0, 4.8, 57.8)
+    bmw_seq, bmw_t, bmw_s = _pin_pose_sequence(
+        [bmw_c0, bmw_l_up, bmw_l_dn, bmw_r_in, bmw_left, bmw_r_up, bmw_r_dn, bmw_l_in, bmw_c0],
+        times=[0.0, 0.125, 0.25, 0.375, 0.50, 0.625, 0.75, 0.875, 1.0],
+        still=2, substeps=4,
+    )
+    add_m(
+        'banded-monster-walk', 'Banded monster walk (lateral steps)', bmw_seq,
+        seconds=5.2, times=bmw_t, key_times=bmw_t,
+        view='front', surface='none', still=bmw_s, sample_count=65,
+    )
+
+    # 5. tibialis-raise (back & hips leaning solidly against wall front face X=-59, heels grounded, crisp bilateral toe lift)
+    def tib_pose(toe_y, ank_y=4.8, ank_x=-19.0):
+        dx = math.sqrt(max(1.0, 14.4 * 14.4 - (toe_y - ank_y) ** 2))
+        return pose(
+            (-48.0, 66.5, 0.0), (-48.8, 109.7, 0.0),
+            (-44.0, 68.5, 17.0), (-46.5, 90.0, 21.0),
+            (-44.0, 68.5, -17.0), (-46.5, 90.0, -21.0),
+            (ank_x, ank_y, 11.0), (-32.0, 36.5, 11.0),
+            (ank_x, ank_y, -11.0), (-32.0, 36.5, -11.0),
+            front=(1.0, 0.0, 0.0),
+            head_dir=(0.02, 1.0, 0.0),
+            toeL=(ank_x + dx, toe_y, 11.0), toeR=(ank_x + dx, toe_y, -11.0),
+        )
+
+    tib_lo = tib_pose(4.0, 4.8, -19.0)
+    tib_hi = tib_pose(11.6, 5.4, -20.2)
+    tib_seq, tib_t, tib_s = _pin_pose_sequence(
+        [tib_lo, tib_hi, tib_hi, tib_lo],
+        times=[0.0, 0.34, 0.66, 1.0],
+        still=1, substeps=4,
+    )
+    add_m(
+        'tibialis-raise', 'Tibialis raise (wall)', tib_seq,
+        seconds=4.4, times=tib_t, key_times=tib_t,
+        view='side', surface='wall', still=tib_s, sample_count=49,
+    )
+
+    # 6. bent-knee-soleus-hold (wall sit solidly against wall front face X=-59, bilateral heel raise onto planted balls/toes)
+    def bks_pose(heel_lift):
+        py = 42.0 + heel_lift * 0.92
+        ank_y = 4.8 + heel_lift
+        toe_x = -1.8
+        ank_x = toe_x - math.sqrt(max(1.0, 14.4 * 14.4 - (ank_y - 4.0) ** 2))
+        return pose(
+            (-48.0, py, 0.0), (-48.8, py + 43.2, 0.0),
+            (-29.0, py + 10.0, 16.0), (-44.0, py + 23.0, 22.0),
+            (-29.0, py + 10.0, -16.0), (-44.0, py + 23.0, -22.0),
+            (ank_x, ank_y, 11.5), (-13.2, py - 2.0, 11.5),
+            (ank_x, ank_y, -11.5), (-13.2, py - 2.0, -11.5),
+            front=(1.0, 0.0, 0.0),
+            head_dir=(0.02, 1.0, 0.0),
+            toeL=(toe_x, 4.0, 11.5), toeR=(toe_x, 4.0, -11.5),
+        )
+
+    bks_lo = bks_pose(0.0)
+    bks_hi = bks_pose(6.2)
+    bks_seq, bks_t, bks_s = _pin_pose_sequence(
+        [bks_lo, bks_hi, bks_hi, bks_lo],
+        times=[0.0, 0.24, 0.76, 1.0],
+        still=1, substeps=4,
+    )
+    add_m(
+        'bent-knee-soleus-hold', 'Bent-knee soleus hold (wall sit)', bks_seq,
+        seconds=5.4, times=bks_t, key_times=bks_t,
+        view='side', surface='wall', still=bks_s, sample_count=57,
+    )
+
+    # 7. single-leg-calf-hold (centered at Z=0, standing balance on Left leg rising onto planted forefoot, alternate via Z-swap)
+    def slch_pose(heel_lift):
+        py = 71.5 + heel_lift * 0.92
+        ank_y = 4.8 + heel_lift
+        toe_x = 12.4
+        ank_x = toe_x - math.sqrt(max(1.0, 14.4 * 14.4 - (ank_y - 4.0) ** 2))
+        return stand_side(
+            px=0.0, py=py, pz=0.0, lean_x=2.0,
+            handL=(2.0, py + 6.0, 16.5), poleL=(-10.0, py + 22.0, 23.0),
+            handR=(2.0, py + 6.0, -16.5), poleR=(-10.0, py + 22.0, -23.0),
+            footL=(ank_x, ank_y, 7.0), poleLegL=(6.0, py - 33.5, 7.0),
+            footR=(-26.0, 28.0 + heel_lift * 0.9, -9.0), poleLegR=(6.0, py - 32.0, -9.0),
+            toeL=(toe_x, 4.0, 7.0), toeR=(-22.0, 14.5 + heel_lift * 0.9, -9.0),
+        )
+
+    slch_lo = slch_pose(0.0)
+    slch_hi = slch_pose(6.2)
+    slch_seq, slch_t, slch_s = _pin_pose_sequence(
+        [slch_lo, slch_hi, slch_hi, slch_lo],
+        times=[0.0, 0.24, 0.76, 1.0],
+        still=1, substeps=4,
+    )
+    add_m(
+        'single-leg-calf-hold', 'Single-leg calf hold (mid-range)', slch_seq,
+        alternate=[_swap_sides_sideview(p) for p in slch_seq],
+        seconds=5.2, times=slch_t, key_times=slch_t,
+        view='side', surface='none', still=slch_s, sample_count=57,
+    )
+
+    # 8. pallof-press (athletic anti-rotation stance facing +X, non-clipping separated hands, clean press straight out at sternum height)
+    pal_in = stand_side(
+        px=-10.0, py=67.0, lean_x=6.0,
+        handL=(10.0, 100.5, 7.0), poleL=(-8.0, 91.0, 24.0),
+        handR=(10.0, 97.5, -7.0), poleR=(-8.0, 91.0, -24.0),
+        footL=(-4.0, 4.8, 14.0), poleLegL=(14.0, 36.0, 14.0),
+        footR=(-4.0, 4.8, -14.0), poleLegR=(14.0, 36.0, -14.0),
+        toeL=(10.4, 4.0, 14.0), toeR=(10.4, 4.0, -14.0),
+    )
+    pal_out = stand_side(
+        px=-10.0, py=67.0, lean_x=6.0,
+        handL=(35.5, 100.5, 7.5), poleL=(17.0, 95.0, 17.0),
+        handR=(35.5, 97.5, -7.5), poleR=(17.0, 93.0, -17.0),
+        footL=(-4.0, 4.8, 14.0), poleLegL=(14.0, 36.0, 14.0),
+        footR=(-4.0, 4.8, -14.0), poleLegR=(14.0, 36.0, -14.0),
+        toeL=(10.4, 4.0, 14.0), toeR=(10.4, 4.0, -14.0),
+    )
+    pal_seq, pal_t, pal_s = _pin_pose_sequence(
+        [pal_in, pal_out, pal_out, pal_in],
+        times=[0.0, 0.28, 0.72, 1.0],
+        still=1, substeps=4,
+    )
+    add_m(
+        'pallof-press', 'Pallof press (standing)', pal_seq,
+        seconds=5.4, times=pal_t, key_times=pal_t,
+        view='side', surface='none', still=pal_s, sample_count=57,
+    )
+
+    # 9. prone-y-raise (Z-centered inside 90°-rotated mat, grounded prone torso & pelvis, thumbs-up Y-raise lift within Mixamo arm span)
+    def pyr_pose(hand_y, elb_y, ch_y):
+        return pose(
+            (0.0, 8.2, -8.0), (0.0, ch_y, 35.0),
+            (-36.0, hand_y, 70.0), (-26.0, elb_y, 53.0),
+            (36.0, hand_y, 70.0), (26.0, elb_y, 53.0),
+            (-10.0, 6.8, -75.0), (-10.0, 8.2, -41.5),
+            (10.0, 6.8, -75.0), (10.0, 8.2, -41.5),
+            front=(0.0, -0.995, 0.08),
+            head_dir=(0.0, 0.14, 0.99),
+            toeL=(-10.0, 4.6, -88.0), toeR=(10.0, 4.6, -88.0),
+        )
+
+    pyr_lo = pyr_pose(6.6, 8.2, 9.2)
+    pyr_hi = pyr_pose(22.0, 16.5, 11.0)
+    pyr_seq, pyr_t, pyr_s = _pin_pose_sequence(
+        [pyr_lo, pyr_hi, pyr_hi, pyr_lo],
+        times=[0.0, 0.35, 0.65, 1.0],
+        still=1, substeps=4,
+    )
+    add_m(
+        'prone-y-raise', 'Prone Y raise', pyr_seq,
+        seconds=4.8, times=pyr_t, key_times=pyr_t,
+        view='back', surface='floor', still=pyr_s, sample_count=57,
+    )
+
+    return M

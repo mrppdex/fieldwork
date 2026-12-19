@@ -119,12 +119,20 @@ def capture_rest_state(arm):
             'front': front_v,
             'head_world': p0.copy(),
         }
+    l_foot_dir = rest.get('mixamorig:LeftFoot', {}).get('dir', Vector((0.0, -0.775, -0.632)))
+    r_foot_dir = rest.get('mixamorig:RightFoot', {}).get('dir', Vector((0.0, -0.775, -0.632)))
+    l_foot_h = math.hypot(l_foot_dir.x, l_foot_dir.y)
+    r_foot_h = math.hypot(r_foot_dir.x, r_foot_dir.y)
     rest['_metrics'] = {
         'armL1': rest.get('mixamorig:LeftArm', {}).get('len', 0.2616),
         'armL2': rest.get('mixamorig:LeftForeArm', {}).get('len', 0.2662),
         'legL1': rest.get('mixamorig:LeftUpLeg', {}).get('len', 0.4169),
         'legL2': rest.get('mixamorig:LeftLeg', {}).get('len', 0.4184),
         'palm_offset': rest.get('mixamorig:LeftHand', {}).get('len', 0.0896),
+        'foot_bone_len': rest.get('mixamorig:LeftFoot', {}).get('len', 0.130),
+        'toe_base_rest_z': rest.get('mixamorig:LeftToeBase', {}).get('head_world', Vector((0, 0, 0.0005))).z,
+        'rest_foot_pitch_L': math.atan2(l_foot_dir.z, max(l_foot_h, 1e-5)),
+        'rest_foot_pitch_R': math.atan2(r_foot_dir.z, max(r_foot_h, 1e-5)),
         'hips_to_shoulder': (
             rest['mixamorig:LeftArm']['head_world'].z - rest['mixamorig:Hips']['head_world'].z
             if 'mixamorig:LeftArm' in rest and 'mixamorig:Hips' in rest else 0.3739
@@ -473,22 +481,59 @@ def pose_humanoid_from_frame(arm, rest, frame, grip_detail=None):
         leg_x = leg_q @ Vector((1.0, 0.0, 0.0))
         leg_y = leg_q @ Vector((0.0, 1.0, 0.0))
         leg_z = leg_q @ Vector((0.0, 0.0, 1.0))
+        up_world = Vector((0.0, 0.0, 1.0))
         foot_dir = j[to_idx] - j[an_idx]
-        foot_unit = foot_dir.normalized() if foot_dir.length > 1e-6 else pelvis_fwd
+        if foot_dir.length < 1e-6:
+            foot_dir = pelvis_fwd.copy()
+        foot_horiz = Vector((foot_dir.x, foot_dir.y, 0.0))
+        horiz_len = foot_horiz.length
+        rest_foot_pitch = m['rest_foot_pitch_L'] if side == 'Left' else m['rest_foot_pitch_R']
+        gw = min(_smoothstep_b(14.0 / SCALE, 6.5 / SCALE, j[an_idx].z), _smoothstep_b(14.5 / SCALE, 7.0 / SCALE, j[to_idx].z))
+        upright_shin_w = _smoothstep_b(-0.22, -0.52, ik['dir2'].z)
+        sole_pitch_w = gw * upright_shin_w
+
+        aimed_foot_dir = foot_dir
+        sole_pitch_rel_flat = 0.0
+        if sole_pitch_w > 1e-4 and horiz_len > 1e-4:
+            h_dir = foot_horiz / horiz_len
+            rec_pitch = math.atan2(foot_dir.z, horiz_len)
+            sole_pitch_rel_flat = rec_pitch + 0.048
+            if sole_pitch_rel_flat > 0.0:
+                target_bone_pitch = max(-1.24, min(0.35, rest_foot_pitch + sole_pitch_rel_flat))
+            else:
+                foot_pb = arm.pose.bones.get(f'mixamorig:{side}Foot')
+                foot_wz = (mw @ foot_pb.head).z if foot_pb else j[an_idx].z
+                h_above = foot_wz - m['toe_base_rest_z']
+                exact_ball_pitch = -math.asin(max(0.15, min(0.96, h_above / max(m['foot_bone_len'], 0.06))))
+                target_bone_pitch = max(-1.26, min(rest_foot_pitch, exact_ball_pitch))
+            grounded_dir = (h_dir * math.cos(target_bone_pitch) + up_world * math.sin(target_bone_pitch)).normalized()
+            aimed_foot_dir = grounded_dir if sole_pitch_w >= 1.0 - 1e-4 else foot_dir.normalized().lerp(grounded_dir, sole_pitch_w).normalized()
+
+        foot_unit = aimed_foot_dir.normalized()
         foot_pole = foot_unit.cross(leg_x)
         if foot_pole.length < 0.22:
             foot_pole = leg_y if abs(foot_unit.dot(leg_y)) < 0.8 else leg_z
-        aim_bone_world(arm, rest, f'mixamorig:{side}Foot', foot_dir, pole_hint=foot_pole)
+        else:
+            foot_pole.normalize()
+        if sole_pitch_w > 1e-4 and horiz_len > 1e-4:
+            h_dir = foot_horiz / horiz_len
+            side_horiz = up_world.cross(h_dir).normalized()
+            align_w = _smoothstep_b(0.42, 0.70, abs(leg_x.dot(side_horiz)))
+            level_w = sole_pitch_w * align_w
+            if level_w > 1e-4:
+                up_proj = up_world - foot_unit * up_world.dot(foot_unit)
+                if up_proj.length > 1e-4:
+                    foot_pole = foot_pole.lerp(up_proj.normalized(), level_w).normalized()
+        aim_bone_world(arm, rest, f'mixamorig:{side}Foot', aimed_foot_dir, pole_hint=foot_pole)
 
         toe_pb = arm.pose.bones.get(f'mixamorig:{side}ToeBase')
-        toe_dir = Vector((foot_dir.x, foot_dir.y, 0.0))
-        gw = min(_smoothstep_b(14.0 / SCALE, 6.5 / SCALE, j[an_idx].z), _smoothstep_b(14.5 / SCALE, 7.0 / SCALE, j[to_idx].z))
-        if toe_pb and gw > 1e-4 and toe_dir.length > 1e-4:
+        toe_flat_w = sole_pitch_w * _smoothstep_b(0.18, 0.04, sole_pitch_rel_flat)
+        if toe_pb and toe_flat_w > 1e-4 and horiz_len > 1e-4:
             aim_bone_world(arm, rest, f'mixamorig:{side}ToeBase', foot_dir, pole_hint=foot_pole)
             q_free = toe_pb.rotation_quaternion.copy()
-            aim_bone_world(arm, rest, f'mixamorig:{side}ToeBase', toe_dir.normalized(), pole_hint=foot_pole)
-            if gw < 1.0 - 1e-4:
-                toe_pb.rotation_quaternion = q_free.slerp(toe_pb.rotation_quaternion, gw)
+            aim_bone_world(arm, rest, f'mixamorig:{side}ToeBase', (foot_horiz / horiz_len), pole_hint=foot_pole)
+            if toe_flat_w < 1.0 - 1e-4:
+                toe_pb.rotation_quaternion = q_free.slerp(toe_pb.rotation_quaternion, toe_flat_w)
                 bpy.context.view_layer.update()
         else:
             aim_bone_world(arm, rest, f'mixamorig:{side}ToeBase', foot_dir, pole_hint=foot_pole)

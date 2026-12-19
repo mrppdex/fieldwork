@@ -30,6 +30,7 @@ import motion_recipes
 EXPORTS_DIR = os.path.join(SCRIPT_DIR, 'exports')
 RENDERS_DIR = os.path.join(SCRIPT_DIR, 'renders')
 MOTIONS_OUT = os.path.join(REPO_ROOT, 'motions3d.mjs')
+MOCAP_OUT = os.path.join(REPO_ROOT, 'mocap-exercises.mjs')
 MOTION_IDS_PATH = os.path.join(REPO_ROOT, 'motion-ids.txt')
 
 GLB_SHOWCASE_IDS = [
@@ -520,7 +521,65 @@ def write_motions_mjs(motions_out):
     return os.path.getsize(MOTIONS_OUT)
 
 
-def run_export(render_cycles=True, showcase_ids=None):
+def verify_mocap_tracks(mocap_motions):
+    """Run core anatomical bone-length, floor-clearance, and knee-hyperextension checks on mocap tracks."""
+    seg_pairs = [
+        (0, 1), (1, 2), (3, 4), (4, 5),
+        (6, 7), (7, 8), (8, 9), (10, 11), (11, 12), (12, 13),
+        (14, 15), (15, 16),
+    ]
+    for ex_id, m in mocap_motions.items():
+        assert len(m['times']) == len(m['frames']), f'mocap times/frames mismatch on {ex_id}'
+        assert 0 <= m['still'] < len(m['frames']), f'mocap still out of bounds on {ex_id}'
+        if m.get('fingers'):
+            continue
+        tracks = [m['frames']] + ([m['alternate']] if 'alternate' in m else [])
+        for ti, tr in enumerate(tracks):
+            for a, b in seg_pairs:
+                lens = [math.dist(f['j'][a], f['j'][b]) for f in tr]
+                ratio = max(lens) / max(1e-6, min(lens))
+                assert ratio < 1.06, f'mocap {ex_id} track={ti} bone ({a},{b}) ratio {ratio:.3f} >= 1.06'
+            for fi, f in enumerate(tr):
+                j = f['j']
+                min_jy = min(pt[1] for pt in j)
+                assert min_jy >= 0.0, f'mocap {ex_id} track={ti} frame={fi} minY={min_jy:.2f} < 0'
+                hip_lat = (Vector(j[10]) - Vector(j[6])).normalized()
+                for side_name, h_i, k_i, a_i in (('L', 6, 7, 8), ('R', 10, 11, 12)):
+                    t_vec = (Vector(j[k_i]) - Vector(j[h_i])).normalized()
+                    s_vec = (Vector(j[a_i]) - Vector(j[k_i])).normalized()
+                    flex_deg = math.degrees(math.acos(max(-1.0, min(1.0, t_vec.dot(s_vec)))))
+                    if flex_deg >= 12.0:
+                        sin_v = t_vec.cross(s_vec).dot(hip_lat)
+                        assert sin_v >= -0.12, f'mocap {ex_id} track={ti} frame={fi} {side_name} hyperext sin={sin_v:.3f} flex={flex_deg:.1f}'
+
+
+def write_mocap_mjs(updated_motions):
+    """Update MOCAP_MOTIONS_3D inside mocap-exercises.mjs while preserving header & MOCAP_EXERCISES metadata."""
+    with open(MOCAP_OUT, 'r', encoding='utf-8') as f:
+        txt = f.read()
+    m_start = txt.index('export const MOCAP_MOTIONS_3D = ')
+    ex_start = txt.index('export const MOCAP_EXERCISES = ')
+    raw_json = txt[m_start + len('export const MOCAP_MOTIONS_3D = '):ex_start].strip()
+    if raw_json.endswith(';'):
+        raw_json = raw_json[:-1]
+    existing = json.loads(raw_json)
+    merged = {}
+    for k, v in existing.items():
+        merged[k] = updated_motions[k] if k in updated_motions else v
+    for k, v in updated_motions.items():
+        if k not in merged:
+            merged[k] = v
+    verify_mocap_tracks(merged)
+    prefix = txt[:m_start]
+    suffix = txt[ex_start:]
+    body = json.dumps(merged, separators=(',', ':'))
+    out_txt = prefix + 'export const MOCAP_MOTIONS_3D = ' + body + ';\n' + suffix
+    with open(MOCAP_OUT, 'w', encoding='utf-8') as f:
+        f.write(out_txt)
+    return os.path.getsize(MOCAP_OUT), len(merged)
+
+
+def run_export(render_cycles=True, showcase_ids=None, export_mocap=False):
     t0 = time.time()
     os.makedirs(EXPORTS_DIR, exist_ok=True)
     os.makedirs(RENDERS_DIR, exist_ok=True)
@@ -532,16 +591,25 @@ def run_export(render_cycles=True, showcase_ids=None):
     if missing:
         raise RuntimeError(f'Missing recipes for {len(missing)} IDs: {missing}')
 
+    active_showcase = set(GLB_SHOWCASE_IDS if showcase_ids is None else showcase_ids)
+    need_meshes = bool(render_cycles or active_showcase)
+
     rig_builder.reset_scene()
-    arm_obj = rig_builder.build_fieldwork_rig(with_meshes=True)
-    hands_obj = rig_builder.build_hands_rig(with_meshes=True)
-    props = rig_builder.build_props()
-    pinch_obj = props['pinch_root']
-    cam_obj = rig_builder.setup_render_studio()
+    arm_obj = rig_builder.build_fieldwork_rig(with_meshes=need_meshes)
+    hands_obj = rig_builder.build_hands_rig(with_meshes=need_meshes)
+    if need_meshes:
+        props = rig_builder.build_props()
+        pinch_obj = props['pinch_root']
+        cam_obj = rig_builder.setup_render_studio()
+    else:
+        props = {}
+        pinch_obj = bpy.data.objects.new('pinch_block', None)
+        bpy.context.scene.collection.objects.link(pinch_obj)
+        pinch_obj.rotation_mode = 'XYZ'
+        cam_obj = None
 
     motions_out = {}
     sampled_map = {}
-    active_showcase = set(GLB_SHOWCASE_IDS if showcase_ids is None else showcase_ids)
 
     for ex_id in motion_ids:
         rec = recipes[ex_id]
@@ -579,7 +647,37 @@ def run_export(render_cycles=True, showcase_ids=None):
     size_bytes = write_motions_mjs(motions_out)
     t_export = time.time() - t0
     print(f'[BlenderExport] Exported {len(motions_out)} exercises -> motions3d.mjs ({size_bytes} bytes) in {t_export:.2f}s')
-    print(f'[BlenderExport] Exported {len(active_showcase)} GLBs -> {EXPORTS_DIR}')
+    if active_showcase:
+        print(f'[BlenderExport] Exported {len(active_showcase)} GLBs -> {EXPORTS_DIR}')
+
+    if export_mocap and hasattr(motion_recipes, 'build_mocap_recipes'):
+        t_m0 = time.time()
+        mocap_recipes = motion_recipes.build_mocap_recipes()
+        mocap_out = {}
+        for ex_id, rec in mocap_recipes.items():
+            is_fingers = rec['fingers']
+            active_rig = hands_obj if is_fingers else arm_obj
+            s_main = sample_track(active_rig, pinch_obj, rec, rec['frames'], is_fingers=is_fingers)
+            entry = {
+                'label': rec['label'],
+                'seconds': rec['seconds'],
+                'once': rec['once'],
+                'view': rec['view'],
+                'surface': rec['surface'],
+                'still': s_main['still'],
+                'times': s_main['times'],
+                'frames': s_main['frames'],
+            }
+            if is_fingers:
+                entry['fingers'] = True
+            if rec['gripDetail'] is not None:
+                entry['gripDetail'] = rec['gripDetail']
+            if rec['alternate'] is not None:
+                s_alt = sample_track(active_rig, pinch_obj, rec, rec['alternate'], is_fingers=is_fingers)
+                entry['alternate'] = s_alt['frames']
+            mocap_out[ex_id] = entry
+        m_bytes, m_count = write_mocap_mjs(mocap_out)
+        print(f'[BlenderExport] Updated {len(mocap_out)}/{m_count} mocap exercises -> mocap-exercises.mjs ({m_bytes} bytes) in {time.time() - t_m0:.2f}s')
 
     if render_cycles:
         t_render0 = time.time()
@@ -595,7 +693,15 @@ def run_export(render_cycles=True, showcase_ids=None):
 
 
 def main():
-    run_export(render_cycles=True)
+    argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
+    skip_renders = '--skip-renders' in argv
+    skip_glbs = '--skip-glbs' in argv
+    export_mocap = '--export-mocap' in argv
+    run_export(
+        render_cycles=not skip_renders,
+        showcase_ids=[] if skip_glbs else None,
+        export_mocap=export_mocap,
+    )
 
 
 if __name__ == '__main__':

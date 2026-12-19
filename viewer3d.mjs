@@ -1,6 +1,8 @@
 import { getDemoMotion } from './demos.mjs';
 import { MOTIONS_3D } from './motions3d.mjs';
 import { MOCAP_MOTIONS_3D } from './mocap-exercises.mjs';
+import { computeExerciseMuscleIntensities } from './anatomy.mjs';
+import { CANONICAL_MUSCLES } from './exercise-metadata.mjs';
 import * as THREE from './vendor/three/three.module.min.js';
 import { GLTFLoader } from './vendor/three/GLTFLoader.js';
 import { clone as cloneSkinned } from './vendor/three/SkeletonUtils.js';
@@ -429,6 +431,48 @@ function drawBoardHolds(box, ball, id, gripDetail, alt = false) {
   }
 }
 
+const rotatedMatDrills = new Set([
+  'archer-push-up',
+  'prone-w-pull',
+  'prone-t-raise',
+  'prone-y-raise',
+  'scorpions',
+]);
+
+export function getMatSpec(id, motion = null) {
+  if (id === 'pulley-lat-pulldown') return null;
+  const hasMat = motion
+    ? (motion.surface === true || motion.surface === 'floor' || motion.surface === 'mat' || id === 'copenhagen-plank')
+    : rotatedMatDrills.has(id);
+  if (!hasMat) return null;
+  if (rotatedMatDrills.has(id)) {
+    let centerZ = 0;
+    if (motion && typeof motion.at === 'function' && !motion.fingers) {
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      const total = (motion.seconds || 1) * (motion.alternate ? 2 : 1);
+      for (let i = 0; i <= 12; i++) {
+        const p = motion.at((total * i) / 12);
+        if (!Array.isArray(p)) continue;
+        for (const pt of p.flat(1)) {
+          if (Array.isArray(pt) && pt.length >= 3) {
+            if (pt[2] < minZ) minZ = pt[2];
+            if (pt[2] > maxZ) maxZ = pt[2];
+          }
+        }
+      }
+      if (Number.isFinite(minZ) && Number.isFinite(maxZ)) {
+        const midZ = (minZ + maxZ) * 0.5;
+        if (Math.abs(midZ) > 12 || minZ < -102 || maxZ > 102) {
+          centerZ = Math.round(midZ);
+        }
+      }
+    }
+    return { pos: [0, -0.75, centerZ], radii: [44, 0.72, 106], rotated: true };
+  }
+  return { pos: [0, -0.75, 0], radii: [106, 0.72, 38], rotated: false };
+}
+
 function drawScene(draw, id, motion, pose, alt = false) {
   const ball = (p, radii, color, basis) => draw('sphere', p, radii, color, basis);
   const box = (p, radii, color, basis) => draw('box', p, radii, color, basis);
@@ -440,8 +484,8 @@ function drawScene(draw, id, motion, pose, alt = false) {
   };
 
   if (!motion.fingers) ball([motion.target[0], -5.5, 0], [127, 5, 70], [0.84, 0.73, 0.59]);
-  const hasMat = motion.surface === true || motion.surface === 'floor' || motion.surface === 'mat' || id === 'copenhagen-plank';
-  if (hasMat) box([0, -.8, 0], [106, .75, 38], [0.82, 0.70, 0.56]);
+  const matSpec = getMatSpec(id, motion);
+  if (matSpec) box([matSpec.pos[0], -0.8, matSpec.pos[2]], [matSpec.radii[0], 0.75, matSpec.radii[2]], [0.82, 0.70, 0.56]);
 
   if (motion.fingers) {
     for (const [forearm, palm, ...fingers] of pose) {
@@ -547,15 +591,33 @@ function drawScene(draw, id, motion, pose, alt = false) {
     const band = [arm[2], anchor(leg), anchor(otherLeg), otherArm[2]];
     band.slice(1).forEach((p, i) => rod(band[i], p, 1.25, orange, 'box'));
   } else if (id === 'banded-glute-bridge' || id === 'banded-monster-walk') {
-    rod(mix(leg[0], leg[1], 0.8), mix(otherLeg[0], otherLeg[1], 0.8), 1.35, orange, 'box');
+    const cR = mix(leg[0], leg[1], 0.74);
+    const cL = mix(otherLeg[0], otherLeg[1], 0.74);
+    const thDir = unit(add(sub(leg[1], leg[0]), sub(otherLeg[1], otherLeg[0])));
+    const lat = unit(sub(cL, cR));
+    const fb = unit(cross(thDir, lat));
+    const rF = 5.8, rL = 5.6;
+    const rAnt = add(cR, scale(fb, rF)), lAnt = add(cL, scale(fb, rF));
+    const rPost = add(cR, scale(fb, -rF)), lPost = add(cL, scale(fb, -rF));
+    const rOut = add(cR, scale(lat, -rL)), lOut = add(cL, scale(lat, rL));
+    rod(rAnt, lAnt, 1.35, orange, 'box');
+    rod(rPost, lPost, 1.35, orange, 'box');
+    rod(rAnt, rOut, 1.35, orange, 'box');
+    rod(rOut, rPost, 1.35, orange, 'box');
+    rod(lAnt, lOut, 1.35, orange, 'box');
+    rod(lOut, lPost, 1.35, orange, 'box');
   } else if (id === 'pallof-press') {
+    const gm = mix(arm[2], otherArm[2], 0.5);
     box([18, 65, -48], [2.5, 65, 2.5], rail);
     box([18, 2, -48], [6, 2, 6], rail);
-    rod([18, 106.6, -45.5], mix(arm[2], otherArm[2], 0.5), 1.25, orange, 'box');
+    rod([18, gm[1], -45.5], gm, 1.25, orange, 'box');
   } else if (id === 'band-external-rotation') {
-    box([46, 60, 18], [2.5, 60, 2.5], rail);
-    box([46, 2, 18], [6, 2, 6], rail);
-    rod([43.5, 90, 18], arm[2], 1.25, orange, 'box');
+    const postX = alt ? -46 : 46;
+    const hookX = alt ? -43.5 : 43.5;
+    const activeWr = alt ? otherArm[2] : arm[2];
+    box([postX, 60, 18], [2.5, 60, 2.5], rail);
+    box([postX, 2, 18], [6, 2, 6], rail);
+    rod([hookX, activeWr[1], 18], activeWr, 1.25, orange, 'box');
   } else if (pinchDrills.has(id)) {
     const grip = extra?.prop ?? pose[4]?.[0];
     if (grip) {
@@ -568,7 +630,11 @@ function drawScene(draw, id, motion, pose, alt = false) {
   // Additional equipment props (kettlebells, dumbbells, plates, pulleys)
   if (id === 'kb-swing' || id === 'kb-goblet-squat' || id === 'kb-rdl') {
     const gm = mix(arm[2], otherArm[2], 0.5);
-    const outDir = id === 'kb-goblet-squat' ? unit([0.3, -1, 0]) : unit(sub(gm, shoulders));
+    const outDir = id === 'kb-goblet-squat'
+      ? unit([0.3, -1, 0])
+      : id === 'kb-rdl'
+        ? [0, -1, 0]
+        : unit(sub(gm, shoulders));
     const bellCenter = add(gm, scale(outDir, 7.5));
     rod(arm[2], otherArm[2], 1.4, rail, 'box');
     ball(add(gm, scale(outDir, 2.6)), [2.8, 2.8, 2.8], orange);
@@ -739,31 +805,190 @@ export function captureMixamoRest(root) {
     };
   }
   const fingerRest = {};
+  const thumbFlattenAxis = {};
   for (const [name, b] of Object.entries(bones)) {
     if (name.includes('HandIndex') || name.includes('HandMiddle') || name.includes('HandRing') || name.includes('HandPinky') || name.includes('HandThumb')) {
       fingerRest[name] = b.quaternion.clone();
     }
   }
+  for (const side of ['Left', 'Right']) {
+    const t1 = bones[`mixamorig:${side}HandThumb1`];
+    if (t1) {
+      const q1 = new THREE.Quaternion();
+      t1.getWorldQuaternion(q1);
+      const s = side === 'Left' ? 1 : -1;
+      thumbFlattenAxis[side] = new THREE.Vector3(0, 0, s).applyQuaternion(q1.invert()).normalize();
+    }
+  }
   const hipsPos = new THREE.Vector3();
   const armPos = new THREE.Vector3();
   const upLegPos = new THREE.Vector3();
+  const legPos = new THREE.Vector3();
   const footPos = new THREE.Vector3();
   bones['mixamorig:Hips']?.getWorldPosition(hipsPos);
   bones['mixamorig:LeftArm']?.getWorldPosition(armPos);
   bones['mixamorig:LeftUpLeg']?.getWorldPosition(upLegPos);
+  bones['mixamorig:LeftLeg']?.getWorldPosition(legPos);
   bones['mixamorig:LeftFoot']?.getWorldPosition(footPos);
+
+  // Measure per-bone local-space ellipsoid bounds & thigh band radius directly from SkinnedMesh vertices
+  // so grounding & mini-band wrapping automatically adapt to any character GLB (current or upgraded).
+  const invBoneMats = {};
+  for (const [k, b] of Object.entries(bones)) {
+    if (k.startsWith('mixamorig:')) invBoneMats[k] = b.matrixWorld.clone().invert();
+  }
+  const rawBounds = {};
+  // 26 unit support directions (6 cardinal + 12 edge + 8 corner) for exact convex-hull vertex sampling per bone
+  const supportDirs = [];
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        if (dx === 0 && dy === 0 && dz === 0) continue;
+        const l = Math.hypot(dx, dy, dz);
+        supportDirs.push([dx / l, dy / l, dz / l]);
+      }
+    }
+  }
+  const rawSupport = {};
+  let minRestFootVertY = Infinity;
+  let thighBandRLat = 0;
+  let thighBandRFb = 0;
+  const vW = new THREE.Vector3();
+  const vL = new THREE.Vector3();
+  const thighSegY0 = upLegPos.y + (legPos.y - upLegPos.y) * 0.64;
+  const thighSegY1 = upLegPos.y + (legPos.y - upLegPos.y) * 0.84;
+  const thighMinY = Math.min(thighSegY0, thighSegY1);
+  const thighMaxY = Math.max(thighSegY0, thighSegY1);
+  const thighBandCx = upLegPos.x + (legPos.x - upLegPos.x) * 0.74;
+  const thighBandCz = upLegPos.z + (legPos.z - upLegPos.z) * 0.74;
+
+  root.traverse((obj) => {
+    if (!obj.isSkinnedMesh || !obj.geometry?.attributes?.position) return;
+    const posAttr = obj.geometry.attributes.position;
+    const siAttr = obj.geometry.attributes.skinIndex;
+    const swAttr = obj.geometry.attributes.skinWeight;
+    const skBones = obj.skeleton?.bones;
+    if (!siAttr || !swAttr || !skBones) return;
+    for (let i = 0; i < posAttr.count; i++) {
+      vW.fromBufferAttribute(posAttr, i).applyMatrix4(obj.matrixWorld);
+      let bestIdx = siAttr.getX(i);
+      let bestW = swAttr.getX(i);
+      if (swAttr.getY(i) > bestW) { bestW = swAttr.getY(i); bestIdx = siAttr.getY(i); }
+      if (swAttr.getZ(i) > bestW) { bestW = swAttr.getZ(i); bestIdx = siAttr.getZ(i); }
+      if (swAttr.getW(i) > bestW) { bestW = swAttr.getW(i); bestIdx = siAttr.getW(i); }
+      if (bestW < 0.45) continue;
+      const rawName = skBones[bestIdx]?.name ?? '';
+      const bn = rawName.startsWith('mixamorig:')
+        ? rawName
+        : (rawName.startsWith('mixamorig') ? 'mixamorig:' + rawName.slice('mixamorig'.length) : rawName);
+      if (bn === 'mixamorig:LeftFoot' || bn === 'mixamorig:LeftToeBase') {
+        if (vW.y < minRestFootVertY) minRestFootVertY = vW.y;
+      }
+      if (bn === 'mixamorig:LeftUpLeg' && vW.y >= thighMinY && vW.y <= thighMaxY) {
+        thighBandRLat = Math.max(thighBandRLat, Math.abs(vW.x - thighBandCx));
+        thighBandRFb = Math.max(thighBandRFb, Math.abs(vW.z - thighBandCz));
+      }
+      const invM = invBoneMats[bn];
+      if (!invM) continue;
+      vL.copy(vW).applyMatrix4(invM);
+      const bb = rawBounds[bn] ?? (rawBounds[bn] = {
+        minX: Infinity, maxX: -Infinity,
+        minY: Infinity, maxY: -Infinity,
+        minZ: Infinity, maxZ: -Infinity,
+      });
+      if (vL.x < bb.minX) bb.minX = vL.x;
+      if (vL.x > bb.maxX) bb.maxX = vL.x;
+      if (vL.y < bb.minY) bb.minY = vL.y;
+      if (vL.y > bb.maxY) bb.maxY = vL.y;
+      if (vL.z < bb.minZ) bb.minZ = vL.z;
+      if (vL.z > bb.maxZ) bb.maxZ = vL.z;
+
+      let sup = rawSupport[bn];
+      if (!sup) {
+        sup = {
+          scores: new Float64Array(supportDirs.length).fill(Infinity),
+          pts: new Float32Array(supportDirs.length * 3),
+        };
+        rawSupport[bn] = sup;
+      }
+      for (let d = 0; d < supportDirs.length; d++) {
+        const dir = supportDirs[d];
+        const sc = vL.x * dir[0] + vL.y * dir[1] + vL.z * dir[2];
+        if (sc < sup.scores[d]) {
+          sup.scores[d] = sc;
+          sup.pts[d * 3] = vL.x;
+          sup.pts[d * 3 + 1] = vL.y;
+          sup.pts[d * 3 + 2] = vL.z;
+        }
+      }
+    }
+  });
+
+  const boneBounds = {};
+  for (const [bn, bb] of Object.entries(rawBounds)) {
+    const sup = rawSupport[bn];
+    const uniq = [];
+    if (sup) {
+      const seen = new Set();
+      for (let d = 0; d < supportDirs.length; d++) {
+        if (!Number.isFinite(sup.scores[d])) continue;
+        const px = sup.pts[d * 3], py = sup.pts[d * 3 + 1], pz = sup.pts[d * 3 + 2];
+        const key = `${Math.round(px * 2000)},${Math.round(py * 2000)},${Math.round(pz * 2000)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        uniq.push(px, py, pz);
+      }
+    }
+    boneBounds[bn] = {
+      cx: (bb.minX + bb.maxX) * 0.5,
+      cy: (bb.minY + bb.maxY) * 0.5,
+      cz: (bb.minZ + bb.maxZ) * 0.5,
+      rx: (bb.maxX - bb.minX) * 0.5,
+      ry: (bb.maxY - bb.minY) * 0.5,
+      rz: (bb.maxZ - bb.minZ) * 0.5,
+      minX: bb.minX, maxX: bb.maxX,
+      minY: bb.minY, maxY: bb.maxY,
+      minZ: bb.minZ, maxZ: bb.maxZ,
+      supportPts: new Float32Array(uniq),
+    };
+  }
+
+  const toeBasePos = new THREE.Vector3();
+  bones['mixamorig:LeftToeBase']?.getWorldPosition(toeBasePos);
+  const lfDir = rest['mixamorig:LeftFoot']?.dir;
+  const rfDir = rest['mixamorig:RightFoot']?.dir;
+  const restFootPitchL = lfDir ? Math.atan2(lfDir.y, Math.hypot(lfDir.x, lfDir.z)) : -0.6838;
+  const restFootPitchR = rfDir ? Math.atan2(rfDir.y, Math.hypot(rfDir.x, rfDir.z)) : -0.6838;
+  const footBoneLen = rest['mixamorig:LeftFoot']?.len || 0.1297;
+  const ankleToSole = bones['mixamorig:LeftFoot']
+    ? (Number.isFinite(minRestFootVertY) ? Math.max(0.04, footPos.y - minRestFootVertY) : footPos.y)
+    : 0.0824;
+  const toeBaseRestY = bones['mixamorig:LeftToeBase']
+    ? (Number.isFinite(minRestFootVertY) ? Math.max(0.0, toeBasePos.y - minRestFootVertY) : toeBasePos.y)
+    : 0.0004;
+  const hipsBound = boneBounds['mixamorig:Hips'];
 
   const metrics = {
     armL1: rest['mixamorig:LeftArm']?.len || 0.2616,
     armL2: rest['mixamorig:LeftForeArm']?.len || 0.2662,
+    armHalfW: bones['mixamorig:LeftArm'] ? Math.abs(armPos.x) : 0.143,
     legL1: rest['mixamorig:LeftUpLeg']?.len || 0.4169,
     legL2: rest['mixamorig:LeftLeg']?.len || 0.4184,
+    footBoneLen,
     palmOffset: rest['mixamorig:LeftHand']?.len || 0.0896,
     hipsToShoulder: (bones['mixamorig:LeftArm'] && bones['mixamorig:Hips']) ? (armPos.y - hipsPos.y) : 0.3739,
+    hipsToShoulderFwd: (bones['mixamorig:LeftArm'] && bones['mixamorig:Hips']) ? (armPos.z - hipsPos.z) : 0,
     hipsToUpLeg: (bones['mixamorig:LeftUpLeg'] && bones['mixamorig:Hips']) ? (upLegPos.y - hipsPos.y) : -0.0634,
-    ankleToSole: bones['mixamorig:LeftFoot'] ? footPos.y : 0.0824,
+    ankleToSole,
+    toeBaseRestY,
+    restFootPitchL,
+    restFootPitchR,
+    seatedHipClear: hipsBound ? Math.max(0.08, -hipsBound.minY) : 0.126,
+    supineHipClear: hipsBound ? Math.max(0.06, -hipsBound.minZ) : 0.094,
+    thighBandRLat: thighBandRLat > 0.03 ? thighBandRLat : 0.066,
+    thighBandRFb: thighBandRFb > 0.03 ? thighBandRFb : 0.072,
   };
-  return { bones, rest, fingerRest, hipsRestPos: hipsPos, metrics, lastGrips: null };
+  return { bones, rest, fingerRest, thumbFlattenAxis, boneBounds, hipsRestPos: hipsPos, metrics, lastGrips: null };
 }
 
 const _vA = new THREE.Vector3();
@@ -920,7 +1145,7 @@ const pulleySet = new Set(['pulley-lat-pulldown', 'pulley-cable-row']);
 const benchGripSet = new Set(['bench-dragon-flag', 'bench-reverse-crunch', 'decline-bench-crunch']);
 const claspSet = new Set(['supine-hamstring-stretch', 'standing-knee-hug']);
 const floorPlantSet = new Set([
-  'wrist-rock', 'scapular-push-up', 'prone-w-pull', 'single-leg-bridge', 'side-plank', 'push-up', 'tempo-push-up',
+  'wrist-rock', 'scapular-push-up', 'prone-w-pull', 'single-leg-bridge', 'banded-glute-bridge', 'side-plank', 'push-up', 'tempo-push-up',
   'bear-weight-shift', 'pike-shoulder-tap', 'childs-pose', 'prone-t-raise', 'bird-dog', 'open-book',
   'pike-push-up', 'hamstring-walkout', 'forearm-plank', 'hardstyle-plank',
   'kneeling-lat-stretch', 'slow-mountain-climber', 'step-back-burpee', 'nordic-hamstring', 'burpee', 'sprawl-jump',
@@ -928,7 +1153,7 @@ const floorPlantSet = new Set([
   'inchworm-push-up', 'table-twist', 'ground-superman', 'cobra-stretch', 'worlds-greatest-stretch',
   'forearm-stretch', 'cat-cow', 'down-dog-to-cobra', 'lunge-and-reach', 'diving-push-up',
   'plank-shoulder-tap', 'bear-hover-switch', 'copenhagen-plank', 'calf-roll',
-  'handstand-step', 'box-decline-push-up',
+  'handstand-step', 'box-decline-push-up', 'scorpions',
 ]);
 
 export function getExerciseGripProfile(id, pose, extra, alt = false) {
@@ -991,7 +1216,7 @@ export function getExerciseGripProfile(id, pose, extra, alt = false) {
     return { Left: wrapBar, Right: wrapBar };
   }
   if (id === 'band-external-rotation') {
-    return { Left: relaxed, Right: wrapBar };
+    return alt ? { Left: wrapBar, Right: relaxed } : { Left: relaxed, Right: wrapBar };
   }
   if (benchGripSet.has(id)) {
     if (id === 'decline-bench-crunch') {
@@ -1042,7 +1267,7 @@ export function getExerciseGripProfile(id, pose, extra, alt = false) {
   return { Left: relaxed, Right: relaxed };
 }
 
-export function curlMixamoFingers(bones, fingerRest, gripDetailOrProfile, id, pose, extra, alt = false) {
+export function curlMixamoFingers(bones, fingerRest, gripDetailOrProfile, id, pose, extra, alt = false, thumbFlattenAxis = null) {
   const profile = (gripDetailOrProfile && (gripDetailOrProfile.Left || gripDetailOrProfile.Right))
     ? gripDetailOrProfile
     : (gripDetailOrProfile?.fingerCurl && !boardHangs.has(id) && !pinchDrills.has(id)
@@ -1078,15 +1303,21 @@ export function curlMixamoFingers(bones, fingerRest, gripDetailOrProfile, id, po
         : thumbPos === 'opposed'
           ? [0.38, 0.32, 0.25]
           : thumbPos === 'open'
-            ? [0.06, 0.05, 0.04]
+            ? [0.0, 0.0, 0.0]
             : [0.12, 0.10, 0.08];
     ['1', '2', '3'].forEach((seg, idx) => {
       const bname = `mixamorig:${side}HandThumb${seg}`;
       const b = bones[bname];
       const rq = fingerRest[bname];
       if (!b || !rq) return;
-      const qThumb = new THREE.Quaternion().setFromAxisAngle(thumbAxis, thumbAngles[idx]);
-      b.quaternion.copy(rq).multiply(qThumb);
+      if (thumbPos === 'open' && seg === '1') {
+        const flatAxis = thumbFlattenAxis?.[side] ?? new THREE.Vector3(0, 0, s);
+        const qFlat = new THREE.Quaternion().setFromAxisAngle(flatAxis, 0.72);
+        b.quaternion.copy(rq).multiply(qFlat);
+      } else {
+        const qThumb = new THREE.Quaternion().setFromAxisAngle(thumbAxis, thumbAngles[idx]);
+        b.quaternion.copy(rq).multiply(qThumb);
+      }
     });
   }
 }
@@ -1122,7 +1353,11 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
   const isBoardFeetAssisted = id === 'board-hang' || id === 'bm-ramp-hang';
   const ankleTargets = { Right: j[8].clone(), Left: j[12].clone() };
   const footGroundW = { Right: 0, Left: 0 };
+  const footSurfaceY = { Right: 0, Left: 0 };
   const soleY = metrics?.ankleToSole ?? (6.59 * RIG_SCALE);
+  const footBoneLen = metrics?.footBoneLen ?? 0.1297;
+  const toeBaseRestY = metrics?.toeBaseRestY ?? 0.0004;
+  const maxBallAnkleY = toeBaseRestY + footBoneLen * 0.945;
   const boxTopFootIds = new Set([
     'high-step-up', 'bulgarian-split-squat', 'copenhagen-plank',
     'box-step-up', 'box-bulgarian-split-squat', 'box-jump', 'box-depth-drop', 'box-lateral-step-over',
@@ -1132,16 +1367,46 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
     ? boxSpec.topY * RIG_SCALE
     : 0;
 
-  if ((!isHanging || isBoardFeetAssisted) && !supine.has(id) && id !== 'bench-dragon-flag' && id !== 'bench-reverse-crunch' && id !== 'decline-bench-crunch') {
-    for (const [side, anIdx, toIdx] of [['Right', 8, 9], ['Left', 12, 13]]) {
+  if ((!isHanging || isBoardFeetAssisted) && id !== 'bench-dragon-flag' && id !== 'bench-reverse-crunch' && id !== 'decline-bench-crunch') {
+    const uprightTorsoW = smoothstep(0.72, 0.88, spineUp.y);
+    for (const [side, knIdx, anIdx, toIdx] of [['Right', 7, 8, 9], ['Left', 11, 12, 13]]) {
       const wFloor = Math.min(
         smoothstep(14.0 * RIG_SCALE, 6.5 * RIG_SCALE, j[anIdx].y),
         smoothstep(14.5 * RIG_SCALE, 7.0 * RIG_SCALE, j[toIdx].y),
       );
-      if (wFloor > 1e-4) {
-        const tgtY = Math.max(j[anIdx].y, soleY);
-        ankleTargets[side].y = j[anIdx].y + (tgtY - j[anIdx].y) * wFloor;
-        footGroundW[side] = wFloor;
+      const shinVec = j[anIdx].clone().sub(j[knIdx]);
+      const shinDownY = shinVec.lengthSq() > 1e-6 ? shinVec.y / shinVec.length() : -1;
+      const uprightW = smoothstep(-0.62, -0.80, shinDownY) * uprightTorsoW;
+      const wBallStand = smoothstep(8.2 * RIG_SCALE, 5.8 * RIG_SCALE, j[toIdx].y) *
+        smoothstep(soleY + 1.0 * RIG_SCALE, soleY + 4.0 * RIG_SCALE, j[anIdx].y) *
+        smoothstep(22.0 * RIG_SCALE, 16.5 * RIG_SCALE, j[anIdx].y) *
+        uprightW;
+      const wGround = 1 - (1 - wFloor) * (1 - wBallStand);
+      // Prone plank / push-up / mountain-climber tiptoe grounding:
+      // recipes store ankle at ~17.5-18.5u while vertical sneaker toe length is ~14.0u, leaving toes hovering 3-4u.
+      const proneChestW = smoothstep(-0.15, -0.45, cf.y) * smoothstep(-0.35, -0.05, spineUp.y);
+      const wProneTiptoe = proneChestW *
+        smoothstep(8.2 * RIG_SCALE, 6.2 * RIG_SCALE, j[toIdx].y) *
+        smoothstep(6.5 * RIG_SCALE, 9.5 * RIG_SCALE, j[anIdx].y - j[toIdx].y) *
+        smoothstep(23.0 * RIG_SCALE, 19.5 * RIG_SCALE, j[anIdx].y) *
+        (1 - wGround);
+      const proneTiptoeAnkleY = footBoneLen + 3.8 * RIG_SCALE; // ~14.2u -> sneaker toe tip rests cleanly at Y ≈ 0.0-0.3u
+      const wAnyFloor = wGround + wProneTiptoe;
+      if (wAnyFloor > 1e-4) {
+        // Horizontal/sideways shins (e.g. 90-to-90, quadrupeds, prone) rest on the side/instep (~3.0u)
+        // rather than upright sole height (soleY ≈ 6.55u), matching uprightShinW in the foot pitch solver.
+        const shinUprightW = smoothstep(-0.22, -0.48, shinDownY);
+        const effSoleY = 3.0 * RIG_SCALE + (soleY - 3.0 * RIG_SCALE) * shinUprightW;
+        let tgtGround = Math.max(j[anIdx].y, effSoleY);
+        if (wBallStand > 1e-4 && tgtGround > maxBallAnkleY) {
+          tgtGround += (maxBallAnkleY - tgtGround) * wBallStand;
+        }
+        const tgtTiptoe = Math.min(j[anIdx].y, proneTiptoeAnkleY);
+        ankleTargets[side].y = j[anIdx].y
+          + (tgtGround - j[anIdx].y) * wGround
+          + (tgtTiptoe - j[anIdx].y) * wProneTiptoe;
+        footGroundW[side] = wGround;
+        footSurfaceY[side] = 0;
       } else if (id === 'bulgarian-split-squat' || id === 'high-step-up') {
         const minAnk = footBoxTop - 2.0 * RIG_SCALE;
         const maxAnk = footBoxTop + 9.5 * RIG_SCALE;
@@ -1151,6 +1416,7 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
           const tgtY = Math.max(j[anIdx].y, footBoxTop + soleY);
           ankleTargets[side].y = j[anIdx].y + (tgtY - j[anIdx].y) * wBox;
           footGroundW[side] = wBox;
+          footSurfaceY[side] = footBoxTop;
         }
       } else if ((id === 'box-step-up' || id === 'box-bulgarian-split-squat' || id === 'box-jump' || id === 'box-depth-drop' || id === 'box-lateral-step-over') && boxSpec) {
         const marginXZ = 2.5 * RIG_SCALE;
@@ -1165,6 +1431,7 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
           const tgtY = Math.max(j[anIdx].y, footBoxTop + soleY);
           ankleTargets[side].y = j[anIdx].y + (tgtY - j[anIdx].y) * wBox;
           footGroundW[side] = wBox;
+          footSurfaceY[side] = footBoxTop;
         }
       } else if (id === 'copenhagen-plank') {
         const wBox = smoothstep(23.5 * RIG_SCALE, 27.5 * RIG_SCALE, j[anIdx].y);
@@ -1172,6 +1439,7 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
           const tgtY = Math.max(j[anIdx].y, footBoxTop + 4.8 * RIG_SCALE);
           ankleTargets[side].y = j[anIdx].y + (tgtY - j[anIdx].y) * wBox;
           footGroundW[side] = wBox;
+          footSurfaceY[side] = footBoxTop;
         }
       }
     }
@@ -1283,7 +1551,7 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
     } else if (id === 'bench-dragon-flag') {
       const fDir = new THREE.Vector3(0, -1, 0);
       const pNorm = new THREE.Vector3(0, 0, side === 'Left' ? 1 : -1);
-      const gPt = new THREE.Vector3(-60 * RIG_SCALE, 38.0 * RIG_SCALE, (side === 'Left' ? -16.8 : 16.8) * RIG_SCALE);
+      const gPt = new THREE.Vector3(-60 * RIG_SCALE, 38.0 * RIG_SCALE, (side === 'Left' ? -17.6 : 17.6) * RIG_SCALE);
       ht.gripPos = gPt;
       ht.fingerDir = fDir;
       ht.palmNormal = pNorm;
@@ -1303,7 +1571,7 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
     } else if (id === 'bench-hip-thrust') {
       const fDir = new THREE.Vector3(1, 0, 0);
       const pNorm = new THREE.Vector3(0, -1, 0);
-      const gPt = new THREE.Vector3(31.0 * RIG_SCALE, 40.1 * RIG_SCALE, (side === 'Left' ? -12.5 : 12.5) * RIG_SCALE);
+      const gPt = new THREE.Vector3(31.0 * RIG_SCALE, 37.7 * RIG_SCALE, (side === 'Left' ? -12.5 : 12.5) * RIG_SCALE);
       ht.gripPos = gPt;
       ht.fingerDir = fDir;
       ht.palmNormal = pNorm;
@@ -1369,11 +1637,11 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
       if (isWallSide) {
         const pNorm = new THREE.Vector3(side === 'Left' ? 1 : -1, 0, 0);
         const fDir = new THREE.Vector3(0, 1, 0);
-        const gPt = new THREE.Vector3((side === 'Left' ? 40.5 : -40.5) * RIG_SCALE, wr.y, wr.z);
+        const gPt = new THREE.Vector3((side === 'Left' ? 42.4 : -42.4) * RIG_SCALE, wr.y, wr.z);
         ht.gripPos = gPt;
         ht.fingerDir = fDir;
         ht.palmNormal = pNorm;
-        ht.wrist = gPt.clone().addScaledVector(fDir, -6.0 * RIG_SCALE).addScaledVector(pNorm, -2.5 * RIG_SCALE);
+        ht.wrist = gPt.clone().addScaledVector(fDir, -6.0 * RIG_SCALE).addScaledVector(pNorm, -1.6 * RIG_SCALE);
         ht.anchorW = 1;
         ht.anchored = true;
       }
@@ -1381,7 +1649,7 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
       const anchorW = smoothstep(13.5 * RIG_SCALE, 8.5 * RIG_SCALE, wr.y);
       if (anchorW > 1e-4) {
         const fDir = id === 'wall-handstand-shift'
-          ? new THREE.Vector3(0, 0, 1)
+          ? new THREE.Vector3(side === 'Left' ? -0.60 : 0.60, 0, 0.80).normalize()
           : new THREE.Vector3(-1, 0, 0);
         const pNorm = new THREE.Vector3(0, -1, 0);
         ht.fingerDir = fDir;
@@ -1392,15 +1660,19 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
         ht.anchored = anchorW > 0.5;
       }
     } else if (floorPlantSet.has(id) && id !== 'childs-pose') {
-      const hi = id === 'open-book' ? 10.0 : 20.0;
+      const hi = id === 'open-book' ? 10.0 : id === 'handstand-step' ? 38.0 : 20.0;
       const lo = id === 'calf-roll' ? 10.0 : 5.5;
       const anchorW = smoothstep(hi * RIG_SCALE, lo * RIG_SCALE, wr.y);
       if (anchorW > 1e-4) {
         const isForearmPlank = id === 'forearm-plank' || id === 'hardstyle-plank';
         const sideSign = side === 'Left' ? 1 : -1;
+        const isOpenBookBottom = id === 'open-book' && side === (isAlt ? 'Left' : 'Right');
+        const isOpenBookFar = id === 'open-book' && !isOpenBookBottom && wr.z < 0;
         const pNorm = isForearmPlank
           ? new THREE.Vector3(0, 0, sideSign)
-          : new THREE.Vector3(0, -1, 0);
+          : (isOpenBookBottom || isOpenBookFar)
+            ? new THREE.Vector3(0, 1, 0)
+            : new THREE.Vector3(0, -1, 0);
         const horizEl = new THREE.Vector3(wr.x - j[elIdx].x, 0, wr.z - j[elIdx].z);
         let fDir;
         if (id === 'forearm-stretch') {
@@ -1410,12 +1682,12 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
         } else if (id === 'calf-roll') {
           fDir = new THREE.Vector3(-1, 0, 0);
         } else if (id === 'archer-push-up') {
-          fDir = new THREE.Vector3(0, 0, 1);
+          fDir = new THREE.Vector3(side === 'Left' ? 0.72 : -0.72, 0, 0.69).normalize();
         } else if (id === 'pseudo-planche-push-up') {
           fDir = new THREE.Vector3(-0.15, 0, side === 'Left' ? -0.988 : 0.988).normalize();
         } else if (id === 'handstand-step') {
-          fDir = new THREE.Vector3(-1, 0, 0);
-        } else if ((id === 'single-leg-bridge' || id === 'hamstring-walkout' || id === 'open-book' || id === 'lunge-and-reach' || id === 'table-twist') && horizEl.lengthSq() > 1e-4) {
+          fDir = new THREE.Vector3(-0.92, 0, side === 'Left' ? -0.39 : 0.39).normalize();
+        } else if ((id === 'single-leg-bridge' || id === 'banded-glute-bridge' || id === 'hamstring-walkout' || id === 'open-book' || id === 'lunge-and-reach' || id === 'table-twist' || id === 'scorpions') && horizEl.lengthSq() > 1e-4) {
           fDir = horizEl.normalize();
         } else if (spineHoriz.lengthSq() > 1e-4) {
           fDir = spineHoriz.clone().normalize();
@@ -1430,7 +1702,15 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
           const maxFore = (metrics?.armL2 ?? 0.2662) * 0.96;
           ht.wrist = new THREE.Vector3(Math.min(wr.x, j[elIdx].x + maxFore), 5.5 * RIG_SCALE, wr.z);
         } else {
-          ht.wrist = new THREE.Vector3(wr.x, Math.max(wr.y, 2.6 * RIG_SCALE), wr.z);
+          // Seat floor-planted palms cleanly to thenar/palm-sole thickness (~2.50u; 2.68u on non-floor-clamped box-decline)
+          const palmSeatY = id === 'box-decline-push-up'
+            ? 2.68 * RIG_SCALE
+            : (id === 'pike-push-up' || id === 'pike-shoulder-tap' || id === 'handstand-step')
+              ? 2.55 * RIG_SCALE
+              : 2.50 * RIG_SCALE;
+          const seatW = (id === 'calf-roll' || id === 'handstand-step') ? 0 : smoothstep(6.6 * RIG_SCALE, 5.6 * RIG_SCALE, wr.y);
+          const seatedY = wr.y + (palmSeatY - wr.y) * seatW;
+          ht.wrist = new THREE.Vector3(wr.x, Math.max(seatedY, palmSeatY), wr.z);
         }
         ht.gripPos = ht.wrist.clone().addScaledVector(fDir, palmCenterDist);
         ht.anchorW = anchorW;
@@ -1447,32 +1727,41 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
   }
 
   // 2-constraint (hips, shoulders) torso relaxation (smoothly weighted)
-  let hpCtr = hips.clone();
-  const footAssistW = Math.max(footGroundW.Right, footGroundW.Left);
-  if (footAssistW > 1e-4 && !isHanging && spineUp.y > 0.2) {
-    hpCtr.addScaledVector(spineUp, Math.abs(metrics?.hipsToUpLeg ?? 0.0634) * 0.45 * footAssistW);
-  }
   const hToS = metrics?.hipsToShoulder ?? 0.3739;
   const hToU = metrics?.hipsToUpLeg ?? -0.0634;
+  // Dip support drills support bodyweight through the hands/shoulders; anchor torso from recipe
+  // shoulders so Mixamo shoulders/head stay at true height above the bars/bench/box instead of dropping -13u.
+  const isDipSupport = id === 'bar-dip' || id === 'bench-dip' || id === 'box-dip';
+  let hpCtr = isDipSupport ? shoulders.clone().addScaledVector(spineUp, -hToS) : hips.clone();
+  const footAssistW = Math.max(footGroundW.Right, footGroundW.Left);
+  const isSeatedFloor = id === '90-to-90' || id === 'band-row' || id === 'l-sit-hold' || id === 'calf-roll' || id === 'hip-compression' || id === 'assisted-stand-up';
+  if (footAssistW > 1e-4 && !isHanging && !isDipSupport && !isSeatedFloor && !supine.has(id) && spineUp.y > 0.2) {
+    hpCtr.addScaledVector(spineUp, Math.abs(metrics?.hipsToUpLeg ?? 0.0634) * 0.45 * footAssistW);
+  }
   const straightLegStraightSet = new Set([
     'push-up', 'tempo-push-up', 'scapular-push-up', 'archer-push-up', 'pseudo-planche-push-up',
     'diving-push-up', 'inchworm-push-up', 'box-incline-push-up', 'box-decline-push-up',
-    'pike-push-up', 'pike-shoulder-tap', 'forearm-plank', 'hardstyle-plank', 'side-plank', 'copenhagen-plank',
+    'pike-push-up', 'pike-shoulder-tap', 'plank-shoulder-tap', 'forearm-plank', 'hardstyle-plank', 'side-plank', 'copenhagen-plank',
+    'cobra-stretch', 'down-dog-to-cobra', 'prone-w-pull', 'prone-t-raise', 'prone-y-raise', 'ground-superman', 'scorpions',
   ]);
   if (straightLegStraightSet.has(id)) {
     const legSpan = (metrics?.legL1 ?? 0.4169) + (metrics?.legL2 ?? 0.4184);
-    const minRecipeLeg = Math.min(j[6].distanceTo(j[8]), j[10].distanceTo(j[12]));
+    const minRecipeLeg = id === 'scorpions'
+      ? Math.max(j[6].distanceTo(j[8]), j[10].distanceTo(j[12]))
+      : Math.min(j[6].distanceTo(j[8]), j[10].distanceTo(j[12]));
     const straightW = smoothstep(0.92 * legSpan, 0.985 * legSpan, minRecipeLeg);
     if (straightW > 1e-4) {
       hpCtr.addScaledVector(spineUp, Math.abs(hToU) * straightW);
     }
   }
+  const seatedHipMin = (metrics?.seatedHipClear ?? 0.126) + 0.25 * RIG_SCALE;
+  const supineHipMin = (metrics?.supineHipClear ?? 0.094) + 0.25 * RIG_SCALE;
   const floorRestMinHipY = (id === 'l-sit-hold')
-    ? 12.6 * RIG_SCALE
+    ? seatedHipMin
     : (id === 'band-row' || id === '90-to-90' || id === 'assisted-stand-up' || id === 'calf-roll' || id === 'hip-compression')
-      ? 14.5 * RIG_SCALE
+      ? seatedHipMin
       : (supine.has(id) || id === 'hollow-body-hold' || prone.has(id) || id === 'ground-superman' || id === 'cobra-stretch' || id === 'side-lying-hip-abduction' || id === 'supine-side-stretch' || id === 'hip-flexor-stretch')
-        ? 13.8 * RIG_SCALE
+        ? supineHipMin
         : (id === 'childs-pose')
           ? 24.0 * RIG_SCALE
           : 0;
@@ -1511,11 +1800,10 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
     shCtr.copy(hpCtr).addScaledVector(spineUp, hToS);
   }
   if (id === 'forearm-plank' || id === 'hardstyle-plank') {
-    const maxElbShY = 5.5 * RIG_SCALE + (metrics?.armL1 ?? 0.2616) * 0.78;
-    if (shCtr.y > maxElbShY) {
-      shCtr.y = maxElbShY;
-      hpCtr.copy(shCtr).addScaledVector(spineUp, -hToS);
-    }
+    const minElbShY = 4.6 * RIG_SCALE + (metrics?.armL1 ?? 0.2616) * 0.85;
+    const maxElbShY = 5.5 * RIG_SCALE + (metrics?.armL1 ?? 0.2616) * 0.92;
+    shCtr.y = clamp(shCtr.y, minElbShY, maxElbShY);
+    hpCtr.copy(shCtr).addScaledVector(spineUp, -hToS);
   }
 
   // Reset root & bones
@@ -1586,12 +1874,19 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
       const wrFreeClav = actualArmPos.clone().add(j[wrIdx].clone().sub(j[shIdx]).multiplyScalar(armScale));
       const approxWrist = ht.wrist ? wrFreeClav.clone().lerp(ht.wrist, ht.anchorW) : wrFreeClav;
       const toW = approxWrist.clone().sub(actualArmPos);
-      const shrug = toW.lengthSq() > 1e-6 ? Math.max(0, toW.clone().normalize().dot(spineUp)) : 0;
-      const blendW = smoothstep(0.10, 0.35, shrug);
+      const toWLen = toW.length();
+      const toWDir = toWLen > 1e-6 ? toW.clone().divideScalar(toWLen) : new THREE.Vector3();
+      const shrug = Math.max(0, toWDir.dot(spineUp));
+      const shrugBlend = smoothstep(0.10, 0.35, shrug);
+      // Natural forward scapular protraction ONLY when floor-anchored palms exceed full arm reach (push-ups, planks, quadrupeds)
+      const reachNeed = (floorPlantSet.has(id) ? ht.anchorW : 0)
+        * smoothstep(maxArm * 1.01, maxArm * 1.12, toWLen)
+        * smoothstep(0.15, 0.55, toWDir.dot(cf));
+      const blendW = Math.max(shrugBlend, reachNeed);
       if (blendW > 1e-4) {
-        const shrugW = blendW * Math.min(0.32, shrug * 0.32);
+        const pullW = Math.max(shrugBlend * Math.min(0.32, shrug * 0.32), reachNeed * 0.72);
         const restLocalQ = rest[`mixamorig:${side}Shoulder`]?.localQ;
-        const clavTgt = baseClavDir.clone().lerp(approxWrist.clone().sub(actualClavPos).normalize(), shrugW).normalize();
+        const clavTgt = baseClavDir.clone().lerp(approxWrist.clone().sub(actualClavPos).normalize(), pullW).normalize();
         aimMixamoBone(bones, rest, `mixamorig:${side}Shoulder`, clavTgt, cf);
         if (restLocalQ && blendW < 1 - 1e-4) {
           const qAimed = clavB.quaternion.clone();
@@ -1613,7 +1908,13 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
       polePos.set(j[elIdx].x, 5.5 * RIG_SCALE, j[elIdx].z);
     }
 
-    const armFallback = pullups.has(id) ? cf.clone() : cf.clone().negate();
+    const supineOut = new THREE.Vector3().crossVectors(spineUp, cf);
+    if (supineOut.lengthSq() > 1e-6) supineOut.normalize().multiplyScalar(side === 'Left' ? 1 : -1);
+    else supineOut.set(0, 0, side === 'Left' ? -1 : 1);
+    const supineFloorArmW = smoothstep(0.45, 0.75, cf.y) * ht.anchorW * smoothstep(10 * RIG_SCALE, 5 * RIG_SCALE, wristTarget.y);
+    const armFallback = pullups.has(id)
+      ? cf.clone()
+      : (supineFloorArmW > 1e-4 ? cf.clone().negate().lerp(supineOut, supineFloorArmW).normalize() : cf.clone().negate());
     const ik = solveTwoBoneIK(actualArmPos, wristTarget, polePos, armL1, armL2, armFallback);
     const armFrontBase = ik.bendDir.clone().negate();
 
@@ -1665,7 +1966,11 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
       pOrth.copy(fb).addScaledVector(fOrth, -fb.dot(fOrth));
     }
     pOrth.normalize();
-    const minWristDot = 0.08;
+    const floorPalmW = (id === 'calf-roll' ? 0 : ht.anchorW)
+      * smoothstep(-0.65, -0.88, pOrth.y)
+      * smoothstep(0.18, 0.04, Math.abs(fOrth.y));
+    const baseMinWristDot = (id === 'forearm-stretch' || id === 'handstand-step') ? -0.05 : 0.08;
+    const minWristDot = baseMinWristDot + (-0.05 - baseMinWristDot) * floorPalmW;
     const cWrist = fOrth.dot(ik.dir2);
     if (cWrist < minWristDot) {
       const fPerp = fOrth.clone().addScaledVector(ik.dir2, -cWrist);
@@ -1676,10 +1981,43 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
       }
       fPerp.normalize();
       const sinMax = Math.sqrt(1 - minWristDot * minWristDot);
-      const fClamped = ik.dir2.clone().multiplyScalar(minWristDot).addScaledVector(fPerp, sinMax).normalize();
-      const qClamp = new THREE.Quaternion().setFromUnitVectors(fOrth, fClamped);
-      pOrth.applyQuaternion(qClamp).addScaledVector(fClamped, -pOrth.dot(fClamped)).normalize();
-      fOrth.copy(fClamped);
+      const fClamped3D = ik.dir2.clone().multiplyScalar(minWristDot).addScaledVector(fPerp, sinMax).normalize();
+      const qClamp3D = new THREE.Quaternion().setFromUnitVectors(fOrth, fClamped3D);
+      const pClamped3D = pOrth.clone().applyQuaternion(qClamp3D);
+      pClamped3D.addScaledVector(fClamped3D, -pClamped3D.dot(fClamped3D)).normalize();
+
+      const hLen = Math.hypot(ik.dir2.x, ik.dir2.z);
+      const useHorizFloorClamp = (id === 'forearm-stretch' || id === 'pseudo-planche-push-up' || id === 'pike-shoulder-tap')
+        && floorPalmW > 1e-4 && hLen > Math.abs(minWristDot) + 1e-4;
+      if (useHorizFloorClamp) {
+        // Keep floor-planted fingers flush on the horizontal mat (y = 0) instead of dipping underground:
+        // rotate fingers outward in the XZ plane just enough to stay within physiological wrist extension (~93 deg).
+        const hx = ik.dir2.x / hLen;
+        const hz = ik.dir2.z / hLen;
+        let ox = -hz;
+        let oz = hx;
+        const outZ = side === 'Left' ? -1 : 1;
+        if (oz * outZ < 0) {
+          ox = -ox;
+          oz = -oz;
+        }
+        const cosA = clamp(minWristDot / hLen, -1, 1);
+        const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+        const fHoriz = new THREE.Vector3(hx * cosA + ox * sinA, 0, hz * cosA + oz * sinA).normalize();
+        const pHoriz = new THREE.Vector3(0, -1, 0);
+        const horizW = id === 'pseudo-planche-push-up' ? floorPalmW * 0.72 : floorPalmW;
+        if (horizW >= 1 - 1e-4) {
+          fOrth.copy(fHoriz);
+          pOrth.copy(pHoriz);
+        } else {
+          fOrth.copy(fClamped3D).lerp(fHoriz, horizW).normalize();
+          pOrth.copy(pClamped3D).lerp(pHoriz, horizW);
+          pOrth.addScaledVector(fOrth, -pOrth.dot(fOrth)).normalize();
+        }
+      } else {
+        fOrth.copy(fClamped3D);
+        pOrth.copy(pClamped3D);
+      }
     }
 
     // Align Arm (only while elbow straight / bounded so Arm.y stays near hinge axis) & ForeArm pronation/supination
@@ -1762,7 +2100,16 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
   for (const [side, hipIdx, knIdx, anIdx, toIdx] of [['Right', 6, 7, 8, 9], ['Left', 10, 11, 12, 13]]) {
     const upB = bones[`mixamorig:${side}UpLeg`];
     if (upB) upB.getWorldPosition(actualUpLegPos);
-    const ik = solveTwoBoneIK(actualUpLegPos, ankleTargets[side], j[knIdx], legL1, legL2, pelvisFwd, true);
+    const kneePole = j[knIdx].clone()
+      .addScaledVector(actualUpLegPos.clone().sub(j[hipIdx]), 0.5)
+      .addScaledVector(ankleTargets[side].clone().sub(j[anIdx]), 0.5);
+    const legAxis = ankleTargets[side].clone().sub(actualUpLegPos);
+    const legAxisN = legAxis.lengthSq() > 1e-6 ? legAxis.clone().normalize() : new THREE.Vector3(0, -1, 0);
+    const legSagFwd = new THREE.Vector3().crossVectors(legAxisN, pelvisAcross);
+    const legFbPole = legSagFwd.lengthSq() > 1e-6
+      ? pelvisFwd.clone().lerp(legSagFwd.normalize(), smoothstep(0.65, 0.90, Math.abs(pelvisFwd.dot(legAxisN)))).normalize()
+      : pelvisFwd;
+    const ik = solveTwoBoneIK(actualUpLegPos, ankleTargets[side], kneePole, legL1, legL2, legFbPole, true);
     aimMixamoBone(bones, rest, `mixamorig:${side}UpLeg`, ik.dir1, ik.bendDir);
     aimMixamoBone(bones, rest, `mixamorig:${side}Leg`, ik.dir2, ik.bendDir);
 
@@ -1779,25 +2126,86 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
       legWorldZ.copy(pelvisFwd);
     }
 
+    const UP_WORLD = new THREE.Vector3(0, 1, 0);
     footDir.copy(j[toIdx]).sub(j[anIdx]);
     if (footDir.lengthSq() < 1e-6) footDir.copy(pelvisFwd);
-    const footUnit = footDir.clone().normalize();
+    const footHoriz = new THREE.Vector3(footDir.x, 0, footDir.z);
+    const horizLen = footHoriz.length();
+    const restFootPitch = side === 'Left'
+      ? (metrics?.restFootPitchL ?? -0.6838)
+      : (metrics?.restFootPitchR ?? -0.6838);
+
+    // Map recipe sole pitch onto the rig's rest flat-sole bone pitch ONLY when the shin is upright/planted
+    // (excludes laces-down rear foot on Bulgarian split squats, horizontal push-ups, and 90-to-90 sideways shins,
+    // while keeping deep-dorsiflexion shins like ankle-rock rear foot at -0.65 fully flat on Y=0).
+    const uprightShinW = smoothstep(-0.22, -0.48, ik.dir2.y);
+    const solePitchW = footGroundW[side] * uprightShinW;
+
+    let aimedFootDir = footDir;
+    let solePitchRelFlat = 0;
+    if (solePitchW > 1e-4 && horizLen > 1e-4) {
+      const hDir = footHoriz.clone().divideScalar(horizLen);
+      const recPitch = Math.atan2(footDir.y, horizLen);
+      solePitchRelFlat = recPitch + 0.048;
+      let targetBonePitch;
+      if (solePitchRelFlat > 0) {
+        // Dorsiflexion (e.g. tibialis-raise): heel grounded, toes lift upward relative to rest flat sole
+        targetBonePitch = clamp(restFootPitch + solePitchRelFlat, -1.24, 0.35);
+      } else {
+        // Flat or heel-lifted onto ball of foot: solve exact downward bone pitch so ToeBase rests at surfaceY
+        const footWorldP = new THREE.Vector3();
+        bones[`mixamorig:${side}Foot`]?.getWorldPosition(footWorldP);
+        const hAboveSurf = footWorldP.y - footSurfaceY[side] - toeBaseRestY;
+        const exactBallPitch = -Math.asin(clamp(hAboveSurf / Math.max(footBoneLen, 0.06), 0.15, 0.96));
+        targetBonePitch = clamp(exactBallPitch, -1.26, restFootPitch);
+      }
+      const groundedDir = hDir.clone()
+        .multiplyScalar(Math.cos(targetBonePitch))
+        .addScaledVector(UP_WORLD, Math.sin(targetBonePitch))
+        .normalize();
+      if (solePitchW >= 1 - 1e-4) {
+        aimedFootDir = groundedDir;
+      } else {
+        aimedFootDir = footDir.clone().normalize().lerp(groundedDir, solePitchW).normalize();
+      }
+    }
+
+    const footUnit = aimedFootDir.clone().normalize();
     footPole.crossVectors(footUnit, legWorldX);
     if (footPole.lengthSq() < 0.05) {
       footPole.copy(Math.abs(footUnit.dot(legWorldY)) < 0.8 ? legWorldY : legWorldZ);
+    } else {
+      footPole.normalize();
     }
-    aimMixamoBone(bones, rest, `mixamorig:${side}Foot`, footDir, footPole);
+    // Level planted feet smoothly against horizontal ground (eliminates sideways ankle roll on straight legs like tibialis-raise)
+    if (solePitchW > 1e-4 && horizLen > 1e-4) {
+      const hDir = footHoriz.clone().divideScalar(horizLen);
+      const sideHoriz = new THREE.Vector3().crossVectors(UP_WORLD, hDir).normalize();
+      const alignW = smoothstep(0.42, 0.70, Math.abs(legWorldX.dot(sideHoriz)));
+      const levelW = solePitchW * alignW;
+      if (levelW > 1e-4) {
+        const upProj = UP_WORLD.clone().addScaledVector(footUnit, -UP_WORLD.dot(footUnit));
+        if (upProj.lengthSq() > 1e-4) {
+          const upProjN = upProj.normalize();
+          const upAlignW = smoothstep(0.20, 0.55, upProjN.dot(footPole));
+          if (upAlignW > 1e-4) {
+            footPole.lerp(upProjN, levelW * upAlignW).normalize();
+          }
+        }
+      }
+    }
+    aimMixamoBone(bones, rest, `mixamorig:${side}Foot`, aimedFootDir, footPole);
 
     const toeB = bones[`mixamorig:${side}ToeBase`];
     if (toeB) {
-      const toeHoriz = new THREE.Vector3(footDir.x, 0, footDir.z);
-      const gw = footGroundW[side];
-      if (gw > 1e-4 && toeHoriz.lengthSq() > 1e-5) {
+      const toeFlatW = solePitchW * smoothstep(0.18, 0.04, solePitchRelFlat);
+      if (toeFlatW > 1e-4 && horizLen > 1e-4) {
+        const hDir = footHoriz.clone().divideScalar(horizLen);
         aimMixamoBone(bones, rest, `mixamorig:${side}ToeBase`, footDir, footPole);
         const qFree = toeB.quaternion.clone();
-        aimMixamoBone(bones, rest, `mixamorig:${side}ToeBase`, toeHoriz.normalize(), footPole);
-        if (gw < 1 - 1e-4) {
-          qFree.slerp(toeB.quaternion, gw);
+        aimMixamoBone(bones, rest, `mixamorig:${side}ToeBase`, hDir, footPole);
+        if (toeFlatW < 1 - 1e-4) {
+          qFree.slerp(toeB.quaternion, toeFlatW);
           toeB.quaternion.copy(qFree);
           toeB.updateMatrixWorld(true);
         }
@@ -1807,7 +2215,7 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
     }
   }
 
-  curlMixamoFingers(bones, fingerRest, motion?.gripDetail, id, pose, extra, isAlt);
+  curlMixamoFingers(bones, fingerRest, motion?.gripDetail, id, pose, extra, isAlt, rigData.thumbFlattenAxis);
   rigRoot.updateMatrixWorld(true);
 
   // Align active palm grip(s) cleanly onto bar/board/dip holds
@@ -1833,44 +2241,45 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
     }
   }
 
-  // Ensure floor-resting / prone / supine / kneeling poses stay cleanly above y = 0
-  if (!isHanging && (motion?.surface === 'floor' || motion?.surface === 'none') && !benchFlat.has(id) && !benchIncline.has(id) && !benchDecline.has(id)) {
-    const checkPos = new THREE.Vector3();
+  // Ensure floor-resting / prone / supine / kneeling / wall-standing poses stay cleanly above y = 0
+  // using exact 26-direction convex-hull mesh support vertices per bone (zero phantom box-corner lift!).
+  if (!isHanging && (motion?.surface === 'floor' || motion?.surface === 'none' || motion?.surface === 'wall') && !benchFlat.has(id) && !benchIncline.has(id) && !benchDecline.has(id)) {
     let estMinY = Infinity;
-    const boneRadii = [
-      ['mixamorig:Hips', 13.8],
-      ['mixamorig:Spine1', 10.8],
-      ['mixamorig:Spine2', 11.2],
-      ['mixamorig:Head', 9.8],
-      ['mixamorig:LeftArm', 7.5],
-      ['mixamorig:RightArm', 7.5],
-      ['mixamorig:LeftForeArm', 5.5],
-      ['mixamorig:RightForeArm', 5.5],
-      ['mixamorig:LeftUpLeg', 8.5],
-      ['mixamorig:RightUpLeg', 8.5],
-      ['mixamorig:LeftLeg', 6.5],
-      ['mixamorig:RightLeg', 6.5],
-      ['mixamorig:LeftFoot', 6.6],
-      ['mixamorig:RightFoot', 6.6],
-      ['mixamorig:LeftToeBase', 2.8],
-      ['mixamorig:RightToeBase', 2.8],
-      ['mixamorig:LeftHand', 2.6],
-      ['mixamorig:RightHand', 2.6],
-      ['mixamorig:LeftHandMiddle4', 2.0],
-      ['mixamorig:RightHandMiddle4', 2.0],
-      ['mixamorig:LeftHandPinky4', 2.0],
-      ['mixamorig:RightHandPinky4', 2.0],
-      ['mixamorig:LeftHandThumb4', 2.0],
-      ['mixamorig:RightHandThumb4', 2.0],
-    ];
-    for (const [bname, rad] of boneRadii) {
-      const b = bones[bname];
-      if (!b) continue;
-      b.getWorldPosition(checkPos);
-      const bottomY = checkPos.y - rad * RIG_SCALE;
-      if (bottomY < estMinY) estMinY = bottomY;
+    const bBounds = rigData.boneBounds;
+    if (bBounds && Object.keys(bBounds).length > 0) {
+      for (const [bname, bb] of Object.entries(bBounds)) {
+        const b = bones[bname];
+        if (!b) continue;
+        const e = b.matrixWorld.elements;
+        const m10 = e[1], m11 = e[5], m12 = e[9], py = e[13];
+        const pts = bb.supportPts;
+        if (pts && pts.length >= 3) {
+          for (let k = 0; k < pts.length; k += 3) {
+            const y = py + m10 * pts[k] + m11 * pts[k + 1] + m12 * pts[k + 2];
+            if (y < estMinY) estMinY = y;
+          }
+        } else {
+          const worldCy = py + m10 * bb.cx + m11 * bb.cy + m12 * bb.cz;
+          const extentY = Math.hypot(m10 * bb.rx, m11 * bb.ry, m12 * bb.rz);
+          const bottomY = worldCy - extentY;
+          if (bottomY < estMinY) estMinY = bottomY;
+        }
+      }
+    } else {
+      const checkPos = new THREE.Vector3();
+      const fallbackRadii = [
+        ['mixamorig:Hips', 10.1], ['mixamorig:Spine1', 7.2], ['mixamorig:Spine2', 7.8], ['mixamorig:Head', 8.8],
+        ['mixamorig:LeftFoot', 6.6], ['mixamorig:RightFoot', 6.6], ['mixamorig:LeftHand', 2.0], ['mixamorig:RightHand', 2.0],
+      ];
+      for (const [bname, rad] of fallbackRadii) {
+        const b = bones[bname];
+        if (!b) continue;
+        b.getWorldPosition(checkPos);
+        const bottomY = checkPos.y - rad * RIG_SCALE;
+        if (bottomY < estMinY) estMinY = bottomY;
+      }
     }
-    if (estMinY < -0.5 * RIG_SCALE) {
+    if (estMinY < -0.15 * RIG_SCALE) {
       rigRoot.position.y += -estMinY;
       rigRoot.updateMatrixWorld(true);
     }
@@ -1890,7 +2299,17 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
 
 export function getInitialOrbit(id) {
   return {
-    yaw: prone.has(id) ? 0.28 : (id === 'wall-handstand-shift' || id === 'wall-slides') ? 0.55 : boardHangs.has(id) ? -0.85 : -0.46,
+    yaw: prone.has(id)
+      ? 0.28
+      : (id === 'wall-handstand-shift' || id === 'wall-slides' || id === 'tibialis-raise' || id === 'bent-knee-soleus-hold')
+        ? 0.55
+        : id === 'pallof-press'
+          ? 0.50
+          : id === 'wall-lat-stretch'
+            ? 0.0
+            : boardHangs.has(id)
+              ? -0.85
+              : -0.46,
     pitch: prone.has(id) ? 0.79 : 0.19,
   };
 }
@@ -1940,49 +2359,684 @@ export function computeThreeCameraDist(id, motion, aspect = 640 / 384, fovDeg = 
   return Number(d.toFixed(2));
 }
 
+export function buildMuscleIntensityVector(exerciseId, { difficultyScalePct = 0, targetRpe = null } = {}) {
+  const vector = new Float32Array(CANONICAL_MUSCLES.length);
+  if (typeof exerciseId !== 'string' || !exerciseId) {
+    return { vector, activeCount: 0, primaryCount: 0, muscles: {} };
+  }
+  const computed = computeExerciseMuscleIntensities(exerciseId, { difficultyScalePct, targetRpe });
+  let activeCount = 0;
+  let primaryCount = 0;
+  for (let i = 0; i < CANONICAL_MUSCLES.length; i++) {
+    const mId = CANONICAL_MUSCLES[i];
+    const entry = computed.muscles[mId];
+    if (!entry) continue;
+    activeCount++;
+    if (entry.role === 'primary') {
+      primaryCount++;
+      vector[i] = clamp(0.66 + entry.intensity * 0.34, 0.76, 1.0);
+    } else {
+      vector[i] = clamp(0.18 + entry.intensity * 0.56, 0.26, 0.52);
+    }
+  }
+  return { vector, activeCount, primaryCount, muscles: computed.muscles };
+}
+
+function createStudioBackdropTexture() {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext?.('2d');
+  if (!ctx) return null;
+  const grad = ctx.createRadialGradient(256, 185, 34, 256, 270, 405);
+  grad.addColorStop(0.0, '#fffef9');
+  grad.addColorStop(0.50, '#f8f3e9');
+  grad.addColorStop(1.0, '#eae1d2');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 512);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createStudioEnvironment(renderer3) {
+  try {
+    const pmrem = new THREE.PMREMGenerator(renderer3);
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color(0xdad2c6);
+
+    const panel = (color, intensity, pos, rot, size) => {
+      const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(intensity), side: THREE.DoubleSide });
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(size[0], size[1]), mat);
+      mesh.position.set(...pos);
+      mesh.rotation.set(...rot);
+      envScene.add(mesh);
+      return { mat, geo: mesh.geometry };
+    };
+    const disposables = [
+      // Bright sunlit overhead skylight for vibrant, uplifting studio depth
+      panel(0xfffdf7, 1.55, [0.4, 4.4, 0.8], [Math.PI / 2, 0, 0], [4.8, 4.8]),
+      // Warm golden-daylight front-right key softbox
+      panel(0xfff1dc, 1.40, [3.6, 2.4, 3.0], [0, -Math.PI / 4, 0], [3.5, 3.0]),
+      // Fresh sky-blue daylight rim strip for crisp silhouette pop
+      panel(0xe8f5ff, 1.28, [-3.6, 2.6, -3.0], [0, Math.PI * 0.72, 0], [3.6, 3.0]),
+      // Warm sunlit oak floor bounce (eliminates dark gloomy underside shadows)
+      panel(0xcbb89e, 0.85, [0, -2.5, 0], [-Math.PI / 2, 0, 0], [8, 8]),
+    ];
+
+    const rt = pmrem.fromScene(envScene, 0.04);
+    pmrem.dispose();
+    for (const d of disposables) {
+      d.geo.dispose();
+      d.mat.dispose();
+    }
+    return rt;
+  } catch {
+    return null;
+  }
+}
+
+const MUSCLE_GLSL_HELPERS = /* glsl */ `
+varying vec3 vBindPos;
+varying vec3 vBindNorm;
+uniform float uMuscles[18];
+uniform float uMuscleOpacity;
+
+float fwBand(float v, float a, float b, float fa, float fb) {
+  return smoothstep(a - fa, a + fa, v) * (1.0 - smoothstep(b - fb, b + fb, v));
+}
+
+float fwStriate(float along, float across, float freq, float bundleFreq) {
+  float wave = across * freq + sin(along * 24.0) * 0.50;
+  float fine = 0.5 + 0.5 * sin(wave);
+  float fineRidge = pow(fine, 0.68);
+  float bundle = 0.5 + 0.5 * sin(across * bundleFreq + sin(along * 11.0) * 0.35);
+  float groove = smoothstep(0.10, 0.92, fineRidge * 0.66 + bundle * 0.34);
+  return clamp(groove, 0.0, 1.0);
+}
+
+void fwAccumMuscle(float act, float mask, float fiber, inout float bestAct, inout float bestEdge, inout float bestFiber) {
+  if (act <= 0.01 || mask <= 0.005) return;
+  float score = act * mask;
+  float curScore = bestAct * bestEdge;
+  if (score > curScore) {
+    bestAct = act;
+    bestEdge = mask;
+    bestFiber = fiber;
+  }
+}
+
+// Subtle anatomical contour lines for sculptural studio maquette depth
+float fwSculptAO(vec3 p, vec3 n) {
+  float ax = abs(p.x);
+  float y = p.y;
+  float nz = n.z;
+  float ao = 1.0;
+  // Linea alba & spinal furrow
+  float midline = (1.0 - smoothstep(0.0, 0.014, ax)) * fwBand(y, 0.94, 1.38, 0.03, 0.03);
+  ao -= 0.11 * midline * max(smoothstep(0.45, 0.85, nz), smoothstep(-0.45, -0.85, nz));
+  // Lower pectoral crease
+  float pecFold = exp(-pow((y - (1.215 + 0.024 * smoothstep(0.06, 0.16, ax))) / 0.011, 2.0))
+    * fwBand(ax, 0.025, 0.155, 0.015, 0.02) * smoothstep(0.25, 0.65, nz);
+  ao -= 0.12 * pecFold;
+  // Deltoid-pectoral / deltoid-arm groove
+  float deltSeam = exp(-pow((ax - 0.162) / 0.012, 2.0)) * fwBand(y, 1.29, 1.42, 0.02, 0.02) * smoothstep(0.15, 0.55, nz);
+  ao -= 0.10 * deltSeam;
+  // Subgluteal crease
+  float gluteFold = exp(-pow((y - 0.775) / 0.012, 2.0)) * fwBand(ax, 0.02, 0.14, 0.015, 0.02) * smoothstep(-0.20, -0.60, nz);
+  ao -= 0.14 * gluteFold;
+  // Subtle rectus abdominal tendinous bands
+  float abGrid = fwBand(y, 0.95, 1.19, 0.02, 0.02) * fwBand(ax, 0.012, 0.068, 0.008, 0.012)
+    * smoothstep(0.55, 0.85, nz) * (1.0 - smoothstep(-0.35, 0.25, sin((y - 0.955) * 78.0)));
+  ao -= 0.07 * abGrid;
+  return clamp(ao, 0.80, 1.0);
+}
+
+void fwEvalMuscles(vec3 p, vec3 n, out float outAct, out float outFiber, out float outEdge) {
+  outAct = 0.0;
+  outFiber = 0.5;
+  outEdge = 0.0;
+
+  float ax = abs(p.x);
+  float y = p.y;
+  float z = p.z;
+  float nx = n.x * (p.x >= 0.0 ? 1.0 : -1.0);
+  float ny = n.y;
+  float nz = n.z;
+
+  // Limb isolation gates (T-pose in glTF meters: arms extend along +-X at y in [1.30, 1.43], palms down -Y)
+  float isArmZone = smoothstep(0.145, 0.195, ax) * smoothstep(1.22, 1.29, y);
+  float isTorso = (1.0 - smoothstep(0.16, 0.208, ax)) * fwBand(y, 0.90, 1.49, 0.04, 0.04);
+  float isLeg = (1.0 - smoothstep(0.175, 0.23, ax)) * (1.0 - smoothstep(0.95, 1.04, y));
+
+  // 0: finger_flexors (entire palmar/ulnar flexor compartment of forearm + palmar hand/fingers)
+  {
+    float foreMask = isArmZone * fwBand(ax, 0.42, 0.675, 0.032, 0.025) * smoothstep(0.32, -0.22, ny);
+    float handMask = isArmZone * smoothstep(0.665, 0.705, ax) * (0.48 + 0.52 * smoothstep(0.38, -0.22, ny));
+    float m = max(foreMask, handMask * 0.94);
+    float fib = fwStriate(ax, z * 1.45 + y * 0.65, 160.0, 48.0);
+    fwAccumMuscle(uMuscles[0], m, fib, outAct, outEdge, outFiber);
+  }
+  // 1: forearm_extensors_pronators (dorsal/radial forearm)
+  {
+    float m = isArmZone * fwBand(ax, 0.41, 0.665, 0.032, 0.025) * max(smoothstep(-0.12, 0.35, ny), smoothstep(0.20, -0.35, nz) * smoothstep(-0.45, 0.05, ny));
+    float fib = fwStriate(ax, y * 1.35 - z * 0.9, 155.0, 46.0);
+    fwAccumMuscle(uMuscles[1], m, fib, outAct, outEdge, outFiber);
+  }
+  // 2: lats_teres (back V-wing sweeping from lumbar spine to posterior axilla & lateral ribcage)
+  {
+    float latWidth = mix(0.055, 0.192, smoothstep(1.03, 1.34, y));
+    float m = isTorso * fwBand(y, 1.055, 1.36, 0.04, 0.035)
+      * smoothstep(0.022, 0.055, ax) * (1.0 - smoothstep(latWidth - 0.028, latWidth + 0.03, ax))
+      * smoothstep(0.32, -0.14, nz);
+    float u = (ax * 0.75 + y * 0.66);
+    float v = (-ax * 0.66 + y * 0.75);
+    float fib = fwStriate(u, v, 128.0, 36.0);
+    fwAccumMuscle(uMuscles[2], m, fib, outAct, outEdge, outFiber);
+  }
+  // 3: upper_back_scapular (trapezius diamond + rhomboids + scapular ridge)
+  {
+    float trapW = mix(0.048, 0.165, sin(clamp((y - 1.15) / 0.34, 0.0, 1.0) * 3.14159));
+    float backFace = smoothstep(0.06, -0.28, nz);
+    float upperRidge = smoothstep(1.37, 1.43, y) * smoothstep(0.22, 0.62, ny) * (1.0 - smoothstep(0.11, 0.16, ax));
+    float m = (1.0 - smoothstep(0.165, 0.215, ax)) * fwBand(y, 1.17, 1.495, 0.035, 0.035)
+      * (1.0 - smoothstep(trapW - 0.025, trapW + 0.03, ax))
+      * max(backFace, upperRidge);
+    float u = ax * 0.8 + (1.42 - y) * 0.6;
+    float v = -ax * 0.6 + (1.42 - y) * 0.8;
+    float fib = fwStriate(u, v, 132.0, 40.0);
+    fwAccumMuscle(uMuscles[3], m, fib, outAct, outEdge, outFiber);
+  }
+  // 4: biceps_brachialis (anterior-superior upper arm)
+  {
+    float m = isArmZone * fwBand(ax, 0.235, 0.415, 0.035, 0.03) * smoothstep(-0.15, 0.28, nz) * smoothstep(-0.40, 0.12, ny);
+    float fib = fwStriate(ax, y * 1.4 + z * 0.6, 150.0, 44.0);
+    fwAccumMuscle(uMuscles[4], m, fib, outAct, outEdge, outFiber);
+  }
+  // 5: pecs (paired fan-shaped pectoralis major with sternal cleft & curved inferior border)
+  {
+    float pecFloor = 1.210 + 0.024 * smoothstep(0.075, 0.175, ax) + 0.014 * (1.0 - smoothstep(0.01, 0.04, ax));
+    float m = isTorso * fwBand(y, pecFloor, 1.385, 0.022, 0.024)
+      * smoothstep(0.007, 0.024, ax) * (1.0 - smoothstep(0.168, 0.208, ax))
+      * smoothstep(0.14, 0.44, nz);
+    vec2 toIns = vec2(0.225 - ax, 1.345 - y);
+    float ang = atan(toIns.y, toIns.x);
+    float fib = fwStriate(length(toIns), ang * 0.26, 140.0, 42.0);
+    fwAccumMuscle(uMuscles[5], m, fib, outAct, outEdge, outFiber);
+  }
+  // 6: anterior_delts (front deltoid cap)
+  {
+    float m = smoothstep(0.13, 0.168, ax) * (1.0 - smoothstep(0.25, 0.288, ax))
+      * fwBand(y, 1.285, 1.44, 0.03, 0.028)
+      * smoothstep(0.10, 0.44, nz);
+    float fib = fwStriate(ax - y * 0.4, y + ax * 0.4, 146.0, 44.0);
+    fwAccumMuscle(uMuscles[6], m, fib, outAct, outEdge, outFiber);
+  }
+  // 7: lateral_posterior_delts (lateral & rear deltoid cap)
+  {
+    float capOrient = max(smoothstep(0.20, 0.60, ny), smoothstep(0.08, -0.32, nz));
+    float m = smoothstep(0.13, 0.168, ax) * (1.0 - smoothstep(0.26, 0.298, ax))
+      * fwBand(y, 1.285, 1.445, 0.03, 0.028)
+      * capOrient * (1.0 - smoothstep(0.28, 0.56, nz));
+    float fib = fwStriate(ax + y * 0.35, z * 1.1 - y * 0.4, 142.0, 42.0);
+    fwAccumMuscle(uMuscles[7], m, fib, outAct, outEdge, outFiber);
+  }
+  // 8: triceps (posterior & inferior upper arm horseshoe)
+  {
+    float m = isArmZone * fwBand(ax, 0.225, 0.415, 0.035, 0.03) * max(smoothstep(0.08, -0.32, nz), smoothstep(-0.10, -0.50, ny));
+    float fib = fwStriate(ax, y * 1.3 - z * 0.8, 150.0, 44.0);
+    fwAccumMuscle(uMuscles[8], m, fib, outAct, outEdge, outFiber);
+  }
+  // 9: core_anterior (rectus abdominis with linea alba & horizontal tendinous inscriptions)
+  {
+    float abW = mix(0.056, 0.085, smoothstep(0.92, 1.15, y));
+    float lineaAlba = smoothstep(0.004, 0.015, ax);
+    float tendBands = 0.72 + 0.28 * smoothstep(-0.55, 0.25, sin((y - 0.945) * 78.0));
+    float m = isTorso * fwBand(y, 0.925, 1.205, 0.028, 0.025)
+      * lineaAlba * (1.0 - smoothstep(abW - 0.015, abW + 0.018, ax))
+      * smoothstep(0.30, 0.60, nz) * tendBands;
+    float fib = fwStriate(y, ax, 146.0, 42.0);
+    fwAccumMuscle(uMuscles[9], m, fib, outAct, outEdge, outFiber);
+  }
+  // 10: core_obliques (external obliques & serratus flank)
+  {
+    float m = isTorso * fwBand(y, 0.94, 1.23, 0.03, 0.03)
+      * smoothstep(0.068, 0.095, ax)
+      * smoothstep(-0.30, 0.12, nz) * (1.0 - smoothstep(0.58, 0.82, nz));
+    float u = ax * 0.62 + y * 0.78;
+    float v = -ax * 0.78 + y * 0.62;
+    float fib = fwStriate(u, v, 132.0, 38.0);
+    fwAccumMuscle(uMuscles[10], m, fib, outAct, outEdge, outFiber);
+  }
+  // 11: lower_back_erectors (paired lumbar erector spinae columns)
+  {
+    float spinalGroove = smoothstep(0.006, 0.018, ax);
+    float m = isTorso * fwBand(y, 0.96, 1.195, 0.03, 0.03)
+      * spinalGroove * (1.0 - smoothstep(0.075, 0.108, ax))
+      * smoothstep(-0.22, -0.56, nz);
+    float fib = fwStriate(y, ax, 146.0, 44.0);
+    fwAccumMuscle(uMuscles[11], m, fib, outAct, outEdge, outFiber);
+  }
+  // 12: glutes (gluteus maximus & medius with gluteal cleft & subgluteal fold)
+  {
+    float cleft = smoothstep(0.006, 0.022, ax);
+    float m = (1.0 - smoothstep(0.165, 0.21, ax)) * fwBand(y, 0.765, 0.995, 0.032, 0.032)
+      * cleft * smoothstep(0.06, -0.32, nz);
+    float u = ax * 0.82 - y * 0.57;
+    float v = ax * 0.57 + y * 0.82;
+    float fib = fwStriate(u, v, 118.0, 34.0);
+    fwAccumMuscle(uMuscles[12], m, fib, outAct, outEdge, outFiber);
+  }
+  // 13: quads (rectus femoris, vastus lateralis & VMO teardrop above patella)
+  {
+    float kneeCut = 0.485 + 0.024 * (1.0 - smoothstep(0.035, 0.075, abs(ax - 0.085)));
+    float m = isLeg * fwBand(y, kneeCut, 0.875, 0.028, 0.032)
+      * smoothstep(0.020, 0.045, ax)
+      * max(smoothstep(0.02, 0.36, nz), smoothstep(0.24, 0.64, nx) * smoothstep(-0.28, 0.10, nz));
+    float fib = fwStriate(y, (ax - 0.085) + z * 0.35, 134.0, 40.0);
+    fwAccumMuscle(uMuscles[13], m, fib, outAct, outEdge, outFiber);
+  }
+  // 14: hamstrings (posterior thigh below gluteal fold to popliteal fossa)
+  {
+    float m = isLeg * fwBand(y, 0.495, 0.785, 0.028, 0.03)
+      * smoothstep(0.018, 0.045, ax)
+      * smoothstep(-0.10, -0.44, nz);
+    float fib = fwStriate(y, ax - 0.085, 132.0, 38.0);
+    fwAccumMuscle(uMuscles[14], m, fib, outAct, outEdge, outFiber);
+  }
+  // 15: hip_flexors_adductors (medial thigh & anterior hip flexor crease)
+  {
+    float adduct = isLeg * fwBand(y, 0.56, 0.86, 0.03, 0.03) * (1.0 - smoothstep(0.058, 0.085, ax)) * smoothstep(0.15, -0.35, nx);
+    float hipFlex = (1.0 - smoothstep(0.14, 0.18, ax)) * fwBand(y, 0.82, 0.94, 0.025, 0.025) * smoothstep(0.025, 0.055, ax) * smoothstep(0.22, 0.56, nz);
+    float m = max(adduct, hipFlex);
+    float fib = fwStriate(y, z * 1.1 + ax * 0.5, 138.0, 40.0);
+    fwAccumMuscle(uMuscles[15], m, fib, outAct, outEdge, outFiber);
+  }
+  // 16: calves_achilles (twin-head gastrocnemius tapering into Achilles tendon)
+  {
+    float calfW = mix(0.026, 0.065, smoothstep(0.14, 0.34, y));
+    float m = isLeg * fwBand(y, 0.135, 0.455, 0.045, 0.028)
+      * (1.0 - smoothstep(calfW, calfW + 0.035, abs(ax - 0.080)))
+      * smoothstep(-0.06, -0.40, nz);
+    float fib = fwStriate(y, (ax - 0.080) * 1.2, 145.0, 42.0);
+    fwAccumMuscle(uMuscles[16], m, fib, outAct, outEdge, outFiber);
+  }
+  // 17: tibialis_foot (anterior-lateral shin & foot dorsum)
+  {
+    float shin = isLeg * fwBand(y, 0.10, 0.435, 0.03, 0.025) * smoothstep(0.055, 0.085, ax) * smoothstep(0.12, 0.46, nz);
+    float foot = isLeg * (1.0 - smoothstep(0.06, 0.10, y)) * smoothstep(0.02, 0.35, ny);
+    float m = max(shin, foot * 0.85);
+    float fib = fwStriate(y, ax - 0.080, 150.0, 44.0);
+    fwAccumMuscle(uMuscles[17], m, fib, outAct, outEdge, outFiber);
+  }
+}
+`;
+
+const NON_MUSCLE_SLOT_RE = /(^|[_-])(hair|brow|brows|eyebrow|eyebrows|eye|eyes|eyewhite|eyepupil|iris|pupil|cornea|lash|lashes|eyelash|eyelashes|mouth|lip|lips|teeth|tongue|shoe|shoes|shoesole|sneaker|sneakers|sole|soles|sock|socks|lace|laces|accent|accents|trim|belt|watch|cap|hat)($|[_-])/i;
+const GARMENT_MUSCLE_SLOT_RE = /(^|[_-])(top|shirt|tank|singlet|shorts|short|pant|tight|legging|apparel|outfit|cloth)($|[_-])/i;
+
+export function classifyRigMaterialRole(matName = '', meshName = '') {
+  const combined = `${matName || ''} ${meshName || ''}`;
+  if (NON_MUSCLE_SLOT_RE.test(matName || '') || NON_MUSCLE_SLOT_RE.test(meshName || '')) {
+    return 'native';
+  }
+  if (GARMENT_MUSCLE_SLOT_RE.test(matName || '') || GARMENT_MUSCLE_SLOT_RE.test(meshName || '')) {
+    return 'garment';
+  }
+  if (/skin|body|flesh|head|torso|limb/i.test(combined)) {
+    return 'skin';
+  }
+  return 'skin';
+}
+
+function createAnatomicalMuscleMaterial(muscleUniforms, sourceMat = null, role = 'skin') {
+  const hasNamedSourceColor = Boolean(
+    sourceMat?.isMaterial &&
+    sourceMat.color &&
+    ((sourceMat.name && /^FW_/i.test(sourceMat.name)) || sourceMat.map),
+  );
+  const baseColor = hasNamedSourceColor
+    ? sourceMat.color.clone()
+    : new THREE.Color(role === 'garment' ? 0x3f6b5c : 0xdcc5b0); // Warm healthy sunlit base (never cold sad grey)
+  const baseRough = hasNamedSourceColor && typeof sourceMat.roughness === 'number'
+    ? sourceMat.roughness
+    : (role === 'garment' ? 0.72 : 0.48);
+  const baseMetal = hasNamedSourceColor && typeof sourceMat.metalness === 'number'
+    ? sourceMat.metalness
+    : 0.02;
+
+  const mat = new THREE.MeshStandardMaterial({
+    name: sourceMat?.name || `FW_Muscle_${role}`,
+    color: baseColor,
+    map: sourceMat?.map ?? null,
+    normalMap: sourceMat?.normalMap ?? null,
+    roughnessMap: sourceMat?.roughnessMap ?? null,
+    roughness: baseRough,
+    metalness: baseMetal,
+    envMapIntensity: role === 'garment' ? 0.78 : 0.88,
+  });
+
+  const isGarment = role === 'garment';
+  const aoStrength = isGarment ? 0.25 : 0.72;
+  const muscleOverlayScale = isGarment ? 0.88 : 1.0;
+
+  mat.customProgramCacheKey = () => `fw-anatomical-muscle-v3-${role}`;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uMuscles = muscleUniforms.uMuscles;
+    shader.uniforms.uMuscleOpacity = muscleUniforms.uMuscleOpacity;
+    shader.uniforms.uAoStrength = { value: aoStrength };
+    shader.uniforms.uMuscleOverlayScale = { value: muscleOverlayScale };
+
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\nvarying vec3 vBindPos;\nvarying vec3 vBindNorm;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvBindPos = position;\nvBindNorm = normalize(normal);`);
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\nuniform float uAoStrength;\nuniform float uMuscleOverlayScale;\n${MUSCLE_GLSL_HELPERS}`)
+      .replace('#include <color_fragment>', /* glsl */ `
+        #include <color_fragment>
+        vec3 fwN = normalize(vBindNorm);
+        float fwAct = 0.0;
+        float fwFiber = 0.5;
+        float fwEdge = 0.0;
+        fwEvalMuscles(vBindPos, fwN, fwAct, fwFiber, fwEdge);
+        float fwAO = mix(1.0, fwSculptAO(vBindPos, fwN), uAoStrength);
+        vec3 fwBase = diffuseColor.rgb * fwAO;
+        // Anatomical fascia/tendon rim & vivid striated crimson-coral muscle palette in LINEAR RGB
+        vec3 fwTendon = vec3(0.560, 0.305, 0.245);
+        float fwPrimaryMix = smoothstep(0.46, 0.74, fwAct);
+        // Secondary muscles: energetic warm terracotta-coral
+        vec3 fwSecDeep = vec3(0.370, 0.044, 0.020);
+        vec3 fwSecHi = vec3(0.820, 0.175, 0.082);
+        // Primary muscles: vivid striated vermilion-crimson
+        vec3 fwPriDeep = vec3(0.240, 0.010, 0.005);
+        vec3 fwPriHi = vec3(0.840, 0.062, 0.026);
+        vec3 fwMuscleDeep = mix(fwSecDeep, fwPriDeep, fwPrimaryMix);
+        vec3 fwMuscleHi = mix(fwSecHi, fwPriHi, fwPrimaryMix);
+        vec3 fwMuscleCol = mix(fwMuscleDeep, fwMuscleHi, fwFiber) * (0.88 + 0.12 * fwAO);
+        vec3 fwBlended = mix(fwTendon, fwMuscleCol, smoothstep(0.08, 0.42, fwEdge));
+        float fwCoverage = smoothstep(0.05, 0.44, fwEdge);
+        float fwStrength = clamp(0.48 + fwAct * 0.54, 0.0, 1.0) * smoothstep(0.04, 0.14, fwAct) * uMuscleOpacity * uMuscleOverlayScale;
+        float fwMask = fwCoverage * fwStrength;
+        diffuseColor.rgb = mix(fwBase, fwBlended, fwMask);
+      `)
+      .replace('#include <roughnessmap_fragment>', /* glsl */ `
+        #include <roughnessmap_fragment>
+        roughnessFactor = mix(roughnessFactor, 0.34 + 0.22 * (1.0 - fwFiber), fwMask);
+      `)
+      .replace('#include <emissivemap_fragment>', /* glsl */ `
+        #include <emissivemap_fragment>
+        totalEmissiveRadiance += vec3(0.048, 0.007, 0.003) * fwMask * fwPrimaryMix * (0.35 + 0.65 * fwFiber);
+      `);
+  };
+  return mat;
+}
+
+export function configureRigMaterials(rigRoot, muscleUniforms) {
+  const createdMaterials = [];
+  const matCache = new Map();
+
+  const adaptMaterial = (srcMat, meshName) => {
+    const matName = srcMat?.name || '';
+    const role = classifyRigMaterialRole(matName, meshName);
+    const cacheKey = `${role}::${srcMat?.uuid || matName || meshName}`;
+    if (matCache.has(cacheKey)) return matCache.get(cacheKey);
+
+    let outMat;
+    if (role === 'native' && srcMat?.isMaterial) {
+      outMat = srcMat.clone();
+      if ('envMapIntensity' in outMat) {
+        outMat.envMapIntensity = Math.max(outMat.envMapIntensity ?? 0.9, 0.92);
+      }
+    } else {
+      outMat = createAnatomicalMuscleMaterial(muscleUniforms, srcMat, role);
+    }
+    matCache.set(cacheKey, outMat);
+    createdMaterials.push(outMat);
+    return outMat;
+  };
+
+  rigRoot.traverse((obj) => {
+    if (!obj.isMesh) return;
+    obj.userData.isSharedRig = true;
+    if (Array.isArray(obj.material)) {
+      obj.material = obj.material.map((m) => adaptMaterial(m, obj.name));
+    } else {
+      obj.material = adaptMaterial(obj.material, obj.name);
+    }
+    obj.castShadow = true;
+    obj.receiveShadow = true;
+    obj.frustumCulled = false;
+  });
+
+  return createdMaterials;
+}
+
+// Continuous closed 3D flat elastic mini-band wrapped around BOTH posed thighs above the knees
+const THIGH_BAND_ARC_SEGS = 20;
+const THIGH_BAND_BRIDGE_SEGS = 4;
+const THIGH_BAND_RING_COUNT = (THIGH_BAND_ARC_SEGS + THIGH_BAND_BRIDGE_SEGS) * 2; // 48 stations
+
+export function computeThighMiniBandRing(cR, aR, cL, aL, rLat = 0.072, rFb = 0.078) {
+  const avgAxis = aR.clone().add(aL);
+  if (avgAxis.lengthSq() < 1e-6) avgAxis.copy(aR);
+  if (avgAxis.lengthSq() < 1e-6) avgAxis.set(0, -1, 0);
+  avgAxis.normalize();
+
+  const sep = cL.clone().sub(cR);
+  const lat = sep.clone().addScaledVector(avgAxis, -sep.dot(avgAxis));
+  if (lat.lengthSq() < 1e-6) {
+    const fbHint = Math.abs(avgAxis.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+    lat.copy(fbHint).addScaledVector(avgAxis, -fbHint.dot(avgAxis));
+  }
+  lat.normalize();
+  const fb = new THREE.Vector3().crossVectors(avgAxis, lat).normalize();
+
+  const buildThighFrame = (axis, outSign) => {
+    const a = axis.lengthSq() > 1e-6 ? axis.clone().normalize() : avgAxis.clone();
+    const f = fb.clone().addScaledVector(a, -fb.dot(a));
+    if (f.lengthSq() < 1e-6) {
+      f.crossVectors(a, lat);
+    }
+    f.normalize();
+    const out = new THREE.Vector3().crossVectors(f, a).normalize();
+    if (out.dot(lat) * outSign < 0) out.negate();
+    return { a, f, out };
+  };
+
+  const frR = buildThighFrame(aR, -1); // outer side of Right thigh (-lat)
+  const frL = buildThighFrame(aL, 1);  // outer side of Left thigh (+lat)
+  const ring = [];
+
+  // 1. Right thigh outer semicircle: posterior (-f) -> outer (+outR) -> anterior (+f)
+  for (let i = 0; i < THIGH_BAND_ARC_SEGS; i++) {
+    const theta = -Math.PI * 0.5 + (Math.PI * i) / (THIGH_BAND_ARC_SEGS - 1);
+    const ct = Math.cos(theta);
+    const st = Math.sin(theta);
+    const pt = cR.clone().addScaledVector(frR.out, rLat * ct).addScaledVector(frR.f, rFb * st);
+    const norm = frR.out.clone().multiplyScalar(ct / rLat).addScaledVector(frR.f, st / rFb).normalize();
+    ring.push({ pt, norm, axis: frR.a });
+  }
+
+  // 2. Anterior taut elastic strap: Right anterior -> Left anterior
+  const rAnt = cR.clone().addScaledVector(frR.f, rFb);
+  const lAnt = cL.clone().addScaledVector(frL.f, rFb);
+  for (let i = 1; i <= THIGH_BAND_BRIDGE_SEGS; i++) {
+    const u = i / (THIGH_BAND_BRIDGE_SEGS + 1);
+    const pt = rAnt.clone().lerp(lAnt, u);
+    const axis = frR.a.clone().lerp(frL.a, u).normalize();
+    const norm = frR.f.clone().lerp(frL.f, u).normalize();
+    ring.push({ pt, norm, axis });
+  }
+
+  // 3. Left thigh outer semicircle: anterior (+f) -> outer (+outL) -> posterior (-f)
+  for (let i = 0; i < THIGH_BAND_ARC_SEGS; i++) {
+    const theta = Math.PI * 0.5 - (Math.PI * i) / (THIGH_BAND_ARC_SEGS - 1);
+    const ct = Math.cos(theta);
+    const st = Math.sin(theta);
+    const pt = cL.clone().addScaledVector(frL.out, rLat * ct).addScaledVector(frL.f, rFb * st);
+    const norm = frL.out.clone().multiplyScalar(ct / rLat).addScaledVector(frL.f, st / rFb).normalize();
+    ring.push({ pt, norm, axis: frL.a });
+  }
+
+  // 4. Posterior taut elastic strap: Left posterior -> Right posterior
+  const lPost = cL.clone().addScaledVector(frL.f, -rFb);
+  const rPost = cR.clone().addScaledVector(frR.f, -rFb);
+  for (let i = 1; i <= THIGH_BAND_BRIDGE_SEGS; i++) {
+    const u = i / (THIGH_BAND_BRIDGE_SEGS + 1);
+    const pt = lPost.clone().lerp(rPost, u);
+    const axis = frL.a.clone().lerp(frR.a, u).normalize();
+    const norm = frL.f.clone().negate().lerp(frR.f.clone().negate(), u).normalize();
+    ring.push({ pt, norm, axis });
+  }
+
+  return ring;
+}
+
+function createThighMiniBandMesh(material) {
+  const N = THIGH_BAND_RING_COUNT;
+  // 4 faces around the rectangular ribbon cross-section (outer, inner, top rim, bottom rim),
+  // each face has 2 vertices per station -> 8*N vertices, 8*N triangles (24*N indices)
+  const positions = new Float32Array(N * 8 * 3);
+  const normals = new Float32Array(N * 8 * 3);
+  const indices = [];
+  for (let i = 0; i < N; i++) {
+    const ni = (i + 1) % N;
+    for (let f = 0; f < 4; f++) {
+      const a0 = (i * 4 + f) * 2;
+      const a1 = a0 + 1;
+      const b0 = (ni * 4 + f) * 2;
+      const b1 = b0 + 1;
+      indices.push(a0, b0, b1, a0, b1, a1);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setIndex(indices);
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.frustumCulled = false;
+  return mesh;
+}
+
+function updateThighMiniBandMesh(mesh, cR, aR, cL, aL, rLat, rFb, halfWidth = 0.032, thick = 0.0045) {
+  const ring = computeThighMiniBandRing(cR, aR, cL, aL, rLat, rFb);
+  const posAttr = mesh.geometry.attributes.position;
+  const normAttr = mesh.geometry.attributes.normal;
+  const pos = posAttr.array;
+  const nrm = normAttr.array;
+
+  for (let i = 0; i < ring.length; i++) {
+    const { pt, norm, axis } = ring[i];
+    const ax = axis.x * halfWidth, ay = axis.y * halfWidth, az = axis.z * halfWidth;
+    const tx = norm.x * thick, ty = norm.y * thick, tz = norm.z * thick;
+
+    // 4 corners: ib (inner-bottom), it (inner-top), ot (outer-top), ob (outer-bottom)
+    const ibx = pt.x - ax, iby = pt.y - ay, ibz = pt.z - az;
+    const itx = pt.x + ax, ity = pt.y + ay, itz = pt.z + az;
+    const otx = itx + tx, oty = ity + ty, otz = itz + tz;
+    const obx = ibx + tx, oby = iby + ty, obz = ibz + tz;
+
+    const writePair = (faceIdx, p0x, p0y, p0z, p1x, p1y, p1z, nx, ny, nz) => {
+      const o0 = ((i * 4 + faceIdx) * 2) * 3;
+      const o1 = o0 + 3;
+      pos[o0] = p0x; pos[o0 + 1] = p0y; pos[o0 + 2] = p0z;
+      pos[o1] = p1x; pos[o1 + 1] = p1y; pos[o1 + 2] = p1z;
+      nrm[o0] = nx; nrm[o0 + 1] = ny; nrm[o0 + 2] = nz;
+      nrm[o1] = nx; nrm[o1 + 1] = ny; nrm[o1 + 2] = nz;
+    };
+
+    // Face 0: outer (+norm)
+    writePair(0, obx, oby, obz, otx, oty, otz, norm.x, norm.y, norm.z);
+    // Face 1: inner (-norm)
+    writePair(1, itx, ity, itz, ibx, iby, ibz, -norm.x, -norm.y, -norm.z);
+    // Face 2: top rim (+axis)
+    writePair(2, otx, oty, otz, itx, ity, itz, axis.x, axis.y, axis.z);
+    // Face 3: bottom rim (-axis)
+    writePair(3, ibx, iby, ibz, obx, oby, obz, -axis.x, -axis.y, -axis.z);
+  }
+  posAttr.needsUpdate = true;
+  normAttr.needsUpdate = true;
+  mesh.geometry.computeBoundingSphere();
+}
+
 function createThreeRenderer(canvas, id, motion, options = {}) {
   const renderer3 = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
   renderer3.setSize(canvas.width, canvas.height, false);
   renderer3.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer3.outputColorSpace = THREE.SRGBColorSpace;
   renderer3.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer3.toneMappingExposure = 1.05;
+  renderer3.toneMappingExposure = 1.06;
   renderer3.shadowMap.enabled = true;
   renderer3.shadowMap.type = THREE.PCFSoftShadowMap;
 
   const scene3 = new THREE.Scene();
-  scene3.background = new THREE.Color(0xf8efe0);
+  const backdropTex = createStudioBackdropTexture();
+  scene3.background = backdropTex || new THREE.Color(0xf8f3e9);
+  const envRT = createStudioEnvironment(renderer3);
+  if (envRT) scene3.environment = envRT.texture;
 
   const cam = new THREE.PerspectiveCamera(36, canvas.width / canvas.height, 0.05, 50);
 
-  const hemi = new THREE.HemisphereLight(0xfff9ef, 0xd9cbb8, 1.15);
+  // Bright, uplifting sunlit daylight athletic studio 3-point lighting with warm floor bounce
+  const hemi = new THREE.HemisphereLight(0xfffaf2, 0xc9b89e, 0.72);
   scene3.add(hemi);
-  const key = new THREE.DirectionalLight(0xfff5e4, 1.8);
-  key.position.set(2.4, 4.2, 3.0);
+  const key = new THREE.DirectionalLight(0xfff6ea, 1.72);
+  key.position.set(2.4, 4.6, 3.0);
   key.castShadow = true;
-  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.mapSize.set(2048, 2048);
   key.shadow.camera.near = 0.5;
-  key.shadow.camera.far = 12;
-  const d = 2.2;
+  key.shadow.camera.far = 14;
+  key.shadow.bias = -0.0004;
+  key.shadow.normalBias = 0.018;
+  key.shadow.radius = 3.5;
+  const d = 2.4;
   key.shadow.camera.left = -d;
   key.shadow.camera.right = d;
   key.shadow.camera.top = d;
   key.shadow.camera.bottom = -d;
   scene3.add(key);
-  const fill = new THREE.DirectionalLight(0xd9ece6, 0.65);
-  fill.position.set(-2.5, 2.0, -2.0);
+  const fill = new THREE.DirectionalLight(0xebf5fc, 0.55);
+  fill.position.set(-2.8, 2.0, 2.0);
   scene3.add(fill);
+  const rim = new THREE.DirectionalLight(0xfffdf8, 0.95);
+  rim.position.set(-2.2, 3.2, -3.2);
+  scene3.add(rim);
 
-  // Materials
-  const mkMat = (hex, rough = 0.6, metal = 0.05) => new THREE.MeshStandardMaterial({ color: hex, roughness: rough, metalness: metal });
-  const matFloor = mkMat(0xd6ba96, 0.9, 0.0);
-  const matMat = mkMat(0xd1b38f, 0.85, 0.0);
-  const matWood = mkMat(0xc4996e, 0.65, 0.05);
-  const matRail = mkMat(0x7d6b57, 0.45, 0.2);
-  const matInk = mkMat(0x214236, 0.45, 0.15);
-  const matOrange = mkMat(0xbf5226, 0.4, 0.1);
-  const matSage = mkMat(0x618773, 0.45, 0.1);
-  const matWall = mkMat(0xe8d6bc, 0.85, 0.0);
+  // Studio-grade warm energetic PBR equipment materials
+  const mkMat = (hex, rough = 0.55, metal = 0.05, env = 1.0) =>
+    new THREE.MeshStandardMaterial({ color: hex, roughness: rough, metalness: metal, envMapIntensity: env });
+  const matMat = mkMat(0x3f6b5c, 0.84, 0.0, 0.60);        // Fieldwork pine-sage studio exercise mat
+  const matWood = mkMat(0xd9b88c, 0.58, 0.02, 0.80);      // Warm sanded beechwood Beastmaker & plyo box
+  const matRail = mkMat(0x4b555f, 0.38, 0.44, 1.05);      // Powder-coated steel frame
+  const matChrome = mkMat(0xc0c7ce, 0.22, 0.82, 1.25);    // Knurled satin steel bars/handles
+  const matInk = mkMat(0x2d343b, 0.64, 0.08, 0.82);       // Matte vulcanized rubber / bench pad
+  const matOrange = mkMat(0xe85334, 0.42, 0.06, 0.90);    // Signal coral active holds / accents
+  const matBand = new THREE.MeshStandardMaterial({
+    color: 0xe85334,
+    roughness: 0.58,
+    metalness: 0.02,
+    envMapIntensity: 0.82,
+    side: THREE.DoubleSide,
+  });
+  const matSage = mkMat(0x5d947b, 0.46, 0.06, 0.85);      // Secondary sage hold highlight
+  const matWall = mkMat(0xf0ece4, 0.86, 0.0, 0.58);       // Warm architectural sunlit studio wall
+  const matHandClay = mkMat(0xdcc5b0, 0.48, 0.02, 0.85);  // Warm sculptural tone for hands closeup
+
+  // Real-time 18-muscle anatomical shader uniforms
+  const initialMuscles = buildMuscleIntensityVector(id, {
+    difficultyScalePct: options?.difficultyScalePct ?? 0,
+    targetRpe: options?.targetRpe ?? null,
+  });
+  const muscleUniforms = {
+    uMuscles: { value: Array.from(initialMuscles.vector) },
+    uMuscleOpacity: { value: options?.showMuscles === false ? 0.0 : 1.0 },
+  };
+  let rigMaterials = [];
 
   const propsGroup = new THREE.Group();
   scene3.add(propsGroup);
@@ -2001,7 +3055,7 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
     const vb = new THREE.Vector3(b[0] * RIG_SCALE, b[1] * RIG_SCALE, b[2] * RIG_SCALE);
     const len = va.distanceTo(vb);
     if (len < 1e-4) return;
-    const m = new THREE.Mesh(new THREE.CylinderGeometry(r * RIG_SCALE, r * RIG_SCALE, len, 16), mat);
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r * RIG_SCALE, r * RIG_SCALE, len, 20), mat);
     m.position.copy(va).lerp(vb, 0.5);
     m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), vb.clone().sub(va).normalize());
     m.castShadow = true;
@@ -2009,76 +3063,140 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
     parent.add(m);
     return m;
   };
-  const placeCylBetween = (mesh, va, vb) => {
+  const placeFlatBandBetween = (mesh, va, vb, upHint = new THREE.Vector3(0, 1, 0)) => {
     const dir = vb.clone().sub(va);
     const len = dir.length();
     mesh.visible = len > 1e-4;
     if (!mesh.visible) return;
+    const yAxis = dir.divideScalar(len);
+    const zAxis = upHint.clone().addScaledVector(yAxis, -upHint.dot(yAxis));
+    if (zAxis.lengthSq() < 1e-5) {
+      const fb = Math.abs(yAxis.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+      zAxis.copy(fb).addScaledVector(yAxis, -fb.dot(yAxis));
+    }
+    zAxis.normalize();
+    const xAxis = new THREE.Vector3().crossVectors(yAxis, zAxis).normalize();
     mesh.position.copy(va).lerp(vb, 0.5);
     mesh.scale.set(1, len, 1);
-    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.divideScalar(len));
+    const m = new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis);
+    mesh.quaternion.setFromRotationMatrix(m);
   };
+  // Sculpted hex-rubber dumbbell with satin-chrome knurled handle & beveled hex bells
   const makeDumbbellGroup = () => {
     const g = new THREE.Group();
-    const handle = new THREE.Mesh(new THREE.CylinderGeometry(1.6 * RIG_SCALE, 1.6 * RIG_SCALE, 15 * RIG_SCALE, 14), matRail);
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(1.45 * RIG_SCALE, 1.45 * RIG_SCALE, 14.8 * RIG_SCALE, 18), matChrome);
     handle.rotation.z = Math.PI / 2;
     handle.castShadow = true;
     g.add(handle);
     for (const sx of [-7.0, 7.0]) {
-      const bell = new THREE.Mesh(new THREE.BoxGeometry(2.8 * RIG_SCALE * 2, 4.5 * RIG_SCALE * 2, 4.5 * RIG_SCALE * 2), matInk);
+      const sign = sx < 0 ? -1 : 1;
+      // Inner steel collar
+      const collar = new THREE.Mesh(new THREE.CylinderGeometry(2.1 * RIG_SCALE, 2.1 * RIG_SCALE, 1.0 * RIG_SCALE, 16), matChrome);
+      collar.rotation.z = Math.PI / 2;
+      collar.position.set((sx - sign * 3.1) * RIG_SCALE, 0, 0);
+      g.add(collar);
+      // Main 6-sided hex rubber prism
+      const bell = new THREE.Mesh(new THREE.CylinderGeometry(4.8 * RIG_SCALE, 4.8 * RIG_SCALE, 4.6 * RIG_SCALE, 6), matInk);
+      bell.rotation.z = Math.PI / 2;
       bell.position.set(sx * RIG_SCALE, 0, 0);
       bell.castShadow = true;
+      bell.receiveShadow = true;
       g.add(bell);
+      // Beveled outer hex cap
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(3.8 * RIG_SCALE, 4.8 * RIG_SCALE, 0.9 * RIG_SCALE, 6), matInk);
+      cap.rotation.z = sign > 0 ? -Math.PI / 2 : Math.PI / 2;
+      cap.position.set((sx + sign * 2.75) * RIG_SCALE, 0, 0);
+      cap.castShadow = true;
+      g.add(cap);
     }
     return g;
   };
+  // Recessed-rim Olympic bumper plate with satin steel hub & signal coral ring
   const makePlateGroup = () => {
     const g = new THREE.Group();
-    const disc = new THREE.Mesh(new THREE.CylinderGeometry(10.8 * RIG_SCALE, 10.8 * RIG_SCALE, 4.4 * RIG_SCALE, 24), matInk);
-    disc.castShadow = true;
-    g.add(disc);
-    const hub = new THREE.Mesh(new THREE.CylinderGeometry(3.2 * RIG_SCALE, 3.2 * RIG_SCALE, 5.2 * RIG_SCALE, 16), matOrange);
+    const outer = new THREE.Mesh(new THREE.CylinderGeometry(10.8 * RIG_SCALE, 10.8 * RIG_SCALE, 4.0 * RIG_SCALE, 32), matInk);
+    outer.castShadow = true;
+    outer.receiveShadow = true;
+    g.add(outer);
+    const rimTop = new THREE.Mesh(new THREE.TorusGeometry(9.6 * RIG_SCALE, 1.15 * RIG_SCALE, 12, 32), matInk);
+    rimTop.rotation.x = Math.PI / 2;
+    rimTop.position.y = 1.4 * RIG_SCALE;
+    g.add(rimTop);
+    const rimBot = rimTop.clone();
+    rimBot.position.y = -1.4 * RIG_SCALE;
+    g.add(rimBot);
+    const accentRing = new THREE.Mesh(new THREE.TorusGeometry(5.6 * RIG_SCALE, 0.35 * RIG_SCALE, 8, 28), matOrange);
+    accentRing.rotation.x = Math.PI / 2;
+    accentRing.position.y = 2.02 * RIG_SCALE;
+    g.add(accentRing);
+    const accentRing2 = accentRing.clone();
+    accentRing2.position.y = -2.02 * RIG_SCALE;
+    g.add(accentRing2);
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(3.1 * RIG_SCALE, 3.1 * RIG_SCALE, 4.4 * RIG_SCALE, 20), matChrome);
     hub.castShadow = true;
     g.add(hub);
     return g;
   };
+  // Sculpted cast-iron studio kettlebell with coral weight band & smooth grip horn
   const makeKettlebellGroup = () => {
     const g = new THREE.Group();
-    const bell = new THREE.Mesh(new THREE.SphereGeometry(6.8 * RIG_SCALE, 18, 14), matInk);
-    bell.position.set(0, -7.5 * RIG_SCALE, 0);
+    const bell = new THREE.Mesh(new THREE.SphereGeometry(6.7 * RIG_SCALE, 24, 18), matInk);
+    bell.position.set(0, -7.6 * RIG_SCALE, 0);
+    bell.scale.set(1.0, 0.96, 1.0);
     bell.castShadow = true;
+    bell.receiveShadow = true;
     g.add(bell);
-    const collar = new THREE.Mesh(new THREE.CylinderGeometry(2.6 * RIG_SCALE, 3.2 * RIG_SCALE, 2.2 * RIG_SCALE, 14), matOrange);
-    collar.position.set(0, -3.2 * RIG_SCALE, 0);
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(4.6 * RIG_SCALE, 4.9 * RIG_SCALE, 1.4 * RIG_SCALE, 24), matInk);
+    base.position.set(0, -13.4 * RIG_SCALE, 0);
+    base.castShadow = true;
+    g.add(base);
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(3.6 * RIG_SCALE, 0.65 * RIG_SCALE, 10, 24), matOrange);
+    collar.rotation.x = Math.PI / 2;
+    collar.position.set(0, -2.9 * RIG_SCALE, 0);
     g.add(collar);
-    const arch = new THREE.Mesh(new THREE.TorusGeometry(4.0 * RIG_SCALE, 1.3 * RIG_SCALE, 10, 18, Math.PI), matRail);
+    const arch = new THREE.Mesh(new THREE.TorusGeometry(4.1 * RIG_SCALE, 1.25 * RIG_SCALE, 14, 24, Math.PI), matRail);
     arch.position.set(0, -2.5 * RIG_SCALE, 0);
     arch.castShadow = true;
     g.add(arch);
     return g;
   };
 
+  // Seamless shadow-catcher studio floor + warm precision reticle ring
   if (!motion.fingers) {
-    const floor = new THREE.Mesh(new THREE.CylinderGeometry(1.55, 1.55, 0.08, 48), matFloor);
-    floor.position.set(motion.target[0] * RIG_SCALE, -0.04, 0);
-    floor.receiveShadow = true;
-    propsGroup.add(floor);
+    const shadowCatcher = new THREE.Mesh(
+      new THREE.CircleGeometry(2.8, 56),
+      new THREE.ShadowMaterial({ opacity: 0.14, color: 0x3b3024 }),
+    );
+    shadowCatcher.rotation.x = -Math.PI / 2;
+    shadowCatcher.position.set(motion.target[0] * RIG_SCALE, 0.0005, 0);
+    shadowCatcher.receiveShadow = true;
+    propsGroup.add(shadowCatcher);
+
+    const studioRing = new THREE.Mesh(
+      new THREE.RingGeometry(1.16, 1.178, 64),
+      new THREE.MeshBasicMaterial({ color: 0x8e9d8f, transparent: true, opacity: 0.22, side: THREE.DoubleSide }),
+    );
+    studioRing.rotation.x = -Math.PI / 2;
+    studioRing.position.set(motion.target[0] * RIG_SCALE, 0.001, 0);
+    propsGroup.add(studioRing);
   }
-  const hasMat = motion.surface === true || motion.surface === 'floor' || motion.surface === 'mat' || id === 'copenhagen-plank';
-  if (hasMat) addBox([0, -0.8, 0], [106, 0.75, 38], matMat);
+  const matSpec3D = getMatSpec(id, motion);
+  if (matSpec3D) addBox(matSpec3D.pos, matSpec3D.radii, matMat);
 
   const boardHoldMeshes = [];
   let copenhagenGroup = null;
   let wallLatMesh = null;
+  let bandPostGroup = null;
+  let bandAnchorCollar = null;
 
   if (pullups.has(id)) {
     const board = boardHangs.has(id);
     const y = board ? 139 : 145;
     for (const x of [-57, 57]) {
       addBox([x, y / 2, 9], [2.7, y / 2, 2.7], matRail);
-      addBox([x, 2, 9], [4, 2, 17], matRail);
+      addBox([x, 2, 9], [4, 2, 17], matInk);
     }
-    addCyl([-57, y, 9], [57, y, 9], 2.8, matInk);
+    addCyl([-57, y, 9], [57, y, 9], 2.5, matChrome);
     if (board) {
       addBox([0, 144, 9], [49, 11, 5.2], matWood);
       addBox([0, 137, 9], [40, 2, 4.5], matRail);
@@ -2096,8 +3214,8 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
   } else if (id === 'bar-dip') {
     for (const x of [-22, 22]) {
       addBox([x, 50, -26], [2.5, 50, 2.5], matRail);
-      addBox([x, 2, 0], [3.5, 2, 28], matRail);
-      addCyl([x, 100, -28], [x, 100, 28], 2.5, matInk);
+      addBox([x, 2, 0], [3.5, 2, 28], matInk);
+      addCyl([x, 100, -28], [x, 100, 28], 2.4, matChrome);
     }
     addBox([0, 2, -26], [22, 2, 2.5], matRail);
   } else if (id === 'bulgarian-split-squat' || id === 'high-step-up' || Object.hasOwn(PLYO_BOX_SPECS, id)) {
@@ -2134,16 +3252,21 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
     addCyl([34, 5.5, -14], [34, 5.5, 14], 5.2, matOrange);
   } else if (id === 'pallof-press') {
     addBox([18, 65, -48], [2.5, 65, 2.5], matRail);
-    addBox([18, 2, -48], [6, 2, 6], matRail);
+    addBox([18, 2, -48], [6, 2, 6], matInk);
+    bandAnchorCollar = addBox([18, 98, -48], [3.3, 1.6, 3.3], matBand);
   } else if (id === 'band-external-rotation') {
-    addBox([46, 60, 18], [2.5, 60, 2.5], matRail);
-    addBox([46, 2, 18], [6, 2, 6], matRail);
+    bandPostGroup = new THREE.Group();
+    propsGroup.add(bandPostGroup);
+    addBox([0, 60, 18], [2.5, 60, 2.5], matRail, null, bandPostGroup);
+    addBox([0, 2, 18], [6, 2, 6], matInk, null, bandPostGroup);
+    bandAnchorCollar = addBox([0, 86, 18], [3.3, 1.6, 3.3], matBand, null, bandPostGroup);
+    bandPostGroup.position.x = 46 * RIG_SCALE;
   } else if (id === 'pulley-lat-pulldown' || id === 'pulley-cable-row') {
     const pSpec = getPulleySpecs(id);
     for (const u of pSpec.uprights) addBox(u.pos, u.radii, matRail);
-    for (const b of pSpec.bases) addBox(b.pos, b.radii, matRail);
+    for (const b of pSpec.bases) addBox(b.pos, b.radii, matInk);
     if (pSpec.crossbar) addCyl(pSpec.crossbar.a, pSpec.crossbar.b, pSpec.crossbar.r, matRail);
-    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(pSpec.wheel.r * RIG_SCALE, pSpec.wheel.r * RIG_SCALE, pSpec.wheel.depth * RIG_SCALE, 18), matOrange);
+    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(pSpec.wheel.r * RIG_SCALE, pSpec.wheel.r * RIG_SCALE, pSpec.wheel.depth * RIG_SCALE, 20), matOrange);
     wheel.rotation.x = Math.PI / 2;
     wheel.position.set(pSpec.wheel.pos[0] * RIG_SCALE, pSpec.wheel.pos[1] * RIG_SCALE, pSpec.wheel.pos[2] * RIG_SCALE);
     propsGroup.add(wheel);
@@ -2157,16 +3280,27 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
   let dbPair = null;
   let kbGroup = null;
   let bandSegs = null;
+  let thighMiniBand = null;
+  let bandHandleLoop = null;
   let pulleyDyn = null;
+  const placeCylBetween = (mesh, va, vb) => {
+    const dir = vb.clone().sub(va);
+    const len = dir.length();
+    mesh.visible = len > 1e-4;
+    if (!mesh.visible) return;
+    mesh.position.copy(va).lerp(vb, 0.5);
+    mesh.scale.set(1, len, 1);
+    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.divideScalar(len));
+  };
 
   if (pinchDrills.has(id)) {
     dynProp = new THREE.Group();
-    const blockBody = new THREE.Mesh(new THREE.BoxGeometry(12 * RIG_SCALE, 17 * RIG_SCALE, 6.8 * RIG_SCALE), matOrange);
+    const blockBody = new THREE.Mesh(new THREE.BoxGeometry(12 * RIG_SCALE, 17 * RIG_SCALE, 6.8 * RIG_SCALE), matWood);
     blockBody.position.set(0, -8.5 * RIG_SCALE, 0);
     blockBody.castShadow = true;
     dynProp.add(blockBody);
-    const stripe = new THREE.Mesh(new THREE.BoxGeometry(6 * RIG_SCALE, 1.3 * RIG_SCALE, 0.6 * RIG_SCALE), matWood);
-    stripe.position.set(0, -12 * RIG_SCALE, 3.45 * RIG_SCALE);
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(6.5 * RIG_SCALE, 1.5 * RIG_SCALE, 7.0 * RIG_SCALE), matOrange);
+    stripe.position.set(0, -12 * RIG_SCALE, 0);
     dynProp.add(stripe);
     scene3.add(dynProp);
   } else if (id === 'plate-sit-up' || id === 'plate-goblet-squat' || id === 'plate-halo') {
@@ -2174,11 +3308,13 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
     scene3.add(dynProp);
   } else if (id === 'dumbbell-crunch') {
     dynProp = new THREE.Group();
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(4.4 * RIG_SCALE, 4.4 * RIG_SCALE, 24 * RIG_SCALE), matRail);
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(2.1 * RIG_SCALE, 2.1 * RIG_SCALE, 24 * RIG_SCALE, 16), matChrome);
+    bar.rotation.x = Math.PI / 2;
     bar.castShadow = true;
     dynProp.add(bar);
     for (const sz of [-10, 10]) {
-      const bell = new THREE.Mesh(new THREE.BoxGeometry(9.6 * RIG_SCALE, 9.6 * RIG_SCALE, 6.4 * RIG_SCALE), matInk);
+      const bell = new THREE.Mesh(new THREE.CylinderGeometry(5.2 * RIG_SCALE, 5.2 * RIG_SCALE, 6.2 * RIG_SCALE, 6), matInk);
+      bell.rotation.x = Math.PI / 2;
       bell.position.set(0, 0, sz * RIG_SCALE);
       bell.castShadow = true;
       dynProp.add(bell);
@@ -2190,19 +3326,29 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
   } else if (kbSet.has(id)) {
     kbGroup = makeKettlebellGroup();
     scene3.add(kbGroup);
-  } else if (id === 'band-row' || id === 'banded-glute-bridge' || id === 'banded-monster-walk' || id === 'pallof-press' || id === 'band-external-rotation') {
+  } else if (id === 'banded-glute-bridge' || id === 'banded-monster-walk') {
+    thighMiniBand = createThighMiniBandMesh(matBand);
+    scene3.add(thighMiniBand);
+  } else if (id === 'band-row' || id === 'pallof-press' || id === 'band-external-rotation') {
     const segCount = id === 'band-row' ? 3 : 1;
-    const rad = (id === 'banded-glute-bridge' || id === 'banded-monster-walk') ? 1.35 : 1.25;
+    const strapThick = 0.42 * RIG_SCALE;
+    const strapWidth = 2.6 * RIG_SCALE;
     bandSegs = Array.from({ length: segCount }, () => {
-      const m = new THREE.Mesh(new THREE.CylinderGeometry(rad * RIG_SCALE, rad * RIG_SCALE, 1, 10), matOrange);
+      const m = new THREE.Mesh(new THREE.BoxGeometry(strapThick, 1, strapWidth), matBand);
       m.castShadow = true;
+      m.receiveShadow = true;
       scene3.add(m);
       return m;
     });
+    if (id === 'band-external-rotation' || id === 'pallof-press') {
+      bandHandleLoop = new THREE.Mesh(new THREE.TorusGeometry(2.6 * RIG_SCALE, 0.55 * RIG_SCALE, 10, 22), matInk);
+      bandHandleLoop.castShadow = true;
+      scene3.add(bandHandleLoop);
+    }
   } else if (pulleySet.has(id)) {
-    const bar = new THREE.Mesh(new THREE.CylinderGeometry(1.6 * RIG_SCALE, 1.6 * RIG_SCALE, 1, 14), matInk);
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(1.55 * RIG_SCALE, 1.55 * RIG_SCALE, 1, 16), matChrome);
     bar.castShadow = true;
-    const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.7 * RIG_SCALE, 0.7 * RIG_SCALE, 1, 10), matRail);
+    const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.65 * RIG_SCALE, 0.65 * RIG_SCALE, 1, 10), matRail);
     scene3.add(bar, cable);
     pulleyDyn = { bar, cable };
   }
@@ -2210,8 +3356,8 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
   // Hands closeup group for forearm-release with pooled meshes & shared unit geometries
   const handsGroup = new THREE.Group();
   scene3.add(handsGroup);
-  const handSphereGeo = motion.fingers ? new THREE.SphereGeometry(1, 12, 10) : null;
-  const handCylGeo = motion.fingers ? new THREE.CylinderGeometry(1, 1, 1, 12) : null;
+  const handSphereGeo = motion.fingers ? new THREE.SphereGeometry(1, 14, 12) : null;
+  const handCylGeo = motion.fingers ? new THREE.CylinderGeometry(1, 1, 1, 14) : null;
   const handSpherePool = [];
   const handCylPool = [];
   const UP_AXIS = new THREE.Vector3(0, 1, 0);
@@ -2281,19 +3427,20 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
         c.scale.set(rs, len, rs);
         c.quaternion.setFromUnitVectors(UP_AXIS, vb.sub(va).divideScalar(len));
       };
+      const activeForearmMat = muscleUniforms.uMuscleOpacity.value > 0.5 ? matOrange : matHandClay;
       for (const [forearm, palm, ...fingers] of pose) {
-        putSeg(forearm[0], forearm[1], 7.5, matInk);
-        putSeg(palm[0], palm[1], 9.5, matInk);
-        putSphere(palm[0], 4.2, matOrange);
+        putSeg(forearm[0], forearm[1], 7.5, activeForearmMat);
+        putSeg(palm[0], palm[1], 9.5, matHandClay);
+        putSphere(palm[0], 4.2, activeForearmMat);
         for (const f of fingers) {
           for (let i = 0; i < f.length - 1; i++) {
-            putSeg(f[i], f[i + 1], 2.5, matInk);
-            putSphere(f[i + 1], 2.6, matInk);
+            putSeg(f[i], f[i + 1], 2.5, matHandClay);
+            putSphere(f[i + 1], 2.6, matHandClay);
           }
         }
         if (exId === 'wrist-extensor-curl' && fingers[2]?.length >= 3) {
           const c = scale(add(palm[1], add(fingers[2][1], fingers[2][2])), 1 / 3);
-          putSeg(add(c, [0, 0, -17]), add(c, [0, 0, 17]), 2.6, matRail);
+          putSeg(add(c, [0, 0, -17]), add(c, [0, 0, 17]), 2.4, matChrome);
           putSeg(add(c, [0, 0, -19]), add(c, [0, 0, -13]), 5.2, matInk);
           putSeg(add(c, [0, 0, 13]), add(c, [0, 0, 19]), 5.2, matInk);
         }
@@ -2359,6 +3506,9 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
           kbGroup.position.copy(gripMid);
           const outDir = new THREE.Vector3(-0.3, 1, 0).normalize();
           kbGroup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), outDir);
+        } else if (exId === 'kb-rdl') {
+          kbGroup.position.copy(gripMid);
+          kbGroup.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2);
         } else {
           kbGroup.position.copy(gripMid);
           const outDir = gripMid.clone().sub(shMid);
@@ -2368,21 +3518,70 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
         }
       }
 
+      if (thighMiniBand) {
+        const upR = new THREE.Vector3(), knR = new THREE.Vector3();
+        const upL = new THREE.Vector3(), knL = new THREE.Vector3();
+        if (rigData?.bones?.['mixamorig:RightUpLeg'] && rigData?.bones?.['mixamorig:RightLeg'] &&
+            rigData?.bones?.['mixamorig:LeftUpLeg'] && rigData?.bones?.['mixamorig:LeftLeg']) {
+          rigData.bones['mixamorig:RightUpLeg'].getWorldPosition(upR);
+          rigData.bones['mixamorig:RightLeg'].getWorldPosition(knR);
+          rigData.bones['mixamorig:LeftUpLeg'].getWorldPosition(upL);
+          rigData.bones['mixamorig:LeftLeg'].getWorldPosition(knL);
+        } else {
+          upR.copy(ptV(pose[1][0])); knR.copy(ptV(pose[1][1]));
+          upL.copy(ptV(pose[3][0])); knL.copy(ptV(pose[3][1]));
+        }
+        const cR = upR.clone().lerp(knR, 0.74);
+        const cL = upL.clone().lerp(knL, 0.74);
+        const aR = knR.clone().sub(upR).normalize();
+        const aL = knL.clone().sub(upL).normalize();
+        const rLat = (rigData?.metrics?.thighBandRLat ?? 0.066) + 0.007;
+        const rFb = (rigData?.metrics?.thighBandRFb ?? 0.072) + 0.007;
+        updateThighMiniBandMesh(thighMiniBand, cR, aR, cL, aL, rLat, rFb);
+      }
+
       if (bandSegs) {
         if (exId === 'band-row') {
-          const ancR = ptV(pose[1][2]).lerp(ptV(pose[1][3]), 0.55).add(new THREE.Vector3(RIG_SCALE, 0, 0));
-          const ancL = ptV(pose[3][2]).lerp(ptV(pose[3][3]), 0.55).add(new THREE.Vector3(RIG_SCALE, 0, 0));
-          placeCylBetween(bandSegs[0], gripR, ancR);
-          placeCylBetween(bandSegs[1], ancR, ancL);
-          placeCylBetween(bandSegs[2], ancL, gripL);
-        } else if (exId === 'banded-glute-bridge' || exId === 'banded-monster-walk') {
-          const kneeR = ptV(pose[1][0]).lerp(ptV(pose[1][1]), 0.8);
-          const kneeL = ptV(pose[3][0]).lerp(ptV(pose[3][1]), 0.8);
-          placeCylBetween(bandSegs[0], kneeR, kneeL);
+          let ancR, ancL;
+          if (rigData?.bones?.['mixamorig:RightFoot'] && rigData?.bones?.['mixamorig:RightToeBase'] &&
+              rigData?.bones?.['mixamorig:LeftFoot'] && rigData?.bones?.['mixamorig:LeftToeBase']) {
+            const rf = new THREE.Vector3(), rt = new THREE.Vector3();
+            const lf = new THREE.Vector3(), lt = new THREE.Vector3();
+            rigData.bones['mixamorig:RightFoot'].getWorldPosition(rf);
+            rigData.bones['mixamorig:RightToeBase'].getWorldPosition(rt);
+            rigData.bones['mixamorig:LeftFoot'].getWorldPosition(lf);
+            rigData.bones['mixamorig:LeftToeBase'].getWorldPosition(lt);
+            ancR = rf.clone().lerp(rt, 0.65).add(new THREE.Vector3(3.0 * RIG_SCALE, -1.0 * RIG_SCALE, 0));
+            ancL = lf.clone().lerp(lt, 0.65).add(new THREE.Vector3(3.0 * RIG_SCALE, -1.0 * RIG_SCALE, 0));
+          } else {
+            ancR = ptV(pose[1][2]).lerp(ptV(pose[1][3]), 0.55).add(new THREE.Vector3(RIG_SCALE, 0, 0));
+            ancL = ptV(pose[3][2]).lerp(ptV(pose[3][3]), 0.55).add(new THREE.Vector3(RIG_SCALE, 0, 0));
+          }
+          placeFlatBandBetween(bandSegs[0], gripR, ancR);
+          placeFlatBandBetween(bandSegs[1], ancR, ancL);
+          placeFlatBandBetween(bandSegs[2], ancL, gripL);
         } else if (exId === 'pallof-press') {
-          placeCylBetween(bandSegs[0], new THREE.Vector3(18 * RIG_SCALE, 106.6 * RIG_SCALE, -45.5 * RIG_SCALE), gripMid);
+          const anchorY = gripMid.y;
+          if (bandAnchorCollar) bandAnchorCollar.position.y = anchorY;
+          const anchorPt = new THREE.Vector3(18 * RIG_SCALE, anchorY, -45.5 * RIG_SCALE);
+          placeFlatBandBetween(bandSegs[0], anchorPt, gripMid);
+          if (bandHandleLoop) {
+            bandHandleLoop.position.copy(gripMid);
+            bandHandleLoop.rotation.set(0, Math.PI / 2, 0);
+          }
         } else if (exId === 'band-external-rotation') {
-          placeCylBetween(bandSegs[0], new THREE.Vector3(43.5 * RIG_SCALE, 90 * RIG_SCALE, 18 * RIG_SCALE), gripR);
+          const useAlt = Boolean(alt);
+          const postX = useAlt ? -46 : 46;
+          const hookX = useAlt ? -43.5 : 43.5;
+          const activeGrip = useAlt ? gripL : gripR;
+          if (bandPostGroup) bandPostGroup.position.x = postX * RIG_SCALE;
+          if (bandAnchorCollar) bandAnchorCollar.position.y = activeGrip.y;
+          const anchorPt = new THREE.Vector3(hookX * RIG_SCALE, activeGrip.y, 18 * RIG_SCALE);
+          placeFlatBandBetween(bandSegs[0], anchorPt, activeGrip);
+          if (bandHandleLoop) {
+            bandHandleLoop.position.copy(activeGrip);
+            bandHandleLoop.rotation.set(0, 0, Math.PI / 2);
+          }
         }
       }
 
@@ -2410,13 +3609,7 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
     loadHumanRigTemplate(options?.assetBase ?? '').then((gltf) => {
       if (disposed) return;
       rigRoot = cloneSkinned(gltf.scene);
-      rigRoot.traverse((obj) => {
-        if (obj.isMesh) {
-          obj.castShadow = true;
-          obj.receiveShadow = true;
-          obj.frustumCulled = false;
-        }
-      });
+      rigMaterials = configureRigMaterials(rigRoot, muscleUniforms);
       scene3.add(rigRoot);
       rigData = captureMixamoRest(rigRoot);
       if (lastArgs) renderFrame(...lastArgs);
@@ -2425,15 +3618,32 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
 
   return {
     draw: renderFrame,
+    setMusclesVisible(visible) {
+      muscleUniforms.uMuscleOpacity.value = visible ? 1.0 : 0.0;
+      if (lastArgs) renderFrame(...lastArgs);
+    },
+    getMusclesVisible() {
+      return muscleUniforms.uMuscleOpacity.value > 0.5;
+    },
+    setMuscleIntensity(exId, opts = {}) {
+      const next = buildMuscleIntensityVector(exId, opts);
+      muscleUniforms.uMuscles.value = Array.from(next.vector);
+      if (lastArgs) renderFrame(...lastArgs);
+    },
     dispose() {
       disposed = true;
       scene3.traverse((obj) => {
-        if (obj.geometry) obj.geometry.dispose?.();
-        if (obj.material) {
+        if (obj.geometry && !obj.userData?.isSharedRig) obj.geometry.dispose?.();
+        if (obj.material && !obj.userData?.isSharedRig) {
           if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose?.());
           else obj.material.dispose?.();
         }
       });
+      for (const m of rigMaterials) m.dispose?.();
+      rigMaterials = [];
+      matBand.dispose?.();
+      backdropTex?.dispose?.();
+      envRT?.dispose?.();
       handSphereGeo?.dispose?.();
       handCylGeo?.dispose?.();
       renderer3.dispose();
@@ -2617,6 +3827,17 @@ function mountMotion3D(container, id, motion, options = {}) {
   for (const [, text, label, dx, dy] of directions) button(orbit, text, label, () => rotate(dx, dy));
   button(controls, 'Reset view', null, () => { yaw = initialYaw; pitch = initialPitch; draw(); });
   const playback = button(controls, 'Pause', null, () => setPaused(!paused));
+  if (typeof scene.setMusclesVisible === 'function') {
+    let musclesOn = options?.showMuscles !== false;
+    const muscleBtn = button(controls, 'Muscles', 'Toggle 3D muscle highlights', () => {
+      musclesOn = !musclesOn;
+      scene.setMusclesVisible(musclesOn);
+      muscleBtn.classList?.toggle?.('on', musclesOn);
+      muscleBtn.setAttribute('aria-pressed', String(musclesOn));
+    });
+    muscleBtn.classList?.toggle?.('on', musclesOn);
+    muscleBtn.setAttribute('aria-pressed', String(musclesOn));
+  }
   on(canvas, 'keydown', event => {
     const direction = directions.find(([key]) => key === event.key);
     if (!direction) return;
@@ -2690,11 +3911,21 @@ function mountMotion3D(container, id, motion, options = {}) {
     draw();
   };
   cleanup.getOrbit = () => ({ yaw, pitch });
+  if (typeof scene.setMusclesVisible === 'function') {
+    cleanup.setMusclesVisible = (val) => {
+      if (!disposed) scene.setMusclesVisible(Boolean(val));
+    };
+  }
+  if (typeof scene.setMuscleIntensity === 'function') {
+    cleanup.setMuscleIntensity = (exId, opts) => {
+      if (!disposed) scene.setMuscleIntensity(exId, opts);
+    };
+  }
   return cleanup;
 }
 
-export function mountDemo3D(container, id) {
-  return mountMotion3D(container, id, demoMotion3D(id));
+export function mountDemo3D(container, id, options = {}) {
+  return mountMotion3D(container, id, demoMotion3D(id), options);
 }
 
 export function mountCustomMotion3D(container, motionData, options = {}) {
