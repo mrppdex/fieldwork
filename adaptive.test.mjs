@@ -40,7 +40,7 @@ const motionIds = readFileSync(new URL('./motion-ids.txt', import.meta.url), 'ut
 test('every motion-ids.txt exercise is profiled and all swap/regression/progression targets are valid and non-aggravating', () => {
   const catalogIds = getExerciseCatalog().map(e => e.id).sort();
   assert.deepEqual(catalogIds, [...motionIds, ...__EXTRA_IDS].sort());
-  assert.equal(catalogIds.length, 149 + __EXTRA);
+  assert.equal(catalogIds.length, 150 + __EXTRA);
 
   const profileIds = Object.keys(EXERCISE_PROFILES).sort();
   assert.deepEqual(profileIds, [...motionIds, ...__EXTRA_IDS].sort());

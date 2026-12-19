@@ -223,7 +223,7 @@ test("effort changes neither recovery nor protected handstand practice", () => {
 test("finger sessions follow the chosen Beastmaker workout and keep their prescribed rest", () => {
   const gear = equipment.map(({ id }) => id);
   const hangIds = new Set([
-    "bm-ramp-hang", "bm-max-hang", "bm-density-hang", "bm-repeaters", "bm-min-edge", "bm-pocket",
+    "bm-ramp-hang", "bm-max-hang", "bm-rfd-pull", "bm-density-hang", "bm-repeaters", "bm-min-edge", "bm-pocket",
     "bm-3f-drag", "bm-sloper-hang", "bm-front2-pocket", "bm-back2-pocket",
     "bm-shallow-pocket", "bm-center-edge", "bm-offset-hang", "bm-one-arm-hang", "bm-mono-hang",
   ]);
@@ -275,6 +275,14 @@ test("finger sessions follow the chosen Beastmaker workout and keep their prescr
   assert.ok(eliteE.some(e => e.id === "bm-one-arm-hang") && eliteE.some(e => e.id === "bm-mono-hang"));
   const lowE = buildSession("fingers", 45, ["bm1000"], "floor", "classic", "standard", "e", "6a")[1].exercises;
   assert.ok(lowE.some(e => e.id === "bm-offset-hang") && !lowE.some(e => e.id === "bm-mono-hang"));
+
+  // Workout K (Explosive RFD & snap pulls) includes bm-rfd-pull with 3s repeater intervals
+  const rfdWork = buildSession("fingers", 45, ["bm2000"], "steps", "classic", "standard", "k", "7b")[1];
+  const rfdEx = rfdWork.exercises.find(e => e.id === "bm-rfd-pull");
+  assert.ok(rfdEx, "expected bm-rfd-pull in workout k");
+  assert.equal(rfdEx.intervals?.mode, "repeater");
+  assert.equal(rfdEx.intervals?.workSec, 3);
+  assert.equal(rfdEx.intervals?.reps, 3);
 
   // Loads come from the workout, not the session effort.
   const schedule = b => b.exercises.map(e => [e.id, e.dose]);
@@ -401,7 +409,7 @@ test("getExerciseCatalog and getExerciseById expose every movement in motion-ids
     .sort();
   const catalog = getExerciseCatalog();
   assert.deepEqual(catalog.map((e) => e.id).sort(), expected);
-  assert.equal(catalog.length, 149 + __EXTRA);
+  assert.equal(catalog.length, 150 + __EXTRA);
   for (const item of catalog) {
     assert.ok(item.name && item.cue && item.gear);
     const lookedUp = getExerciseById(item.id);
@@ -734,7 +742,7 @@ test("all pinch training exercises mark bothSides: true and intervals.perSide: t
 
 test("catalog and built session exercises carry full exercise metadata without clobbering existing fields", () => {
   const catalog = getExerciseCatalog();
-  assert.equal(catalog.length, 149 + __EXTRA);
+  assert.equal(catalog.length, 150 + __EXTRA);
   const requiredFields = [
     "difficulty",
     "skillComplexity",

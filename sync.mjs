@@ -401,6 +401,62 @@ export function createFieldworkSyncBridge({
     await refreshCrossAppContext().catch(() => {});
   }
 
+  async function mcpTokenFetch(path, options = {}) {
+    const headers = {
+      ...(options.body ? { "content-type": "application/json" } : {}),
+      ...(options.headers || {}),
+    };
+    const res = await fetch(path, {
+      credentials: "same-origin",
+      ...options,
+      headers,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || data?.message || `MCP token request failed (${res.status}).`);
+    }
+    return data;
+  }
+
+  async function listMcpTokens() {
+    if (!getStatus().user) {
+      return { tokens: [], endpoints: null };
+    }
+    if (typeof sdk?.listMcpTokens === "function") {
+      return await sdk.listMcpTokens();
+    }
+    return await mcpTokenFetch("/api/sync/mcp-tokens", { method: "GET" });
+  }
+
+  async function createMcpToken(input = {}) {
+    if (!getStatus().user) {
+      throw new Error("Sign in to create an MCP access key.");
+    }
+    if (typeof sdk?.createMcpToken === "function") {
+      return await sdk.createMcpToken(input);
+    }
+    return await mcpTokenFetch("/api/sync/mcp-tokens", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async function revokeMcpToken(id) {
+    if (!getStatus().user) {
+      throw new Error("Sign in to revoke an MCP access key.");
+    }
+    const cleanId = String(id || "").trim();
+    if (!cleanId) {
+      throw new Error("Missing MCP access key ID.");
+    }
+    if (typeof sdk?.revokeMcpToken === "function") {
+      return await sdk.revokeMcpToken(cleanId);
+    }
+    return await mcpTokenFetch(`/api/sync/mcp-tokens/${encodeURIComponent(cleanId)}`, {
+      method: "DELETE",
+    });
+  }
+
   return {
     init,
     retryInit: () => init({ forceRetry: true }),
@@ -422,5 +478,8 @@ export function createFieldworkSyncBridge({
     refreshCrossAppContext,
     getCachedCrossApp: readCachedCrossApp,
     getOrchestratedSchedule: () => readLocalState?.()?.adaptive?.orchestratedSchedule || {},
+    listMcpTokens,
+    createMcpToken,
+    revokeMcpToken,
   };
 }

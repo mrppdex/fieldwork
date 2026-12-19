@@ -3644,6 +3644,56 @@ dialog[open]::backdrop {
   flex-direction: column;
   gap: 14px;
 }
+.coach-panel.is-collapsed {
+  padding: 12px 18px;
+  gap: 0;
+}
+.coach-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.coach-panel-body[hidden] {
+  display: none;
+}
+.coach-panel-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+.coach-panel-chevron {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+.mcp-session-desc {
+  margin: 6px 0 0;
+  color: var(--ink-soft);
+  max-width: 68ch;
+}
+.mcp-rest-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
 .coach-panel-head {
   display: flex;
   align-items: center;
@@ -4457,6 +4507,58 @@ dialog[open]::backdrop {
   gap: 6px;
   flex-wrap: wrap;
 }
+.mcp-token-create-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+@media (max-width: 560px) {
+  .mcp-token-create-form {
+    grid-template-columns: 1fr;
+  }
+}
+.mcp-token-reveal {
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.25));
+  background: var(--surface, rgba(0, 0, 0, 0.14));
+}
+.mcp-token-value {
+  display: block;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8rem;
+  word-break: break-all;
+  user-select: all;
+}
+.mcp-token-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mcp-token-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
+}
+.mcp-token-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
 /* ==========================================================================
    Difficulty Scrubber, SZTAB Banner, Metadata Chips & Science Dashboards
    ========================================================================== */
@@ -4992,4 +5094,62 @@ dialog[open]::backdrop {
   align-items: center;
   gap: 6px;
   margin-bottom: 4px;
+}
+
+.coach-blocks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+.coach-block-card {
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.22));
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: var(--surface-2, rgba(128, 128, 128, 0.04));
+}
+.coach-block-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.coach-block-exercises {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.coach-block-ex-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.88rem;
+}
+.player-round-ticks {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+.round-tick {
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.25));
+  color: var(--ink-soft);
+}
+.round-tick.active {
+  border-color: var(--accent, #2e8b57);
+  color: var(--ink);
+}
+.round-tick.done {
+  background: color-mix(in srgb, var(--accent, #2e8b57) 14%, transparent);
+  border-color: var(--accent, #2e8b57);
+  color: var(--ink);
 }

@@ -192,7 +192,9 @@ export function normalizeFieldworkSessionToLoadEvent(session = {}, result = {}) 
   }
 
   const externalEventId = String(session.id || `fw-${occurredMs}-${plan}`);
-  const summary = `${durationMin}m Fieldwork ${plan} (RPE ${rpe}, lower ${lowerBodyLoad}/100, upper ${upperBodyLoad}/100${fingerLoad >= 30 ? `, fingers ${fingerLoad}/100` : ""})${result.autoDeloadTriggered ? " [auto-deload triggered]" : ""}`;
+  const plannedTitle = typeof session.title === "string" && session.title.trim() ? session.title.trim() : null;
+  const summaryLabel = plannedTitle || `Fieldwork ${plan}`;
+  const summary = `${durationMin}m ${summaryLabel} (RPE ${rpe}, lower ${lowerBodyLoad}/100, upper ${upperBodyLoad}/100${fingerLoad >= 30 ? `, fingers ${fingerLoad}/100` : ""})${result.autoDeloadTriggered ? " [auto-deload triggered]" : ""}`;
 
   return {
     sourceApp: "fieldwork",
@@ -221,6 +223,19 @@ export function normalizeFieldworkSessionToLoadEvent(session = {}, result = {}) 
     summary,
     metadata: {
       plan,
+      ...(plannedTitle ? { title: plannedTitle } : {}),
+      ...(typeof session.completionSource === "string" && session.completionSource.trim()
+        ? { completionSource: session.completionSource.trim() }
+        : {}),
+      ...(typeof session.plannedDate === "string" && session.plannedDate.trim()
+        ? { plannedDate: session.plannedDate.trim() }
+        : {}),
+      ...(typeof session.plannedSessionId === "string" && session.plannedSessionId.trim()
+        ? { plannedSessionId: session.plannedSessionId.trim() }
+        : {}),
+      ...(Array.isArray(session.blocksCompleted) && session.blocksCompleted.length > 0
+        ? { blocksCompleted: session.blocksCompleted }
+        : {}),
       rpeSource,
       ...(extractedSets.length > 0 ? { sets: extractedSets } : {}),
       variant: session.sessionVariant || "classic",

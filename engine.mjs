@@ -52,10 +52,11 @@ export const fingerWorkouts = [
   { id: 'h', tier: 'elite', name: 'H · Elite pocket & mono power (2F / 1F)', description: 'Elite pocket power: shallow 14 mm 2F pockets, single-finger monos, back-2 and front-2 pockets, and small 3F open drag.' },
   { id: 'i', tier: 'elite', name: 'I · Elite hard-edge 7:3 repeaters', description: 'High-output anaerobic capacity: 7:3 repeaters across 4F edges, bottom micro-edges, shallow 2F pockets, steep slopers, and 3F drag.' },
   { id: 'j', tier: 'elite', name: 'J · Elite sloper, offset & unilateral', description: 'Elite steep-wall compression & lock-off: one-arm hangs, offset low-edge/sloper hangs, 22°/45° slopers, micro-crimps, and pinch.' },
+  { id: 'k', name: 'K · Explosive RFD & snap pulls', description: 'Levernier & Laffaye style rapid force onset (0–200 ms): 3 s explosive snap pulls on 20 mm edges, 3F drag, slopers, and pockets with full rest.' },
 ];
 
 const hangDrills = new Set([
-  'board-hang', 'bm-ramp-hang', 'bm-max-hang', 'bm-density-hang', 'bm-repeaters', 'bm-min-edge', 'bm-pocket',
+  'board-hang', 'bm-ramp-hang', 'bm-max-hang', 'bm-rfd-pull', 'bm-density-hang', 'bm-repeaters', 'bm-min-edge', 'bm-pocket',
   'bm-3f-drag', 'bm-sloper-hang', 'bm-front2-pocket', 'bm-back2-pocket', 'bm-shallow-pocket',
   'bm-center-edge', 'bm-offset-hang', 'bm-one-arm-hang', 'bm-mono-hang',
 ]);
@@ -125,6 +126,18 @@ function fingerHoldMeta(stepId, board, grade, bwRef = 70) {
         edgeMm,
         intensityPct,
         ...pctLoad(intensityPct),
+        gradeRange: '6a–8c',
+      };
+    }
+    case 'bm-rfd-pull': {
+      const intensityPct = elite ? 85 : found ? 78 : 82;
+      return {
+        boardHoldKey: 'large-edge',
+        gripType: '4F Half-Crimp (Explosive RFD)',
+        holdName: is2000 ? 'BM2000 Upper 20 mm 4F Edges' : 'BM1000 Middle 20 mm 4F Edges',
+        edgeMm: 20,
+        intensityPct,
+        ...pctLoad(intensityPct, 0.92),
         gradeRange: '6a–8c',
       };
     }
@@ -309,6 +322,11 @@ export function getFingerHoldMeta(stepId, board = 'Beastmaker 1000', climbingGra
 }
 
 function hangWorkPerSet(step) {
+  if (step.rfd) {
+    const reps = step.reps || 3;
+    const repRest = step.repRest ?? 15;
+    return reps * (step.work + repRest);
+  }
   return step.repeater ? step.work : (step.bothSides ? 2 * step.work + 5 : step.work);
 }
 
@@ -333,11 +351,15 @@ function buildHangExerciseExtra(step, board, grade, bwRef = 70) {
       : meta.recommendedLoadPctBw < 0 ? `${meta.recommendedLoadPctBw}% BW assisted` : 'bodyweight')
     : '';
   const setupNote = step.setupSec ? ` (+${step.setupSec} s setup)` : '';
+  const rfdReps = step.reps || 3;
+  const rfdRepRest = step.repRest ?? 15;
   const dose = step.repeater
     ? `${step.sets} sets × ${Math.round(step.work / 10)} reps of 7 s on / 3 s off (${loadStr || '70–75% max'}). Rest ${step.rest} s between sets${setupNote}.`
-    : meta
-      ? `${step.sets} × ${step.work} s${step.bothSides ? ' per arm' : ''} · ${meta.gripType} (${loadStr}). Rest ${step.rest} s between sets${setupNote}.`
-      : `${step.sets} × ${step.work} s${step.bothSides ? ' per hand' : ''} heavy, effort 8/10. Rest ${step.rest} s between sets${setupNote}.`;
+    : step.rfd
+      ? `${step.sets} sets × ${rfdReps} explosive ${step.work} s snap pulls (${rfdRepRest} s off, ${loadStr || '80–85% max'}). Rest ${step.rest} s between sets${setupNote}.`
+      : meta
+        ? `${step.sets} × ${step.work} s${step.bothSides ? ' per arm' : ''} · ${meta.gripType} (${loadStr}). Rest ${step.rest} s between sets${setupNote}.`
+        : `${step.sets} × ${step.work} s${step.bothSides ? ' per hand' : ''} heavy, effort 8/10. Rest ${step.rest} s between sets${setupNote}.`;
   const intervals = step.repeater
     ? {
         mode: 'repeater',
@@ -348,15 +370,25 @@ function buildHangExerciseExtra(step, board, grade, bwRef = 70) {
         setRestSec: step.rest,
         perSide: Boolean(step.bothSides),
       }
-    : {
-        mode: 'hang',
-        workSec: step.work,
-        restSec: step.rest,
-        reps: 1,
-        sets: step.sets,
-        setRestSec: step.rest,
-        perSide: Boolean(step.bothSides),
-      };
+    : step.rfd
+      ? {
+          mode: 'repeater',
+          workSec: step.work,
+          restSec: rfdRepRest,
+          reps: rfdReps,
+          sets: step.sets,
+          setRestSec: step.rest,
+          perSide: Boolean(step.bothSides),
+        }
+      : {
+          mode: 'hang',
+          workSec: step.work,
+          restSec: step.rest,
+          reps: 1,
+          sets: step.sets,
+          setRestSec: step.rest,
+          perSide: Boolean(step.bothSides),
+        };
   return {
     ...(meta || {}),
     dose,
@@ -460,6 +492,14 @@ function buildFingerSteps(workoutId, grade) {
         { id: 'bm-min-edge', sets: 4, work: 10, rest: 180, intensityBoost: 5 },
         { id: 'bm-3f-drag', sets: 3, work: 10, rest: 150, intensityBoost: 5 },
         { id: 'pinch-lift', sets: 4, work: 8, rest: 120, pinch: true, bothSides: true },
+      ];
+    case 'k': // Explosive RFD & Snap Pulls (Levernier & Laffaye 0-200 ms)
+      return [
+        { id: 'bm-rfd-pull', sets: 4, work: 3, reps: 3, repRest: 15, rest: 120, rfd: true },
+        { id: 'bm-3f-drag', sets: 3, work: 3, reps: 3, repRest: 15, rest: 120, rfd: true },
+        { id: 'bm-sloper-hang', sets: 3, work: 3, reps: 3, repRest: 15, rest: 120, rfd: true },
+        { id: found ? 'bm-front2-pocket' : 'bm-center-edge', sets: 3, work: 3, reps: 3, repRest: 15, rest: 120, rfd: true },
+        { id: 'pinch-lift', sets: 3, work: 5, rest: 120, pinch: true, bothSides: true },
       ];
     case 'a':
     default: // Max Force & Recruitment (4 distinct holds + pinch)
@@ -790,6 +830,7 @@ const drills = {
   'board-hang': ['Feet-assisted board hang', 'Use a securely mounted board. Place one hand on each hold marked in the front-view guide. Keep feet on the floor or a stable platform, shoulders active and grip open-handed; no full crimp or added weight. Skip if you cannot keep it pain-free and foot-supported.', '3 × 5 s; start very light and keep the next two comfortably submaximal. Rest 90 s between hangs and recover for the rest of the slot.'],
   'bm-ramp-hang': ['Beastmaker ramp hang', 'Warm-up only: both feet on the floor taking most of your weight, open-handed on the marked 20 mm edge. Build smoothly to a half-crimp ramp and never to a max effort.', '3 × 10 s at 40%, 60% and 80% of your 10 s max. Rest 60 s between hangs.'],
   'bm-max-hang': ['Beastmaker max hang', '20 mm edge, half-crimp, shoulders active and elbows slightly bent. Step off before the fingers open, and keep the same load for the whole workout.', sets('10 s near-max hangs', 10, 180)],
+  'bm-rfd-pull': ['Beastmaker RFD snap pull', 'On a 20 mm half-crimp edge, pull as fast and hard as you can from a relaxed hang to peak force for 3 s, then step off cleanly. Keep shoulders packed and rest fully so every snap stays explosive.', sets('3 explosive 3 s snap pulls', 39, 120)],
   'bm-repeaters': ['Beastmaker 7:3 repeaters', 'Same edge and grip as your max hangs. Stay set for 7 s, release fully for 3 s, and end the set when a rep stops feeling controlled.', sets('6 reps of 7 s on / 3 s off', 60, 180)],
   'bm-min-edge': ['Beastmaker minimum-edge hang', 'Use the bottom-row small edges (10–12 mm on BM2000, 14–15 mm on BM1000) in a strict half-crimp. Keep shoulders packed and change either edge size or load, never both in one week.', sets('10 s minimum-edge hangs', 10, 180)],
   'bm-pocket': ['Middle-two pocket hang', 'Middle and ring finger in the middle-row two-finger pocket, thumb off, shoulders active. Step off immediately if the grip feels tweak-y.', sets('10 s middle-two pocket hangs', 10, 150)],
@@ -2105,13 +2146,16 @@ export function getExercisePrescription(id, slotSeconds = 180, board = 'Beastmak
     }
     const doseSpec = drills[id]?.[2];
     const isRepeater = id === 'bm-repeaters';
-    const work = isRepeater ? 60 : (doseSpec?.work ? doseSpec.effort : (id === 'bm-one-arm-hang' ? 7 : id === 'bm-mono-hang' ? 8 : id === 'bm-density-hang' ? 25 : 10));
-    const rest = doseSpec?.rest ?? (isRepeater ? 180 : 150);
+    const isRfd = id === 'bm-rfd-pull';
+    const work = isRepeater ? 60 : isRfd ? 3 : (doseSpec?.work ? doseSpec.effort : (id === 'bm-one-arm-hang' ? 7 : id === 'bm-mono-hang' ? 8 : id === 'bm-density-hang' ? 25 : 10));
+    const rest = isRfd ? 120 : (doseSpec?.rest ?? (isRepeater ? 180 : 150));
     const setsCount = isRepeater
       ? Math.max(3, Math.min(4, Math.floor(sec / 180) || 3))
-      : Math.max(3, Math.min(5, doseSpec?.count ? doseSpec.count(Math.max(360, sec)) : 3));
+      : isRfd
+        ? Math.max(3, Math.min(4, Math.floor(sec / 159) || 3))
+        : Math.max(3, Math.min(5, doseSpec?.count ? doseSpec.count(Math.max(360, sec)) : 3));
     return buildHangExerciseExtra(
-      { id, sets: setsCount, work, rest, repeater: isRepeater, bothSides: item.bothSides, seconds: sec },
+      { id, sets: setsCount, work, rest, repeater: isRepeater, ...(isRfd ? { rfd: true, reps: 3, repRest: 15 } : {}), bothSides: item.bothSides, seconds: sec },
       boardName,
       grade,
       bw,

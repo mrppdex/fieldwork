@@ -5228,7 +5228,7 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
 
       const totalCount = app.main.querySelectorAll('.library-grid .exercise-card').length;
       assert.equal(totalCount, getExerciseCatalog().length);
-      assert.equal(totalCount, 159);
+      assert.equal(totalCount, 160);
 
       const newMocapIds = [
         'tibialis-raise',
@@ -5442,6 +5442,274 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
       assert.equal(saved.orchestratedSchedule?.[todayIso]?.orchestratedBy, 'athlete');
     } finally {
       if (globalThis.window) globalThis.window.confirm = origConfirm;
+      app.cleanup();
+    }
+  });
+
+  it('collapses AI Coach pane by default, aligns #today to MCP plan even from bodyweight setup, and loads MCP day from #program', async () => {
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const tomorrow = new Date(now.getTime() + 86400000);
+    const tomorrowIso = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
+
+    const app = await bootAppHarness({
+      hash: '#today',
+      // Start in bodyweight mode with no equipment to prove MCP equipment exercises are never silently dropped
+      setup: { plan: 'cali', minutes: 30, sessionGearMode: 'bodyweight', gear: [] },
+      adaptiveState: {
+        profile: { equipment: [], climbingGrade: '7a' },
+        orchestratedSchedule: {
+          [todayIso]: {
+            date: todayIso,
+            planId: 'climb',
+            climbFocus: 'full',
+            minutes: 45,
+            targetRpe: 8,
+            origin: 'coach',
+            orchestratedBy: 'strength',
+            title: 'MCP Today Pull & Fingers',
+            description: 'Coach prescribed weighted pull-ups and 20mm max hangs.',
+            exerciseIds: ['strict-pull-up', 'bm-max-hang'],
+            exercisePrescriptions: [
+              { exerciseId: 'strict-pull-up', sets: 4, reps: 5, loadKg: 10, rirTarget: 2, blockName: 'Main' },
+              { exerciseId: 'bm-max-hang', sets: 4, holdSec: 10, loadKg: 12, rirTarget: 2, blockName: 'Main' },
+            ],
+          },
+          [tomorrowIso]: {
+            date: tomorrowIso,
+            planId: 'run',
+            minutes: 35,
+            targetRpe: 6,
+            origin: 'coach',
+            orchestratedBy: 'strength',
+            title: 'MCP Tomorrow Runner Strength',
+            exerciseIds: ['kb-goblet-squat', 'calf-raise'],
+          },
+        },
+      },
+    });
+    try {
+      // 1. AI Coach pane is collapsed by default
+      const coachPanel = app.main.querySelector('[data-coach-panel="home"]');
+      assert.ok(coachPanel, 'expected [data-coach-panel="home"]');
+      assert.ok(coachPanel.classList.contains('is-collapsed'), 'AI Coach panel should start collapsed');
+      const toggleBtn = coachPanel.querySelector('[data-action="toggle-coach-panel"]');
+      assert.equal(toggleBtn?.getAttribute('aria-expanded'), 'false');
+      const coachBody = coachPanel.querySelector('.coach-panel-body');
+      assert.ok(coachBody?.hasAttribute('hidden'), 'AI Coach body should be hidden when collapsed');
+
+      // Clicking toggle expands it
+      toggleBtn.click();
+      const expandedPanel = app.main.querySelector('[data-coach-panel="home"]');
+      assert.equal(expandedPanel.classList.contains('is-collapsed'), false);
+      assert.equal(expandedPanel.querySelector('[data-action="toggle-coach-panel"]')?.getAttribute('aria-expanded'), 'true');
+      assert.equal(expandedPanel.querySelector('.coach-panel-body')?.hasAttribute('hidden'), false);
+
+      // 2. Hero card displays MCP title, description, Target RPE, and ALL prescribed equipment exercises
+      const heroTitle = app.main.querySelector('.session-hero-title')?.textContent || '';
+      assert.match(heroTitle, /MCP Today Pull & Fingers/);
+      assert.match(app.main.textContent || '', /Coach prescribed weighted pull-ups and 20mm max hangs/);
+      assert.match(app.main.textContent || '', /Target RPE 8/);
+      const stationNames = [...app.main.querySelectorAll('.metro-node b')].map((el) => el.textContent || '');
+      assert.ok(stationNames.some((n) => /pull-up/i.test(n)), 'strict-pull-up must not be dropped');
+      assert.ok(stationNames.some((n) => /max hang/i.test(n)), 'bm-max-hang must not be dropped');
+
+      // 3. #program [data-load-day] for tomorrow loads tomorrow's MCP session into #today
+      app.setHash('#program');
+      const tomorrowLoadBtn = app.main.querySelector(`[data-load-day][data-load-date="${tomorrowIso}"]`);
+      if (tomorrowLoadBtn) {
+        tomorrowLoadBtn.click();
+        assert.match(app.main.querySelector('.session-hero-title')?.textContent || '', /MCP Tomorrow Runner Strength/);
+      }
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('plays coach blocks by round, records completedRounds on early finish, and links planned_session metadata', async () => {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: { plan: 'cali', minutes: 40, gear: ['bar'] },
+      adaptiveState: {
+        profile: { equipment: ['bar'], climbingGrade: '7a' },
+        orchestratedSchedule: {
+          [todayIso]: {
+            id: `fw-${todayIso}-blocks`,
+            date: todayIso,
+            planId: 'cali',
+            minutes: 40,
+            origin: 'coach',
+            orchestratedBy: 'mcp',
+            title: 'MCP Block Circuit',
+            blocks: [
+              {
+                id: 'blk-1',
+                name: 'Upper Block',
+                rounds: 3,
+                restSecBetweenRounds: 90,
+                exercises: [
+                  { exerciseId: 'pullup-weighted', reps: 6, rirTarget: 2 },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    });
+    try {
+      const todayText = app.main.textContent || '';
+      assert.match(todayText, /3 rounds · 90 s rest/);
+      assert.doesNotMatch(todayText, /Round 1 of 3/);
+
+      app.main.querySelector('[data-action="start"]')?.click();
+      assert.match(app.playerDialog.textContent || '', /Round 1 of 3/);
+      assert.match(app.playerDialog.textContent || '', /Round 1 ●/);
+
+      app.playerDialog.querySelector('[data-log-set]')?.click();
+      app.playerDialog.querySelector('[data-action="player-next"]')?.click();
+      assert.match(app.playerDialog.textContent || '', /Round 2 of 3/);
+
+      app.playerDialog.querySelector('[data-log-set]')?.click();
+      app.playerDialog.querySelector('[data-action="skip-block"]')?.click();
+      app.playerDialog.querySelector('[data-action="save-debrief"]')?.click();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+
+      const saved = JSON.parse(app.store.get('fieldwork.adaptive.v2') || '{}');
+      const sess = saved.sessions?.[0];
+      assert.ok(sess, 'expected saved session');
+      assert.equal(sess.completionSource, 'planned_session');
+      assert.equal(sess.plannedDate, todayIso);
+      assert.equal(sess.plannedSessionId, `fw-${todayIso}-blocks`);
+      assert.equal(sess.title, 'MCP Block Circuit');
+      assert.equal(sess.blocksCompleted?.[0]?.plannedRounds, 3);
+      assert.equal(sess.blocksCompleted?.[0]?.completedRounds, 2);
+      assert.equal(sess.exercises?.[0]?.sets?.length, 2, 'only 2 completed rounds should be recorded');
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('shows "/ side" on unilateral exercises and avoids repeating round count in overview (#93)', async () => {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: { plan: 'cali', minutes: 40, gear: ['band'] },
+      adaptiveState: {
+        version: 2,
+        profile: { equipment: ['band'], climbingGrade: '7a' },
+        orchestratedSchedule: {
+          [todayIso]: {
+            id: `fw-${todayIso}-unilateral`,
+            date: todayIso,
+            planId: 'cali',
+            minutes: 40,
+            origin: 'coach',
+            orchestratedBy: 'mcp',
+            title: 'Core, Hip Stability & Rotator Cuff',
+            blocks: [
+              {
+                id: 'blk-core',
+                name: 'Core & Hip Block',
+                rounds: 3,
+                restSecBetweenRounds: 60,
+                exercises: [
+                  { exerciseId: 'copenhagen-plank', holdSec: 20 },
+                  { exerciseId: 'pallof-press', name: 'Pallof Press', reps: 10, notes: '10 per side' },
+                  { exerciseId: 'dead-bug', reps: 8 },
+                  { exerciseId: 'side-plank', holdSec: 30 },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    });
+    try {
+      const blocksText = app.main.querySelector('.coach-blocks-list')?.textContent || '';
+      assert.match(blocksText, /3 rounds · 60 s rest/);
+      assert.doesNotMatch(blocksText, /Round 1 of 3/);
+      assert.match(blocksText, /20 s \/ side/);
+      assert.match(blocksText, /10 \/ side/);
+      assert.match(blocksText, /8 \/ side/);
+      assert.match(blocksText, /30 s \/ side/);
+
+      app.main.querySelector('[data-action="start"]')?.click();
+      assert.match(app.playerDialog.textContent || '', /Round 1 of 3/);
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  it('shows "total · alternating" for alternating bounds and preserves #93 per-side/bilateral labels (#94)', async () => {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const app = await bootAppHarness({
+      hash: '#today',
+      setup: { plan: 'cali', minutes: 40, gear: ['band', 'kettlebells'] },
+      adaptiveState: {
+        version: 2,
+        profile: { equipment: ['band', 'kettlebells'], climbingGrade: '7a' },
+        orchestratedSchedule: {
+          [todayIso]: {
+            id: `fw-${todayIso}-alternating`,
+            date: todayIso,
+            planId: 'cali',
+            minutes: 40,
+            origin: 'coach',
+            orchestratedBy: 'mcp',
+            title: 'Plyo, Stability & Conditioning',
+            blocks: [
+              {
+                id: 'blk-plyo',
+                name: 'Block B',
+                rounds: 3,
+                restSecBetweenRounds: 60,
+                exercises: [
+                  { exerciseId: 'alternate-leg-bound', reps: 6, restSec: 20, notes: '6 total contacts.' },
+                  { exerciseId: 'skater-bound', reps: 10 },
+                  { exerciseId: 'reverse-lunge', reps: 12, notes: '12 total reps' },
+                  { exerciseId: 'copenhagen-plank', holdSec: 20 },
+                  { exerciseId: 'pallof-press', name: 'Pallof Press', reps: 10, notes: '10 per side' },
+                  { exerciseId: 'dead-bug', reps: 8 },
+                  { exerciseId: 'side-plank', holdSec: 30 },
+                  { exerciseId: 'band-external-rotation', reps: 15 },
+                  { exerciseId: 'banded-glute-bridge', reps: 15 },
+                  { exerciseId: 'banded-monster-walk', reps: 15 },
+                  { exerciseId: 'bulgarian-split-squat', reps: 6, loadKg: 10, rirTarget: 2 },
+                  { exerciseId: 'kb-rdl', reps: 8 },
+                  { exerciseId: 'tibialis-raise', reps: 15 },
+                  { exerciseId: 'bent-knee-soleus-hold', holdSec: 45 },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    });
+    try {
+      const rows = [...app.main.querySelectorAll('.coach-block-ex-row')].map((el) => el.textContent.replace(/\s+/g, ' ').trim());
+      assert.ok(rows.some((r) => r.includes('Alternate-leg bound') && r.includes('6 total · alternating')));
+      assert.ok(!rows.some((r) => r.includes('Alternate-leg bound') && r.includes('/ side')));
+      assert.ok(rows.some((r) => r.includes('Explosive skater bound') && r.includes('10 total · alternating')));
+      assert.ok(rows.some((r) => r.includes('Reverse lunge') && r.includes('12 reps')));
+      assert.ok(!rows.some((r) => r.includes('Reverse lunge') && r.includes('/ side')));
+      assert.ok(rows.some((r) => r.includes('Copenhagen') && r.includes('20 s / side')));
+      assert.ok(rows.some((r) => r.includes('Pallof Press') && r.includes('10 / side')));
+      assert.ok(rows.some((r) => r.includes('Dead bug') && r.includes('8 / side')));
+      assert.ok(rows.some((r) => r.includes('Side plank') && r.includes('30 s / side')));
+      assert.ok(rows.some((r) => r.includes('Band external rotation') && r.includes('15 / side')));
+      assert.ok(rows.some((r) => r.includes('Banded glute bridge') && r.includes('15 reps')));
+      assert.ok(rows.some((r) => r.includes('Banded monster walk') && r.includes('15 reps')));
+      assert.ok(rows.some((r) => r.includes('Bulgarian split squat') && r.includes('6 / side · +10 kg · RIR 2')));
+      assert.ok(rows.some((r) => r.includes('Kettlebell Romanian deadlift') && r.includes('8 reps')));
+      assert.ok(rows.some((r) => r.includes('Tibialis raise') && r.includes('15 reps')));
+      assert.ok(rows.some((r) => r.includes('Bent-knee soleus hold') && r.includes('45s')));
+
+      app.main.querySelector('[data-action="start"]')?.click();
+      const playerText = app.playerDialog.textContent.replace(/\s+/g, ' ').trim();
+      assert.match(playerText, /6 TOTAL · ALTERNATING/);
+      assert.doesNotMatch(playerText, /REPS\/SIDE|Swap sides \(L \+ R\)/);
+    } finally {
       app.cleanup();
     }
   });

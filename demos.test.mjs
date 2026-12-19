@@ -143,7 +143,7 @@ test('boardGuideSVG highlights distinct holds across Beastmaker 1000 and 2000', 
 
 test('all Beastmaker and board-hang exercise IDs resolve in getBoardHoldSpec and boardGuideSVG', () => {
   const bmExerciseIds = ids.filter(id => id === 'board-hang' || id.startsWith('bm-'));
-  assert.equal(bmExerciseIds.length, 16, 'expected 16 Beastmaker / board-hang IDs');
+  assert.equal(bmExerciseIds.length, 17, 'expected 17 Beastmaker / board-hang IDs');
   assert.ok(bmExerciseIds.includes('bm-density-hang'));
 
   const expectedKeys = {
@@ -151,6 +151,7 @@ test('all Beastmaker and board-hang exercise IDs resolve in getBoardHoldSpec and
     'bm-ramp-hang': 'deep-edge',
     'bm-density-hang': 'deep-edge',
     'bm-max-hang': 'large-edge',
+    'bm-rfd-pull': 'large-edge',
     'bm-repeaters': 'large-edge',
     'bm-min-edge': 'small-edge',
     'bm-pocket': 'middle-two-pocket',
@@ -185,10 +186,10 @@ test('all Beastmaker and board-hang exercise IDs resolve in getBoardHoldSpec and
   }
 });
 
-test('all 159 2D demos match 3D alternate parity (incl. lateral-lunge & mocap overlay) and maintain proportional segment lengths <= 1.65x within viewBox', () => {
-  assert.equal(ids.length, 149);
+test('all 160 2D demos match 3D alternate parity (incl. lateral-lunge & mocap overlay) and maintain proportional segment lengths <= 1.65x within viewBox', () => {
+  assert.equal(ids.length, 150);
   assert.equal(mocapIds.length, 10);
-  assert.equal(allIds.length, 159);
+  assert.equal(allIds.length, 160);
   assert.ok(!ids.includes('dragon-flag-tuck'));
   for (const id of allIds) {
     const m2 = getDemoMotion(id);

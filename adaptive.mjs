@@ -177,6 +177,7 @@ const HANG_DRILL_IDS = new Set([
   'board-hang',
   'bm-ramp-hang',
   'bm-max-hang',
+  'bm-rfd-pull',
   'bm-density-hang',
   'bm-repeaters',
   'bm-min-edge',
@@ -194,6 +195,7 @@ const HANG_DRILL_IDS = new Set([
 
 const HEAVY_FINGER_IDS = new Set([
   'bm-max-hang',
+  'bm-rfd-pull',
   'bm-density-hang',
   'bm-repeaters',
   'bm-min-edge',
@@ -226,6 +228,7 @@ export const EXERCISE_PROFILES = {
   'board-hang': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows', 'shoulders'], unit: 'kg_hang', defaultHoldSec: 5, pctOfMax: 0.65, metabolicWeight: 0.7, gripAxis: 'half_crimp', regressions: ['forearm-release'], progressions: ['bm-density-hang', 'bm-max-hang'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', shoulders: 'dead-bug', wrists: 'prone-w-pull' } },
   'bm-ramp-hang': { pattern: 'grip', stressZones: ['fingers', 'wrists'], unit: 'kg_hang', defaultHoldSec: 10, pctOfMax: 0.6, metabolicWeight: 0.6, gripAxis: 'half_crimp', regressions: ['forearm-release'], progressions: ['bm-density-hang', 'bm-max-hang'], jointFriendlySwaps: { fingers: 'forearm-release', wrists: 'forearm-release' } },
   'bm-max-hang': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows', 'shoulders'], unit: 'kg_hang', defaultHoldSec: 10, pctOfMax: 0.92, metabolicWeight: 0.8, gripAxis: 'half_crimp', regressions: ['bm-density-hang', 'board-hang'], progressions: ['bm-min-edge'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull', shoulders: 'dead-bug' } },
+  'bm-rfd-pull': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows', 'shoulders'], unit: 'kg_hang', defaultHoldSec: 3, pctOfMax: 0.82, metabolicWeight: 0.75, gripAxis: 'half_crimp', regressions: ['bm-density-hang', 'board-hang'], progressions: ['bm-max-hang'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull', shoulders: 'dead-bug' } },
   'bm-density-hang': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows', 'shoulders'], unit: 'kg_hang', defaultHoldSec: 25, pctOfMax: 0.68, metabolicWeight: 0.9, gripAxis: 'half_crimp', regressions: ['board-hang', 'bm-ramp-hang'], progressions: ['bm-repeaters', 'bm-max-hang'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull', shoulders: 'dead-bug' } },
   'bm-repeaters': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows'], unit: 'kg_hang', defaultHoldSec: 60, pctOfMax: 0.72, metabolicWeight: 1.0, gripAxis: 'half_crimp', regressions: ['bm-density-hang', 'board-hang'], progressions: ['bm-max-hang'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull' } },
   'bm-min-edge': { pattern: 'grip', stressZones: ['fingers', 'wrists', 'elbows'], unit: 'kg_hang', defaultHoldSec: 10, pctOfMax: 0.85, metabolicWeight: 0.8, gripAxis: 'half_crimp', regressions: ['bm-max-hang', 'board-hang'], progressions: ['bm-one-arm-hang'], jointFriendlySwaps: { fingers: 'prone-w-pull', elbows: 'prone-w-pull', wrists: 'prone-w-pull' } },
@@ -737,6 +740,30 @@ function normalizeSessionEntry(entry, index = 0) {
   if (cv != null && cv >= 0) {
     normalized.conditioningVolume = Math.round(cv);
   }
+  if (typeof entry.completionSource === 'string' && entry.completionSource.trim()) {
+    normalized.completionSource = entry.completionSource.trim();
+  }
+  if (typeof entry.plannedDate === 'string' && entry.plannedDate.trim()) {
+    normalized.plannedDate = entry.plannedDate.trim();
+  }
+  if (typeof entry.plannedSessionId === 'string' && entry.plannedSessionId.trim()) {
+    normalized.plannedSessionId = entry.plannedSessionId.trim();
+  }
+  if (typeof entry.title === 'string' && entry.title.trim()) {
+    normalized.title = entry.title.trim();
+  }
+  if (Array.isArray(entry.blocksCompleted) && entry.blocksCompleted.length > 0) {
+    normalized.blocksCompleted = entry.blocksCompleted
+      .filter(b => b && typeof b === 'object' && !Array.isArray(b))
+      .map(b => ({
+        blockName: typeof b.blockName === 'string' && b.blockName.trim() ? b.blockName.trim() : 'Block',
+        plannedRounds: Math.max(1, Math.round(finiteNum(b.plannedRounds, 1))),
+        completedRounds: Math.max(0, Math.round(finiteNum(b.completedRounds, 0))),
+        ...(b.restSecBetweenRounds != null && Number.isFinite(Number(b.restSecBetweenRounds))
+          ? { restSecBetweenRounds: Math.max(0, Math.round(Number(b.restSecBetweenRounds))) }
+          : {}),
+      }));
+  }
   return normalized;
 }
 
@@ -1078,17 +1105,35 @@ export function materializePlannedMicrocycle(
       });
     }
   }
+  let resolvedWeekMonMs = toUtcMondayMs(refNow);
   if (state.orchestratedSchedule && typeof state.orchestratedSchedule === 'object') {
     const startMon = toUtcMondayMs(mesocycle.startDate);
-    const weekMonMs = Number.isFinite(startMon)
+    const currentMonMs = toUtcMondayMs(refNow);
+    const baseWeekMonMs = Number.isFinite(startMon)
       ? startMon + (targetWeek - 1) * MS_PER_WEEK
-      : toUtcMondayMs(refNow);
+      : currentMonMs;
+    let weekMonMs = baseWeekMonMs;
+    if (
+      targetWeek === derivedCurrentWeek &&
+      Number.isFinite(currentMonMs) &&
+      baseWeekMonMs < currentMonMs
+    ) {
+      const currentMonIso = new Date(currentMonMs).toISOString().slice(0, 10);
+      const currentSunIso = new Date(currentMonMs + 6 * MS_PER_DAY).toISOString().slice(0, 10);
+      const hasCurrentWeekOrch = Object.keys(state.orchestratedSchedule).some(
+        (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= currentMonIso && d <= currentSunIso,
+      );
+      if (hasCurrentWeekOrch) {
+        weekMonMs = currentMonMs;
+      }
+    }
     if (Number.isFinite(weekMonMs)) {
+      resolvedWeekMonMs = weekMonMs;
       sourceDays = sourceDays.map((day, idx) => {
         const dayIdx = Number.isInteger(day?.dayIndex) ? day.dayIndex : idx;
         const dateIso = new Date(weekMonMs + dayIdx * MS_PER_DAY).toISOString().slice(0, 10);
         const sched = state.orchestratedSchedule[dateIso];
-        if (!sched || typeof sched !== 'object') return day;
+        if (!sched || typeof sched !== 'object') return { ...day, date: dateIso, dayIndex: dayIdx };
         if (sched.status === 'cancelled' || sched.isRest === true) {
           return { ...day, ...sched, date: dateIso, dayIndex: dayIdx, isRest: true };
         }
@@ -1099,6 +1144,19 @@ export function materializePlannedMicrocycle(
           dayIndex: dayIdx,
           isRest: false,
         };
+      });
+    }
+  } else {
+    const startMon = toUtcMondayMs(mesocycle.startDate);
+    const weekMonMs = Number.isFinite(startMon)
+      ? startMon + (targetWeek - 1) * MS_PER_WEEK
+      : toUtcMondayMs(refNow);
+    if (Number.isFinite(weekMonMs)) {
+      resolvedWeekMonMs = weekMonMs;
+      sourceDays = sourceDays.map((day, idx) => {
+        const dayIdx = Number.isInteger(day?.dayIndex) ? day.dayIndex : idx;
+        const dateIso = new Date(weekMonMs + dayIdx * MS_PER_DAY).toISOString().slice(0, 10);
+        return { ...day, date: day.date || dateIso, dayIndex: dayIdx };
       });
     }
   }
@@ -1138,12 +1196,70 @@ export function materializePlannedMicrocycle(
       crossAppContext,
     });
 
-    const mainExercises = Array.isArray(built.blocks?.[1]?.exercises) ? built.blocks[1].exercises : [];
+    const hasExplicitExIds = Array.isArray(day.exerciseIds) && day.exerciseIds.length > 0;
+    let mainExercises;
+    if (hasExplicitExIds) {
+      const rxById = new Map();
+      if (Array.isArray(day.exercisePrescriptions)) {
+        for (const item of day.exercisePrescriptions) {
+          if (item && typeof item.exerciseId === 'string' && !rxById.has(item.exerciseId)) {
+            rxById.set(item.exerciseId, item);
+          }
+        }
+      }
+      mainExercises = [];
+      for (const exId of day.exerciseIds) {
+        if (!exId) continue;
+        const catalogEx = getExerciseById(exId);
+        if (!catalogEx) continue;
+        const exMeta = getExerciseMetadata(exId) || {};
+        const rxOverride = rxById.get(exId);
+        const rx = getExercisePrescription(
+          exId,
+          180,
+          'Beastmaker 1000',
+          state.profile.climbingGrade,
+          state.profile.benchmarks?.bodyweightKg || 70,
+        );
+        const sets = rxOverride?.sets ?? rx?.intervals?.sets ?? 3;
+        const reps = rxOverride?.reps ?? rx?.targetReps ?? null;
+        const holdSec = rxOverride?.holdSec ?? rx?.intervals?.workSec ?? null;
+        const loadKg = rxOverride?.loadKg ?? rx?.recommendedLoadKg ?? null;
+        const rirTarget = rxOverride?.rirTarget ?? day.targetRpe != null ? null : (rx?.targetRir ?? 2);
+        const doseParts = [];
+        if (sets != null && reps != null) doseParts.push(`${sets}×${reps}`);
+        else if (sets != null && holdSec != null) doseParts.push(`${sets}×${holdSec}s`);
+        else if (sets != null) doseParts.push(`${sets} sets`);
+        if (loadKg != null) doseParts.push(`@ ${loadKg > 0 ? `+${loadKg}` : loadKg} kg`);
+        mainExercises.push({
+          ...catalogEx,
+          ...exMeta,
+          ...(rx || {}),
+          targetSets: sets,
+          targetReps: reps,
+          targetHoldSec: holdSec,
+          targetLoadKg: loadKg,
+          targetRir: rxOverride?.rirTarget ?? rirTarget,
+          targetRpe: day.targetRpe ?? rx?.targetRpe ?? null,
+          dose: doseParts.join(' ') || rx?.dose || '',
+          ...(rxOverride?.notes ? { coachNote: rxOverride.notes } : {}),
+        });
+      }
+    } else {
+      mainExercises = Array.isArray(built.blocks?.[1]?.exercises) ? built.blocks[1].exercises : [];
+    }
+
     const stationMap = new Map();
     const regionSet = new Set();
+    const primMusclesSet = new Set();
+    const secMusclesSet = new Set();
+    const diffs = [];
     for (const ex of mainExercises) {
       if (!ex || typeof ex !== 'object') continue;
       if (ex.bodyRegion) regionSet.add(ex.bodyRegion);
+      if (Number.isFinite(Number(ex.difficulty))) diffs.push(Number(ex.difficulty));
+      for (const m of ex.primaryMuscles || []) primMusclesSet.add(m);
+      for (const m of ex.secondaryMuscles || []) secMusclesSet.add(m);
       const existing = stationMap.get(ex.id);
       if (existing) {
         existing.targetSets += 1;
@@ -1170,17 +1286,29 @@ export function materializePlannedMicrocycle(
     const plannedStations = [...stationMap.values()];
     plannedSessionsForWeek.push({ exercises: mainExercises });
 
+    const avgDiff = hasExplicitExIds && diffs.length
+      ? Number((diffs.reduce((a, b) => a + b, 0) / diffs.length).toFixed(1))
+      : built.planIntelligence.averageDifficulty;
+    const pkDiff = hasExplicitExIds && diffs.length
+      ? Math.max(...diffs)
+      : built.planIntelligence.peakDifficulty;
+
     return {
       ...day,
       isRest: false,
       plannedStations,
-      targetMuscles: {
-        primary: built.planIntelligence.primaryMuscles,
-        secondary: built.planIntelligence.secondaryMuscles,
-      },
+      targetMuscles: hasExplicitExIds
+        ? {
+            primary: [...primMusclesSet],
+            secondary: [...secMusclesSet].filter((m) => !primMusclesSet.has(m)),
+          }
+        : {
+            primary: built.planIntelligence.primaryMuscles,
+            secondary: built.planIntelligence.secondaryMuscles,
+          },
       bodyRegions: [...regionSet],
-      averageDifficulty: built.planIntelligence.averageDifficulty,
-      peakDifficulty: built.planIntelligence.peakDifficulty,
+      averageDifficulty: avgDiff,
+      peakDifficulty: pkDiff,
       fractionalMuscleSets: built.planIntelligence.fractionalMuscleSets,
       planIntelligence: built.planIntelligence,
     };
@@ -1207,8 +1335,17 @@ export function materializePlannedMicrocycle(
     ? Math.max(...activeDaysList.map(d => d.peakDifficulty || 0))
     : 0;
 
+  const weekStartIso = Number.isFinite(resolvedWeekMonMs)
+    ? new Date(resolvedWeekMonMs).toISOString().slice(0, 10)
+    : null;
+  const weekEndIso = Number.isFinite(resolvedWeekMonMs)
+    ? new Date(resolvedWeekMonMs + 6 * MS_PER_DAY).toISOString().slice(0, 10)
+    : null;
+
   return {
     weekNumber: targetWeek,
+    weekStartIso,
+    weekEndIso,
     phase: baseWeek?.phase || 'accumulation',
     phaseName: baseWeek?.phaseName || 'Accumulation',
     difficultyScalePct: effectiveScalePct,
@@ -1487,6 +1624,87 @@ export function filterEffectiveMemories(localMem = [], deletedIdsOrShared = [], 
   return [...byId.values()];
 }
 
+export function normalizeCoachScheduleBlocks(entry) {
+  if (!entry || typeof entry !== 'object') return [];
+  const normalizeEx = (ex) => {
+    if (!ex || typeof ex !== 'object') return null;
+    const exerciseId = typeof ex.exerciseId === 'string' && ex.exerciseId.trim()
+      ? ex.exerciseId.trim()
+      : (typeof ex.id === 'string' && ex.id.trim() ? ex.id.trim() : '');
+    if (!exerciseId) return null;
+    const out = { exerciseId };
+    if (typeof ex.name === 'string' && ex.name.trim()) out.name = ex.name.trim();
+    if (ex.reps != null && Number.isFinite(Number(ex.reps))) out.reps = Math.max(1, Math.round(Number(ex.reps)));
+    if (ex.holdSec != null && Number.isFinite(Number(ex.holdSec))) out.holdSec = Math.max(1, Math.round(Number(ex.holdSec)));
+    if (ex.loadKg !== undefined && ex.loadKg !== null && Number.isFinite(Number(ex.loadKg))) out.loadKg = Number(ex.loadKg);
+    if (ex.rirTarget !== undefined && ex.rirTarget !== null && Number.isFinite(Number(ex.rirTarget))) out.rirTarget = Number(ex.rirTarget);
+    if (ex.restSec != null && Number.isFinite(Number(ex.restSec))) out.restSec = clamp(Math.round(Number(ex.restSec)), 0, 600);
+    if (typeof ex.perSide === 'boolean') out.perSide = ex.perSide;
+    else if (typeof ex.bothSides === 'boolean') out.perSide = ex.bothSides;
+    if (ex.alternating === true) out.alternating = true;
+    if (typeof ex.notes === 'string' && ex.notes.trim()) out.notes = ex.notes.trim();
+    return out;
+  };
+
+  if (Array.isArray(entry.blocks) && entry.blocks.length > 0) {
+    const out = [];
+    for (let i = 0; i < entry.blocks.length; i++) {
+      const b = entry.blocks[i];
+      if (!b || typeof b !== 'object') continue;
+      const exercises = Array.isArray(b.exercises) ? b.exercises.map(normalizeEx).filter(Boolean) : [];
+      if (exercises.length === 0) continue;
+      const block = {
+        id: typeof b.id === 'string' && b.id.trim() ? b.id.trim() : `block-${out.length + 1}`,
+        name: typeof b.name === 'string' && b.name.trim() ? b.name.trim() : `Block ${out.length + 1}`,
+        rounds: clamp(Math.round(finiteNum(b.rounds, 1)), 1, 20),
+        ...(b.restSecBetweenRounds != null && Number.isFinite(Number(b.restSecBetweenRounds))
+          ? { restSecBetweenRounds: clamp(Math.round(Number(b.restSecBetweenRounds)), 0, 600) }
+          : {}),
+        exercises,
+      };
+      out.push(block);
+    }
+    if (out.length > 0) return out;
+  }
+
+  if (Array.isArray(entry.exercisePrescriptions) && entry.exercisePrescriptions.length > 0) {
+    const out = [];
+    for (const rx of entry.exercisePrescriptions) {
+      const ex = normalizeEx(rx);
+      if (!ex) continue;
+      const rounds = clamp(Math.round(finiteNum(rx.blockRounds ?? rx.sets, 1)), 1, 20);
+      const blockName = typeof rx.blockName === 'string' && rx.blockName.trim()
+        ? rx.blockName.trim()
+        : (ex.name || ex.exerciseId);
+      const restSecBetweenRounds = rx.restSecBetweenRounds != null && Number.isFinite(Number(rx.restSecBetweenRounds))
+        ? clamp(Math.round(Number(rx.restSecBetweenRounds)), 0, 600)
+        : undefined;
+      const prev = out[out.length - 1];
+      if (
+        prev &&
+        typeof rx.blockName === 'string' &&
+        rx.blockName.trim() &&
+        prev.name === blockName &&
+        prev.rounds === rounds &&
+        prev.restSecBetweenRounds === restSecBetweenRounds
+      ) {
+        prev.exercises.push(ex);
+      } else {
+        out.push({
+          id: `block-${out.length + 1}`,
+          name: blockName,
+          rounds,
+          ...(restSecBetweenRounds !== undefined ? { restSecBetweenRounds } : {}),
+          exercises: [ex],
+        });
+      }
+    }
+    return out;
+  }
+
+  return [];
+}
+
 function sanitizeScheduleEntry(dateKey, entry, fallbackMinutes = 30) {
   const rawPlan = entry.planId === 'fingers' ? 'climb' : entry.planId;
   const planId = VALID_PLAN_IDS.has(rawPlan) ? rawPlan : 'cali';
@@ -1499,6 +1717,33 @@ function sanitizeScheduleEntry(dateKey, entry, fallbackMinutes = 30) {
   const exerciseIds = Array.isArray(entry.exerciseIds)
     ? entry.exerciseIds.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())
     : undefined;
+  const exercisePrescriptions = Array.isArray(entry.exercisePrescriptions)
+    ? entry.exercisePrescriptions
+        .filter((rx) => rx && typeof rx === 'object' && typeof rx.exerciseId === 'string' && rx.exerciseId.trim())
+        .map((rx) => ({
+          exerciseId: rx.exerciseId.trim(),
+          ...(typeof rx.name === 'string' && rx.name.trim() ? { name: rx.name.trim() } : {}),
+          ...(Number.isFinite(Number(rx.sets)) ? { sets: Math.max(1, Math.round(Number(rx.sets))) } : {}),
+          ...(Number.isFinite(Number(rx.blockRounds)) ? { blockRounds: clamp(Math.round(Number(rx.blockRounds)), 1, 20) } : {}),
+          ...(rx.restSecBetweenRounds != null && Number.isFinite(Number(rx.restSecBetweenRounds))
+            ? { restSecBetweenRounds: clamp(Math.round(Number(rx.restSecBetweenRounds)), 0, 600) }
+            : {}),
+          ...(Number.isFinite(Number(rx.reps)) ? { reps: Math.max(1, Math.round(Number(rx.reps))) } : {}),
+          ...(Number.isFinite(Number(rx.holdSec)) ? { holdSec: Number(rx.holdSec) } : {}),
+          ...(rx.restSec != null && Number.isFinite(Number(rx.restSec)) ? { restSec: clamp(Math.round(Number(rx.restSec)), 0, 600) } : {}),
+          ...(rx.loadKg !== undefined && rx.loadKg !== null && Number.isFinite(Number(rx.loadKg))
+            ? { loadKg: Number(rx.loadKg) }
+            : {}),
+          ...(rx.rirTarget !== undefined && rx.rirTarget !== null && Number.isFinite(Number(rx.rirTarget))
+            ? { rirTarget: Number(rx.rirTarget) }
+            : {}),
+          ...(typeof rx.blockName === 'string' && rx.blockName.trim() ? { blockName: rx.blockName.trim() } : {}),
+          ...(typeof rx.notes === 'string' && rx.notes.trim() ? { notes: rx.notes.trim() } : {}),
+        }))
+    : undefined;
+  const description = typeof entry.description === 'string' && entry.description.trim()
+    ? entry.description.trim()
+    : undefined;
   const gearMode = entry.gearMode === 'bodyweight' || entry.gearMode === 'equipment' ? entry.gearMode : undefined;
   const equipmentIds = Array.isArray(entry.equipmentIds)
     ? entry.equipmentIds.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())
@@ -1510,7 +1755,10 @@ function sanitizeScheduleEntry(dateKey, entry, fallbackMinutes = 30) {
     ? entry.equipmentRationale.trim()
     : undefined;
   const trackId = typeof entry.trackId === 'string' && entry.trackId.trim() ? entry.trackId.trim() : undefined;
-  const blocks = Array.isArray(entry.blocks) ? entry.blocks : undefined;
+  const normalizedBlocks = Array.isArray(entry.blocks) && entry.blocks.length > 0
+    ? normalizeCoachScheduleBlocks({ blocks: entry.blocks })
+    : undefined;
+  const blocks = normalizedBlocks && normalizedBlocks.length > 0 ? normalizedBlocks : undefined;
   const subSessionsRaw = Array.isArray(entry.sessions)
     ? entry.sessions
     : Array.isArray(entry.scheduleSessions)
@@ -1538,6 +1786,7 @@ function sanitizeScheduleEntry(dateKey, entry, fallbackMinutes = 30) {
       ? entry.title.trim()
       : (entry.isRest ? 'Rest Day' : `${planId.toUpperCase()} Session`),
     focus: typeof entry.focus === 'string' ? entry.focus : '',
+    ...(description ? { description } : {}),
     rationale: typeof entry.rationale === 'string' ? entry.rationale : '',
     priorityTier: typeof entry.priorityTier === 'string' ? entry.priorityTier : 'secondary_build',
     ...(typeof entry.orchestratedBy === 'string' && entry.orchestratedBy.trim() ? { orchestratedBy: entry.orchestratedBy.trim() } : {}),
@@ -1555,6 +1804,7 @@ function sanitizeScheduleEntry(dateKey, entry, fallbackMinutes = 30) {
     ...(equipmentRationale ? { equipmentRationale } : {}),
     ...(exercises ? { exercises } : {}),
     ...(exerciseIds ? { exerciseIds } : {}),
+    ...(exercisePrescriptions && exercisePrescriptions.length > 0 ? { exercisePrescriptions } : {}),
     ...(blocks ? { blocks } : {}),
     ...(subSessions ? { sessions: subSessions, scheduleSessions: subSessions } : {}),
   };
@@ -3827,7 +4077,7 @@ function getWeekStart(timestamp) {
 }
 
 const GRIP_AXIS_EXERCISES = [
-  { id: 'half_crimp', label: 'Half-Crimp', offset: 4, ids: new Set(['bm-max-hang', 'bm-density-hang', 'bm-repeaters', 'bm-min-edge', 'bm-center-edge', 'bm-offset-hang', 'bm-one-arm-hang', 'board-hang', 'bm-ramp-hang']) },
+  { id: 'half_crimp', label: 'Half-Crimp', offset: 4, ids: new Set(['bm-max-hang', 'bm-rfd-pull', 'bm-density-hang', 'bm-repeaters', 'bm-min-edge', 'bm-center-edge', 'bm-offset-hang', 'bm-one-arm-hang', 'board-hang', 'bm-ramp-hang']) },
   { id: 'open_drag',  label: '3F Drag',    offset: 1, ids: new Set(['bm-3f-drag', 'bm-mono-hang', 'bm-one-arm-hang']) },
   { id: 'sloper',     label: 'Slopers',    offset: -3, ids: new Set(['bm-sloper-hang']) },
   { id: 'pocket_2f',  label: '2F Pockets', offset: -2, ids: new Set(['bm-pocket', 'bm-front2-pocket', 'bm-back2-pocket', 'bm-shallow-pocket']) },
@@ -3837,7 +4087,7 @@ const GRIP_AXIS_EXERCISES = [
 const HOLD_KEY_EXERCISES = {
   'jug': ['bm-ramp-hang', 'board-hang'],
   'deep-edge': ['bm-ramp-hang', 'bm-density-hang', 'board-hang', 'bm-max-hang'],
-  'large-edge': ['bm-max-hang', 'bm-repeaters', 'board-hang'],
+  'large-edge': ['bm-max-hang', 'bm-rfd-pull', 'bm-repeaters', 'board-hang'],
   'small-edge': ['bm-min-edge'],
   'center-top-edge': ['bm-center-edge', 'bm-one-arm-hang'],
   'center-bottom-edge': ['bm-center-edge', 'bm-one-arm-hang'],

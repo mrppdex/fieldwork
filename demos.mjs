@@ -174,6 +174,9 @@ add('bodyweight-squat', rep(
   add('bm-max-hang', [offHang(77), offHang(73, 134, 38, 138, 56, 2), offHang(73, 134, 38, 138, 56, 2), offHang(77)], {
     view: 'front', scenery: board, seconds: 3.8, times: [0, .25, .75, 1], still: 1,
   });
+  add('bm-rfd-pull', [offHang(78, 134, 38, 138, 56, 1), offHang(71, 134, 38, 138, 56, 3), offHang(71, 134, 38, 138, 56, 3), offHang(78, 134, 38, 138, 56, 1)], {
+    view: 'front', scenery: board, seconds: 2.6, times: [0, .14, .52, 1], still: 1,
+  });
   add('bm-density-hang', [offHang(74, 132, 30, 138, 52), offHang(71, 132, 30, 138, 52, 1), offHang(74, 132, 30, 138, 52)], {
     view: 'front', scenery: board, seconds: 4.8, times: [0, .5, 1], still: 1,
   });
@@ -1531,6 +1534,7 @@ const EXERCISE_TO_HOLD_KEY = {
   'bm-ramp-hang': 'deep-edge',
   'bm-density-hang': 'deep-edge',
   'bm-max-hang': 'large-edge',
+  'bm-rfd-pull': 'large-edge',
   'bm-repeaters': 'large-edge',
   'bm-min-edge': 'small-edge',
   'bm-pocket': 'middle-two-pocket',
