@@ -1014,7 +1014,11 @@ def tailor_gnm_athletic_outfit(body_obj, mats, sex="male"):
         z = v.co.z
         if ms <= {2, 3} and z_sh_hem <= z <= z_waist:
             offset = 0.0018 if (z >= z_wb_bot or z <= z_sh_cuff) else 0.0012
-            v.co += Vector((n.x, n.y, max(0.0, n.z))) * offset
+            # Fade inward lateral normal extrusion to 0 near the crotch midline so facing inner-thigh
+            # walls never cross x=0 and self-intersect into a Z-fold crease.
+            inward_x = (v.co.x * n.x < 0.0) and (abs(v.co.x) < 0.032) and (z < 0.87)
+            nx_fac = smoothstep(0.006, 0.032, abs(v.co.x)) if inward_x else 1.0
+            v.co += Vector((n.x * nx_fac, n.y, max(0.0, n.z))) * offset
         elif is_fem and ms <= {1, 3} and z >= z_bra_bot:
             v.co += n * 0.0014
 
@@ -1024,6 +1028,230 @@ def tailor_gnm_athletic_outfit(body_obj, mats, sex="male"):
     for p in me.polygons:
         p.use_smooth = True
     me.update()
+
+
+# ---------------------------------------------------------------------------
+# Condition Crotch / Perineum Gusset Geometry & Topological Skin Weights
+# (Eliminates Squat Between-Legs Spike & Rest-Pose Inner-Thigh Z-Fold!)
+# ---------------------------------------------------------------------------
+
+def _smoothstep_np(e0, e1, x):
+    t = np.clip((x - e0) / (e1 - e0), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def condition_crotch_manifold_np(Pw, adj_list, wH, wL, wR, w_other_sum, wH_floor=0.20):
+    """
+    Pure-NumPy manifold conditioning in Y-up +Z-front coordinates (X=left, Y=up, Z=front):
+      1. Un-crosses any inner-thigh crease vertices pulled across x=0 during lateral hip alignment,
+         and applies localized Laplacian relaxation inside the deep crotch crease to unfold
+         sub-millimeter Z-folds into a smooth compression-shorts gusset.
+      2. Caps the rigid Hips pendulum weight (originally 0.75-0.998 at y≈0.82, 16cm below Hips!)
+         down to wH_floor=0.20 along the under-crotch/perineum midline and transfers freed weight
+         cleanly to LeftUpLeg/RightUpLeg.
+      3. Runs 24 iterations of pure topological 3-channel (Hips, LeftUpLeg, RightUpLeg) graph
+         diffusion strictly below the waistband cut (y<=0.908) and above separated inner thighs
+         (y>=y_crotch-0.032) so every weight cliff melts away with zero cross-leg bleed.
+    Returns (Pw_new, wH_out, wL_out, wR_out, geom_moved_mask, changed_w_mask).
+    """
+    Pw = Pw.copy()
+    P_orig = Pw.copy()
+    w_avail = np.clip(1.0 - w_other_sum, 0.0, 1.0)
+
+    c_mask = (
+        (np.abs(Pw[:, 0]) < 0.012)
+        & (Pw[:, 1] > 0.78)
+        & (Pw[:, 1] < 0.86)
+        & (Pw[:, 2] > -0.02)
+        & (Pw[:, 2] < 0.04)
+    )
+    y_crotch = float(np.percentile(Pw[c_mask, 1], 80)) if c_mask.any() else 0.825
+
+    # Part A: Un-cross inner-thigh vertices & relax deep crotch Z-fold into clean gusset
+    x0, y0, z0 = Pw[:, 0], Pw[:, 1], Pw[:, 2]
+    crotch_box = (np.abs(x0) < 0.030) & (y0 > 0.76) & (y0 < 0.87) & (z0 > -0.055) & (z0 < 0.080)
+    left_crossed = crotch_box & (wL > wR + 0.08) & (x0 < 0.0020)
+    right_crossed = crotch_box & (wR > wL + 0.08) & (x0 > -0.0020)
+    Pw[left_crossed, 0] = 0.0020 + 0.35 * np.maximum(0.0, 0.0020 - x0[left_crossed])
+    Pw[right_crossed, 0] = -0.0020 - 0.35 * np.maximum(0.0, 0.0020 + x0[right_crossed])
+
+    m_gx = 1.0 - _smoothstep_np(0.014, 0.040, np.abs(P_orig[:, 0]))
+    m_gy = _smoothstep_np(0.765, 0.796, P_orig[:, 1]) * (
+        1.0 - _smoothstep_np(y_crotch + 0.018, y_crotch + 0.048, P_orig[:, 1])
+    )
+    m_gz = _smoothstep_np(-0.066, -0.036, P_orig[:, 2]) * (
+        1.0 - _smoothstep_np(0.060, 0.088, P_orig[:, 2])
+    )
+    m_geom = m_gx * m_gy * m_gz
+    geom_idx = np.where(m_geom > 1e-4)[0]
+
+    for _ in range(18):
+        P_new = Pw.copy()
+        for wi in geom_idx:
+            nbs = adj_list[wi]
+            if not nbs:
+                continue
+            avg = Pw[nbs].mean(axis=0)
+            fac = 0.50 * m_geom[wi]
+            P_new[wi] = Pw[wi] * (1.0 - fac) + avg * fac
+            if abs(wL[wi] - wR[wi]) < 0.04 and abs(P_orig[wi, 0]) < 0.002:
+                P_new[wi, 0] *= 0.15
+            elif wL[wi] > wR[wi] + 0.12 and P_new[wi, 0] < 0.0015:
+                P_new[wi, 0] = 0.0015
+            elif wR[wi] > wL[wi] + 0.12 and P_new[wi, 0] > -0.0015:
+                P_new[wi, 0] = -0.0015
+        Pw = P_new
+
+    geom_moved = (np.linalg.norm(Pw - P_orig, axis=1) > 1e-6) | (m_geom > 1e-3)
+
+    # Part B: Perineum Hips cap + pure topological 3-channel (Hips, LeftUpLeg, RightUpLeg) diffusion
+    x, y, z = Pw[:, 0], Pw[:, 1], Pw[:, 2]
+    t_cx = 1.0 - _smoothstep_np(0.018, 0.072, np.abs(x))
+    t_cy = 1.0 - _smoothstep_np(y_crotch + 0.012, y_crotch + 0.066, y)
+    t_cz_back = _smoothstep_np(-0.072, -0.025, z)
+    t_cz_front = 1.0 - _smoothstep_np(0.068, 0.105, z)
+    m_perineum = t_cx * t_cy * t_cz_back * t_cz_front
+
+    wH_cap = w_avail * (1.0 - m_perineum * (1.0 - wH_floor))
+    wH_new = np.minimum(wH, wH_cap)
+    delta_h = np.maximum(0.0, wH - wH_new)
+
+    s_mid = _smoothstep_np(-0.016, +0.016, x)
+    w_leg_orig = wL + wR
+    s_orig = np.where(w_leg_orig > 1e-4, wL / np.maximum(w_leg_orig, 1e-4), s_mid)
+    on_mid = 1.0 - _smoothstep_np(0.008, 0.022, np.abs(x))
+    s_xfer = s_orig * (1.0 - on_mid) + s_mid * on_mid
+
+    wL_new = wL + delta_h * s_xfer
+    wR_new = wR + delta_h * (1.0 - s_xfer)
+
+    m_sy = _smoothstep_np(y_crotch - 0.032, y_crotch - 0.004, y) * (
+        1.0 - _smoothstep_np(0.872, 0.908, y)
+    )
+    m_sx = 1.0 - _smoothstep_np(0.068, 0.135, np.abs(x))
+    m_sz = 0.35 + 0.65 * _smoothstep_np(-0.082, -0.035, z)
+    m_smooth = m_sy * m_sx * m_sz
+    smooth_idx = np.where(m_smooth > 1e-4)[0]
+
+    W3 = np.stack([wH_new, wL_new, wR_new], axis=1)
+    for _ in range(24):
+        W3_next = W3.copy()
+        for wi in smooth_idx:
+            nbs = adj_list[wi]
+            if not nbs:
+                continue
+            avg3 = W3[nbs].mean(axis=0)
+            avg_sum = avg3.sum()
+            if avg_sum > 1e-6:
+                avg3 = avg3 * (w_avail[wi] / avg_sum)
+            fac = 0.50 * m_smooth[wi]
+            W3_next[wi] = W3[wi] * (1.0 - fac) + avg3 * fac
+
+        soft_cap = w_avail * (1.0 - m_perineum * (1.0 - (wH_floor + 0.03)))
+        excess = np.maximum(0.0, W3_next[:, 0] - soft_cap)
+        if excess.any():
+            W3_next[:, 0] -= excess
+            leg_cur = W3_next[:, 1] + W3_next[:, 2]
+            frac_l = np.where(leg_cur > 1e-5, W3_next[:, 1] / np.maximum(leg_cur, 1e-5), s_mid)
+            W3_next[:, 1] += excess * frac_l
+            W3_next[:, 2] += excess * (1.0 - frac_l)
+
+        W3_next = np.maximum(0.0, W3_next)
+        s3 = W3_next.sum(axis=1, keepdims=True)
+        W3 = np.where(s3 > 1e-8, W3_next * (w_avail[:, None] / np.maximum(s3, 1e-8)), W3_next)
+
+    wH_out, wL_out, wR_out = W3[:, 0], W3[:, 1], W3[:, 2]
+    changed_w = (
+        (np.abs(wH_out - wH) > 1e-5)
+        | (np.abs(wL_out - wL) > 1e-5)
+        | (np.abs(wR_out - wR) > 1e-5)
+    )
+    return Pw, wH_out, wL_out, wR_out, geom_moved, changed_w
+
+
+def condition_crotch_geometry_and_weights(body_obj, wH_floor=0.20):
+    """
+    Apply crotch gusset unfolding & topological pelvis-to-thigh skin-weight smoothing directly
+    onto Blender's body_obj (converting Blender Z-up -Y-front <-> GLB Y-up +Z-front seamlessly).
+    """
+    me = body_obj.data
+    n_v = len(me.vertices)
+    if n_v == 0:
+        return
+
+    vg_hips = body_obj.vertex_groups.get("mixamorig:Hips") or body_obj.vertex_groups.new(name="mixamorig:Hips")
+    vg_l = body_obj.vertex_groups.get("mixamorig:LeftUpLeg") or body_obj.vertex_groups.new(name="mixamorig:LeftUpLeg")
+    vg_r = body_obj.vertex_groups.get("mixamorig:RightUpLeg") or body_obj.vertex_groups.new(name="mixamorig:RightUpLeg")
+    gi_h, gi_l, gi_r = vg_hips.index, vg_l.index, vg_r.index
+
+    # Convert Blender (x, y_back, z_up) -> Y-up +Z-front (x, z_up, -y_back)
+    Pw = np.empty((n_v, 3), dtype=np.float64)
+    wH = np.zeros(n_v, dtype=np.float64)
+    wL = np.zeros(n_v, dtype=np.float64)
+    wR = np.zeros(n_v, dtype=np.float64)
+    w_other_maps = [None] * n_v
+    for vi, v in enumerate(me.vertices):
+        Pw[vi] = (v.co.x, v.co.z, -v.co.y)
+        acc = {}
+        for g in v.groups:
+            if g.weight > 1e-6:
+                acc[g.group] = float(g.weight)
+        tot = sum(acc.values())
+        if tot > 1e-8:
+            for gi in acc:
+                acc[gi] /= tot
+        wH[vi] = acc.pop(gi_h, 0.0)
+        wL[vi] = acc.pop(gi_l, 0.0)
+        wR[vi] = acc.pop(gi_r, 0.0)
+        w_other_maps[vi] = acc
+    w_other_sum = np.array([sum(m.values()) for m in w_other_maps], dtype=np.float64)
+
+    adj = [set() for _ in range(n_v)]
+    for poly in me.polygons:
+        vs = list(poly.vertices)
+        k = len(vs)
+        for i in range(k):
+            a, b = vs[i], vs[(i + 1) % k]
+            if a != b:
+                adj[a].add(b)
+                adj[b].add(a)
+    adj_list = [list(s) for s in adj]
+
+    Pw_new, wH_out, wL_out, wR_out, geom_moved, changed_w = condition_crotch_manifold_np(
+        Pw, adj_list, wH, wL, wR, w_other_sum, wH_floor=wH_floor
+    )
+
+    # Write back relaxed crotch positions (Y-up +Z-front -> Blender Z-up -Y-front)
+    for vi in np.where(geom_moved)[0]:
+        me.vertices[int(vi)].co = Vector((float(Pw_new[vi, 0]), float(-Pw_new[vi, 2]), float(Pw_new[vi, 1])))
+
+    # Write back conditioned skin weights (preserving top-4 influences & non-hip/thigh groups)
+    vgroups_by_idx = {vg.index: vg for vg in body_obj.vertex_groups}
+    for vi in np.where(changed_w)[0]:
+        vi_int = int(vi)
+        items = list(w_other_maps[vi_int].items())
+        if wH_out[vi_int] > 1e-5:
+            items.append((gi_h, float(wH_out[vi_int])))
+        if wL_out[vi_int] > 1e-5:
+            items.append((gi_l, float(wL_out[vi_int])))
+        if wR_out[vi_int] > 1e-5:
+            items.append((gi_r, float(wR_out[vi_int])))
+        items.sort(key=lambda kv: -kv[1])
+        items = items[:4]
+        tot = sum(wt for _, wt in items)
+        if tot < 1e-8:
+            items, tot = [(gi_h, 1.0)], 1.0
+        keep_gis = {gi for gi, _ in items}
+        for gi in (gi_h, gi_l, gi_r):
+            if gi not in keep_gis:
+                vgroups_by_idx[gi].remove([vi_int])
+        for gi, wt in items:
+            vgroups_by_idx[gi].add([vi_int], wt / tot, "REPLACE")
+
+    for p in me.polygons:
+        p.use_smooth = True
+    me.update()
+    print(f"  [CrotchFix] Relaxed {int(geom_moved.sum())} verts, conditioned weights on {int(changed_w.sum())} verts")
 
 
 # ---------------------------------------------------------------------------
@@ -1587,6 +1815,7 @@ def build_body_glb(npz_path, out_glb, sex="male", preview_png=None):
     body_obj, eyes_obj, ref_morph_data = build_gnm_body_and_eyes(npz_path, arm, mats, sex=sex)
     shoe_l, shoe_r = remove_bare_feet_and_build_sneakers(body_obj, arm, mats)
     tailor_gnm_athletic_outfit(body_obj, mats, sex=sex)
+    condition_crotch_geometry_and_weights(body_obj, wH_floor=0.20)
 
     # Bake 1K Tangent Normal + 2K AO/Ridge/Edgeflow PNGs straight into out_dir (loaded in parallel by Three.js browser
     # renderer while keeping GLBs 100% Node.js GLTFLoader-compatible without embedded image DOM dependencies!)

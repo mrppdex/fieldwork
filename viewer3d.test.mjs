@@ -10,9 +10,9 @@ import { MOCAP_MOTIONS_3D } from './mocap-exercises.mjs';
 import {
   BOARD_HOLD_SPECS, buildMuscleIntensityVector, captureHandRigRest, captureMixamoRest,
   classifyRigMaterialRole, computeDumbbellBasis, computeThighMiniBandRing, computeThreeCameraDist,
-  configureRigMaterials, curlMixamoFingers, demoMotion3D, getBenchPadSpecs, getBoxSpecs,
-  getExerciseGripProfile, getInitialOrbit, getMatSpec, getPulleySpecs, getWallSpecs,
-  mountDemo3D, poseGnmHandCloseup, poseMixamoHumanoid, resolveHumanRigAsset,
+  configureHandRigMaterials, configureRigMaterials, curlMixamoFingers, demoMotion3D, getBenchPadSpecs,
+  getBoxSpecs, getExerciseGripProfile, getInitialOrbit, getMatSpec, getPulleySpecs, getWallSpecs,
+  mountDemo3D, poseGnmHandCloseup, poseMixamoHumanoid, resolveHumanRigAsset, syncStudioLookMaterials,
 } from './viewer3d.mjs';
 
 const progressions = ['strict-pull-up', 'tempo-push-up', 'split-squat', 'hardstyle-plank'];
@@ -3817,4 +3817,197 @@ test('Phase 2 guardrail: wrist-extensor-curl forearm is horizontal, palm facing 
   }
 
   assert.equal(failures.length, 0, `wrist-extensor-curl posture failures (${failures.length}):\n  - ${failures.join('\n  - ')}`);
+});
+
+test('Phase 4 guardrails: GNM Blue outfit trim, squat crotch spike elimination, bicycle-crunch biomechanics, and hand_rig dorsal/palmar shader separation', async () => {
+  const loadGlb = async (rel) => {
+    const raw = readFileSync(new URL(rel, import.meta.url));
+    return new GLTFLoader().parseAsync(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength), '');
+  };
+  const smoothstep = (e0, e1, x) => {
+    const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
+
+  const muscleUniforms = {
+    uMuscles: { value: new Float32Array(18) },
+    uMuscleOpacity: { value: 0.72 },
+  };
+
+  for (const [sexTag, glbPath] of [['male', './assets/human_rig.glb'], ['female', './assets/human_rig_female.glb']]) {
+    const gltf = await loadGlb(glbPath);
+    const root = cloneSkinned(gltf.scene);
+    const rigData = captureMixamoRest(root);
+    const { bones } = rigData;
+
+    // 1. GNM Blue outfit accents: zero red/orange trim on blue mannequin, coral-red preserved in Athlete
+    const mats = configureRigMaterials(root, muscleUniforms);
+    const bodyAccents = mats.filter((m) => m?.userData?.isBodyAccent);
+    assert.ok(bodyAccents.length >= 1, `${sexTag} rig missing body outfit accent material (isBodyAccent)`);
+    syncStudioLookMaterials(mats, 'athlete');
+    for (const m of bodyAccents) {
+      assert.ok(m.color.r > 0.7 && m.color.b < 0.35,
+        `${sexTag} Athlete body accent should keep coral-red trim (got #${m.color.getHexString()})`);
+    }
+    syncStudioLookMaterials(mats, 'gnm-blue');
+    for (const m of bodyAccents) {
+      assert.equal(m.color.getHex(), 0x4b93e2,
+        `${sexTag} GNM Blue body accent must switch to #4b93e2 blue maquette (got #${m.color.getHexString()})`);
+    }
+
+    // Verify skin-weight compartment attributes are baked on every SkinnedMesh
+    let skinnedCount = 0;
+    root.traverse((o) => {
+      if (!o.isSkinnedMesh) return;
+      skinnedCount++;
+      assert.ok(o.geometry.attributes.aPartMask?.itemSize === 4, `${sexTag} ${o.name} missing vec4 aPartMask`);
+      assert.ok(o.geometry.attributes.aSubMask?.itemSize === 4, `${sexTag} ${o.name} missing vec4 aSubMask`);
+    });
+    assert.ok(skinnedCount >= 1, `${sexTag} rig missing SkinnedMesh`);
+
+    // 2. Deep squat inter-thigh crotch/perineum spike elimination (edge stretch < 6.0x vs old 89x spike)
+    const va = new THREE.Vector3();
+    const vb = new THREE.Vector3();
+    for (const sqId of ['bodyweight-squat', 'kb-goblet-squat', 'pistol-squat']) {
+      const sqMot = demoMotion3D(sqId);
+      poseMixamoHumanoid(root, rigData, sqMot.at(sqMot.seconds * 0.5), null, sqId, sqMot, false);
+      root.updateMatrixWorld(true);
+      let maxStretch = 0;
+      root.traverse((o) => {
+        if (!o.isSkinnedMesh || !o.geometry.index) return;
+        o.skeleton.update();
+        const pos = o.geometry.attributes.position;
+        const idx = o.geometry.index;
+        const inCrotch = (i) => Math.abs(pos.getX(i)) < 0.14 && pos.getY(i) >= 0.60 && pos.getY(i) <= 0.96;
+        const seen = new Set();
+        const defCache = new Map();
+        const getDef = (i) => {
+          let p = defCache.get(i);
+          if (!p) {
+            p = new THREE.Vector3().fromBufferAttribute(pos, i);
+            o.applyBoneTransform(i, p);
+            p.applyMatrix4(o.matrixWorld);
+            defCache.set(i, p);
+          }
+          return p;
+        };
+        for (let t = 0; t < idx.count; t += 3) {
+          const i0 = idx.getX(t), i1 = idx.getX(t + 1), i2 = idx.getX(t + 2);
+          for (const [a, b] of [[i0, i1], [i1, i2], [i2, i0]]) {
+            if (!inCrotch(a) && !inCrotch(b)) continue;
+            const key = a < b ? a * 100000 + b : b * 100000 + a;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            va.fromBufferAttribute(pos, a);
+            vb.fromBufferAttribute(pos, b);
+            const rLen = va.distanceTo(vb);
+            if (rLen < 1e-4) continue;
+            const st = getDef(a).distanceTo(getDef(b)) / rLen;
+            if (st > maxStretch) maxStretch = st;
+          }
+        }
+      });
+      assert.ok(maxStretch > 0 && maxStretch < 6.0,
+        `${sexTag} ${sqId} crotch/perineum edge stretch ${maxStretch.toFixed(2)}x >= 6.0x (inter-thigh spike regression)`);
+    }
+
+    // 3. bicycle-crunch biomechanics: curled torso, thoracic twist, straight low leg, staggered pedal oval, hands behind occiput
+    const bcMot = demoMotion3D('bicycle-crunch');
+    const S = 1 / 80;
+    const jPos = (bn) => {
+      const v = new THREE.Vector3();
+      bones[bn].getWorldPosition(v);
+      return v.multiplyScalar(1 / S);
+    };
+    poseMixamoHumanoid(root, rigData, bcMot.still, null, 'bicycle-crunch', bcMot, false);
+    root.updateMatrixWorld(true);
+    const sp2 = jPos('mixamorig:Spine2');
+    const hp = jPos('mixamorig:Hips');
+    const curlDeg = Math.asin(Math.max(-1, Math.min(1, sp2.clone().sub(hp).normalize().y))) * RAD2DEG_BIO;
+    assert.ok(curlDeg >= 38, `${sexTag} bicycle-crunch torso curl ${curlDeg.toFixed(1)}° < 38°`);
+    const qH = new THREE.Quaternion(), qS2 = new THREE.Quaternion();
+    bones['mixamorig:Hips'].getWorldQuaternion(qH);
+    bones['mixamorig:Spine2'].getWorldQuaternion(qS2);
+    const hX = new THREE.Vector3(1, 0, 0).applyQuaternion(qH);
+    const s2X = new THREE.Vector3(1, 0, 0).applyQuaternion(qS2);
+    const twistDeg = Math.acos(Math.max(-1, Math.min(1, hX.dot(s2X)))) * RAD2DEG_BIO;
+    assert.ok(twistDeg >= 40 && twistDeg <= 85, `${sexTag} bicycle-crunch thoracic twist ${twistDeg.toFixed(1)}° outside [40°, 85°]`);
+    const kL = jointFlexDeg(bones, 'mixamorig:LeftUpLeg', 'mixamorig:LeftLeg', 'mixamorig:LeftFoot');
+    const kR = jointFlexDeg(bones, 'mixamorig:RightUpLeg', 'mixamorig:RightLeg', 'mixamorig:RightFoot');
+    assert.ok(Math.min(kL, kR) <= 10, `${sexTag} bicycle-crunch extended low leg bent ${Math.min(kL, kR).toFixed(1)}° > 10°`);
+    assert.ok(Math.max(kL, kR) >= 75, `${sexTag} bicycle-crunch tucked knee not drawn in (${Math.max(kL, kR).toFixed(1)}° < 75°)`);
+    const head = jPos('mixamorig:Head');
+    const hL = jPos('mixamorig:LeftHand');
+    const hR = jPos('mixamorig:RightHand');
+    assert.ok(hL.x < head.x - 4 && hR.x < head.x - 4,
+      `${sexTag} bicycle-crunch hands not behind occiput (headX=${head.x.toFixed(1)}, hLX=${hL.x.toFixed(1)}, hRX=${hR.x.toFixed(1)})`);
+    for (const u of [0.25, 0.75]) {
+      poseMixamoHumanoid(root, rigData, bcMot.at(bcMot.seconds * u), null, 'bicycle-crunch', bcMot, false);
+      root.updateMatrixWorld(true);
+      const aL = jPos('mixamorig:LeftFoot');
+      const aR = jPos('mixamorig:RightFoot');
+      const sep = Math.hypot(aL.x - aR.x, aL.y - aR.y);
+      assert.ok(sep >= 18.0, `${sexTag} bicycle-crunch u=${u} pedal ankles not staggered (XY sep=${sep.toFixed(1)}u < 18.0u)`);
+    }
+  }
+
+  const bcOrbit = getInitialOrbit('bicycle-crunch');
+  assert.ok(Math.abs(bcOrbit.yaw) >= 0.40 && bcOrbit.pitch >= 0.30,
+    `bicycle-crunch initial orbit should be elevated 3/4 oblique (got yaw=${bcOrbit.yaw}, pitch=${bcOrbit.pitch})`);
+
+  // 4. hand_rig.glb anatomical dorsal extensor (uMuscles[1]) vs palmar flexor (uMuscles[0]) shader separation
+  const handGltf = await loadGlb('./assets/hand_rig.glb');
+  const handRoot = cloneSkinned(handGltf.scene);
+  const handMats = configureHandRigMaterials(handRoot, muscleUniforms);
+  assert.ok(handMats.length >= 2, `Expected >=2 configured hand materials, got ${handMats.length}`);
+  const sampleShader = {
+    uniforms: {},
+    vertexShader: THREE.ShaderLib.standard.vertexShader,
+    fragmentShader: THREE.ShaderLib.standard.fragmentShader,
+  };
+  handMats[0].onBeforeCompile(sampleShader);
+  assert.equal(sampleShader.uniforms.uMuscles, muscleUniforms.uMuscles, 'hand shader missing uMuscles uniform');
+  assert.ok(sampleShader.vertexShader.includes('attribute vec2 aHandPartMask'), 'hand vertex shader missing aHandPartMask');
+  assert.ok(sampleShader.fragmentShader.includes('fwEvalHandMuscles') &&
+    sampleShader.fragmentShader.includes('uMuscles[0]') &&
+    sampleShader.fragmentShader.includes('uMuscles[1]'),
+  'hand fragment shader missing dorsal/palmar muscle separation');
+
+  let extForeVerts = 0, flexForeVerts = 0, flexHandVerts = 0;
+  let extHandBleed = 0, flexDorsalHandBleed = 0, foreOverlap = 0;
+  handRoot.traverse((o) => {
+    if (!o.isSkinnedMesh) return;
+    const hp = o.geometry.attributes.aHandPartMask;
+    const pos = o.geometry.attributes.position;
+    const norm = o.geometry.attributes.normal;
+    assert.ok(hp?.itemSize === 2, `${o.name} missing vec2 aHandPartMask`);
+    for (let i = 0; i < pos.count; i++) {
+      const px = pos.getX(i), py = pos.getY(i);
+      const nx = norm.getX(i), nz = norm.getZ(i);
+      const wF = hp.getX(i), wH = hp.getY(i);
+      const sideSign = px >= 0 ? 1 : -1;
+      const compAxis = nz * 0.88 + (nx * sideSign) * 0.48;
+      const gateFore = smoothstep(0.35, 0.78, wF) * (1 - smoothstep(-0.012, 0.004, py));
+      const gateHand = smoothstep(0.45, 0.85, wH) * smoothstep(-0.015, 0.008, py);
+      const mFlexFore = gateFore * smoothstep(-0.04, 0.24, compAxis);
+      const mFlexHand = gateHand * smoothstep(0.08, 0.42, nz) * (1 - smoothstep(0.165, 0.185, py)) * 0.88;
+      const mExt = gateFore * smoothstep(0.04, -0.24, compAxis);
+      if (mExt >= 0.35) {
+        extForeVerts++;
+        if (wH > 0.7 && py > 0.01) extHandBleed++;
+      }
+      if (mFlexFore >= 0.35) flexForeVerts++;
+      if (mFlexHand >= 0.35) {
+        flexHandVerts++;
+        if (nz < -0.1) flexDorsalHandBleed++;
+      }
+      if (mExt >= 0.5 && mFlexFore >= 0.5) foreOverlap++;
+    }
+  });
+  assert.ok(extForeVerts >= 400, `hand_rig dorsal extensor coverage too low: ${extForeVerts}`);
+  assert.ok(flexForeVerts >= 400 && flexHandVerts >= 1000,
+    `hand_rig palmar flexor coverage too low: fore=${flexForeVerts}, hand=${flexHandVerts}`);
+  assert.equal(extHandBleed, 0, `hand_rig dorsal extensor bled onto ${extHandBleed} hand vertices`);
+  assert.equal(flexDorsalHandBleed, 0, `hand_rig palmar flexor bled onto ${flexDorsalHandBleed} dorsal hand vertices`);
+  assert.equal(foreOverlap, 0, `hand_rig dorsal extensor and palmar flexor overlapped on ${foreOverlap} forearm vertices`);
 });

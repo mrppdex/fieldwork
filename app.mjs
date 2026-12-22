@@ -83,6 +83,7 @@ import {
 import { getExerciseMetadata, EXERCISE_TIERS, PRIMARY_STIMULI } from "./exercise-metadata.mjs";
 import {
   normalizeAnatomySex,
+  getMuscleShortLabel,
   renderLibraryAnatomyPickerSVG,
   renderVitruvianMuscleOverlaySVG,
 } from "./anatomy.mjs";
@@ -639,6 +640,7 @@ let libraryPlan = "all";
 let libraryBlock = "all";
 let libraryMuscle = "all";
 let libraryMuscles = [];
+let libraryMuscleRole = "all"; // "all" | "primary"
 let libraryTier = "all";
 let libraryDifficulty = "all";
 let libraryStimulus = "all";
@@ -2158,19 +2160,23 @@ function formatMuscleLabel(mId) {
   return MUSCLE_TAXONOMY[mId]?.label || String(mId || "").replace(/_/g, " ");
 }
 
-function renderExerciseMetaChips(ex) {
+function renderExerciseMetaChips(ex, { highlightMuscles = [] } = {}) {
   if (!ex) return "";
   const meta = ex.difficulty != null && ex.primaryMuscles ? ex : getExerciseMetadata(ex.id) || ex;
   if (!meta || meta.difficulty == null) return "";
   const tier = meta.tier || "intermediate";
   const primary = Array.isArray(meta.primaryMuscles) ? meta.primaryMuscles : [];
   const secondary = Array.isArray(meta.secondaryMuscles) ? meta.secondaryMuscles : [];
+  const highlightSet =
+    Array.isArray(highlightMuscles) && highlightMuscles.length
+      ? new Set(highlightMuscles)
+      : null;
   const stim = meta.primaryStimulus ? String(meta.primaryStimulus).replace(/_/g, " ") : "";
   const recH = meta.recoveryHours;
   return `<div class="exercise-meta-chips">
     <span class="meta-diff-pill" data-tier="${escapeHtml(tier)}">Diff ${meta.difficulty}/10 · ${escapeHtml(tier)}</span>
-    ${primary.map((m) => `<span class="muscle-chip primary">1.0x ${escapeHtml(formatMuscleLabel(m))}</span>`).join("")}
-    ${secondary.map((m) => `<span class="muscle-chip secondary">0.5x ${escapeHtml(formatMuscleLabel(m))}</span>`).join("")}
+    ${primary.map((m) => `<span class="muscle-chip primary${highlightSet?.has(m) ? " is-matched" : ""}">1.0x ${escapeHtml(formatMuscleLabel(m))}</span>`).join("")}
+    ${secondary.map((m) => `<span class="muscle-chip secondary${highlightSet?.has(m) ? " is-matched" : ""}">0.5x ${escapeHtml(formatMuscleLabel(m))}</span>`).join("")}
     ${stim ? `<span class="stimulus-tag">${escapeHtml(stim)}</span>` : ""}
     ${recH ? `<span class="recovery-tag">${recH}h recovery</span>` : ""}
   </div>`;
@@ -3761,50 +3767,128 @@ function matchesDifficultyBand(diff, band) {
   return true;
 }
 
-function getLibraryMuscleCounts() {
-  const counts = Object.fromEntries(CANONICAL_MUSCLE_IDS.map((m) => [m, 0]));
-  for (const e of libraryItems()) {
+function getActiveLibraryMuscles() {
+  return libraryMuscles.length
+    ? libraryMuscles
+    : libraryMuscle !== "all"
+      ? [libraryMuscle]
+      : [];
+}
+
+function getLibraryBaseExercises() {
+  const q = query.trim().toLowerCase();
+  return libraryItems().filter((e) => {
     const meta = getExerciseMetadata(e.id);
-    const seen = new Set([...(meta?.primaryMuscles || []), ...(meta?.secondaryMuscles || [])]);
-    for (const m of seen) {
-      if (m in counts) counts[m] += 1;
+    if (libraryTier !== "all" && meta?.tier !== libraryTier) return false;
+    if (!matchesDifficultyBand(meta?.difficulty, libraryDifficulty)) return false;
+    if (libraryStimulus !== "all" && meta?.primaryStimulus !== libraryStimulus) return false;
+    if (!q) return true;
+    return `${e.name} ${e.gear} ${e.holdName || ""} ${e.gripType || ""} ${e.cue || ""}`
+      .toLowerCase()
+      .includes(q);
+  });
+}
+
+function getLibraryMuscleCounts() {
+  const counts = Object.fromEntries(
+    CANONICAL_MUSCLE_IDS.map((m) => [m, { total: 0, primary: 0, secondary: 0 }]),
+  );
+  for (const e of getLibraryBaseExercises()) {
+    const meta = getExerciseMetadata(e.id);
+    const prim = new Set(meta?.primaryMuscles || []);
+    const sec = new Set(meta?.secondaryMuscles || []);
+    for (const m of prim) {
+      if (m in counts) {
+        counts[m].primary += 1;
+        counts[m].total += 1;
+      }
+    }
+    for (const m of sec) {
+      if (m in counts && !prim.has(m)) {
+        counts[m].secondary += 1;
+        counts[m].total += 1;
+      }
     }
   }
   return counts;
 }
 
+function formatAnatomyReadoutMarkup(hoveredMuscleId = null, selected = getActiveLibraryMuscles(), counts = getLibraryMuscleCounts()) {
+  if (hoveredMuscleId && hoveredMuscleId in counts) {
+    const c = counts[hoveredMuscleId];
+    const isSel = selected.includes(hoveredMuscleId);
+    const fullName = formatMuscleLabel(hoveredMuscleId);
+    const breakdown =
+      libraryMuscleRole === "primary"
+        ? `<b class="is-primary">${c.primary} primary</b> <span class="anatomy-readout-muted">(${c.secondary} sec)</span>`
+        : `<b class="is-primary">${c.primary} primary</b> · <span>${c.secondary} secondary</span>`;
+    return `<span class="anatomy-readout-name">${escapeHtml(fullName)}${isSel ? ' <em class="anatomy-readout-tag">Active</em>' : ""}</span><span class="anatomy-readout-counts">${breakdown}</span>`;
+  }
+  if (selected.length > 0) {
+    let primMatches = 0;
+    let secOnlyMatches = 0;
+    for (const e of shownExercises) {
+      const meta = getExerciseMetadata(e.id);
+      const prim = meta?.primaryMuscles || [];
+      if (selected.some((m) => prim.includes(m))) primMatches += 1;
+      else secOnlyMatches += 1;
+    }
+    const labelSummary = selected.map((m) => getMuscleShortLabel(m)).join(" + ");
+    const breakdown =
+      libraryMuscleRole === "primary"
+        ? `<b class="is-primary">${primMatches} primary</b>`
+        : `<b class="is-primary">${primMatches} primary</b> · <span>${secOnlyMatches} secondary</span>`;
+    return `<span class="anatomy-readout-name">${escapeHtml(labelSummary)}</span><span class="anatomy-readout-counts">${breakdown}</span>`;
+  }
+  return `<span class="anatomy-readout-placeholder">Hover or tap any muscle group to inspect counts &amp; filter</span>`;
+}
+
+function updateAnatomyHoverReadout(hoveredMuscleId = null) {
+  const el = $(".library-anatomy-panel .anatomy-hover-readout");
+  if (!el) return;
+  el.dataset.hovered = hoveredMuscleId || "";
+  el.className = hoveredMuscleId
+    ? "anatomy-hover-readout is-inspecting"
+    : "anatomy-hover-readout";
+  el.innerHTML = formatAnatomyReadoutMarkup(hoveredMuscleId);
+}
+
 function renderLibraryAnatomyPanelInner() {
   const sex = normalizeAnatomySex(state.profile?.anatomySex);
-  const selected = libraryMuscles.length
-    ? libraryMuscles
-    : libraryMuscle !== "all"
-      ? [libraryMuscle]
-      : [];
+  const selected = getActiveLibraryMuscles();
   const counts = getLibraryMuscleCounts();
   return `<div class="library-anatomy-head">
       <div>
         <span class="micro">Target anatomy</span>
-        <p class="help" style="margin:2px 0 0;">Click muscles on the ${sex} body map to filter exercises</p>
+        <p class="help" style="margin:2px 0 0;">Click muscles on the ${sex} atlas to filter</p>
       </div>
       <div class="library-anatomy-actions">
         <div class="anatomy-sex-toggle" role="group" aria-label="Anatomy illustration model">
           <button type="button" class="tiny-btn ${sex === "male" ? "on" : ""}" data-set-anatomy-sex="male" aria-pressed="${sex === "male"}">Male</button>
           <button type="button" class="tiny-btn ${sex === "female" ? "on" : ""}" data-set-anatomy-sex="female" aria-pressed="${sex === "female"}">Female</button>
         </div>
-        ${selected.length ? `<button type="button" class="textlink" data-action="clear-library-muscles">All muscles</button>` : ""}
       </div>
+    </div>
+    <div class="library-anatomy-controls">
+      <div class="anatomy-role-toggle" role="group" aria-label="Muscle role filter">
+        <button type="button" class="tiny-btn ${libraryMuscleRole === "all" ? "on" : ""}" data-set-muscle-role="all" aria-pressed="${libraryMuscleRole === "all"}">All roles</button>
+        <button type="button" class="tiny-btn ${libraryMuscleRole === "primary" ? "on" : ""}" data-set-muscle-role="primary" aria-pressed="${libraryMuscleRole === "primary"}">Primary only</button>
+      </div>
+      ${selected.length ? `<button type="button" class="textlink" data-action="clear-library-muscles">All muscles</button>` : ""}
     </div>
     ${
       selected.length
         ? `<div class="library-selected-muscles">${selected
-            .map(
-              (m) =>
-                `<button type="button" class="muscle-chip primary" data-anatomy-muscle="${escapeHtml(m)}" title="Remove filter">${escapeHtml(formatMuscleLabel(m))} ×</button>`,
-            )
+            .map((m) => {
+              const c = counts[m] || { primary: 0, total: 0 };
+              const countHint = libraryMuscleRole === "primary" ? `${c.primary}p` : `${c.primary}p/${c.total}`;
+              return `<button type="button" class="muscle-chip primary is-matched" data-anatomy-muscle="${escapeHtml(m)}" title="Remove ${escapeHtml(formatMuscleLabel(m))} filter">${escapeHtml(getMuscleShortLabel(m))} <span class="chip-count">${countHint}</span> ×</button>`;
+            })
             .join("")}</div>`
         : ""
     }
-    ${renderLibraryAnatomyPickerSVG({ sex, selectedMuscles: selected, muscleCounts: counts })}`;
+    <div class="anatomy-hover-readout" aria-live="polite" data-hovered="">${formatAnatomyReadoutMarkup(null, selected, counts)}</div>
+    ${renderLibraryAnatomyPickerSVG({ sex, selectedMuscles: selected, muscleCounts: counts, roleFilter: libraryMuscleRole })}`;
 }
 
 function renderLibraryAnatomyPanel() {
@@ -3812,41 +3896,55 @@ function renderLibraryAnatomyPanel() {
 }
 
 function libraryCards() {
-  const q = query.trim().toLowerCase();
-  const activeMuscles = libraryMuscles.length
-    ? libraryMuscles
-    : libraryMuscle !== "all"
-      ? [libraryMuscle]
-      : [];
-  shownExercises = libraryItems()
+  const activeMuscles = getActiveLibraryMuscles();
+  const baseItems = getLibraryBaseExercises();
+  const matchInfo = new Map();
+
+  shownExercises = baseItems
     .filter((e) => {
+      if (activeMuscles.length === 0) return true;
       const meta = getExerciseMetadata(e.id);
-      if (activeMuscles.length > 0) {
-        const prim = meta?.primaryMuscles || [];
-        const sec = meta?.secondaryMuscles || [];
-        const hitsAny = activeMuscles.some((m) => prim.includes(m) || sec.includes(m));
-        if (!hitsAny) return false;
+      const prim = meta?.primaryMuscles || [];
+      const sec = meta?.secondaryMuscles || [];
+      const primHits = activeMuscles.filter((m) => prim.includes(m)).length;
+      const secHits = activeMuscles.filter((m) => !prim.includes(m) && sec.includes(m)).length;
+      if (libraryMuscleRole === "primary") {
+        if (primHits === 0) return false;
+      } else if (primHits + secHits === 0) {
+        return false;
       }
-      if (libraryTier !== "all" && meta?.tier !== libraryTier) return false;
-      if (!matchesDifficultyBand(meta?.difficulty, libraryDifficulty)) return false;
-      if (libraryStimulus !== "all" && meta?.primaryStimulus !== libraryStimulus) return false;
-      return `${e.name} ${e.gear} ${e.holdName || ""} ${e.gripType || ""} ${e.cue || ""}`
-        .toLowerCase()
-        .includes(q);
+      const specificity = prim.length > 0 ? primHits / prim.length : 0;
+      matchInfo.set(e.id, { primHits, secHits, totalHits: primHits + secHits, specificity });
+      return true;
     })
     .sort((a, b) => {
       if (activeMuscles.length > 0) {
-        const am = getExerciseMetadata(a.id);
-        const bm = getExerciseMetadata(b.id);
-        const aPrim = activeMuscles.filter((m) => (am?.primaryMuscles || []).includes(m)).length;
-        const bPrim = activeMuscles.filter((m) => (bm?.primaryMuscles || []).includes(m)).length;
-        if (bPrim !== aPrim) return bPrim - aPrim;
+        const am = matchInfo.get(a.id) || { primHits: 0, totalHits: 0, specificity: 0 };
+        const bm = matchInfo.get(b.id) || { primHits: 0, totalHits: 0, specificity: 0 };
+        if (bm.primHits !== am.primHits) return bm.primHits - am.primHits;
+        if (bm.totalHits !== am.totalHits) return bm.totalHits - am.totalHits;
+        if (bm.specificity !== am.specificity) return bm.specificity - am.specificity;
       }
       return a.name.localeCompare(b.name);
     });
+
+  let primaryCount = 0;
+  if (activeMuscles.length > 0) {
+    for (const e of shownExercises) {
+      if ((matchInfo.get(e.id)?.primHits || 0) > 0) primaryCount += 1;
+    }
+  }
   const count = $("#library-count");
   if (count) {
-    count.textContent = `${shownExercises.length} ${shownExercises.length === 1 ? "exercise" : "exercises"}`;
+    const noun = shownExercises.length === 1 ? "exercise" : "exercises";
+    if (activeMuscles.length > 0) {
+      count.textContent =
+        libraryMuscleRole === "primary"
+          ? `${shownExercises.length} primary ${noun}`
+          : `${shownExercises.length} ${noun} · ${primaryCount} primary`;
+    } else {
+      count.textContent = `${shownExercises.length} ${noun}`;
+    }
   }
   return shownExercises.length
     ? shownExercises
@@ -3854,10 +3952,27 @@ function libraryCards() {
           const holdSummary = [e.holdName, e.gripType, e.edgeMm ? `${e.edgeMm} mm` : ""]
             .filter(Boolean)
             .join(" · ");
-          return `<button type="button" class="exercise-card" data-demo="${i}" data-exercise-id="${escapeHtml(e.id)}"><div class="card-top"><span class="ex-icon tone${plans.findIndex((p) => p.id === e.plan) % 3}">${icon(e.plan, 18)}</span><span class="local-label">${e.block}</span></div><h3>${escapeHtml(e.name)}</h3><small>${escapeHtml(e.gear)}${holdSummary ? ` · ${escapeHtml(holdSummary)}` : ""}</small>${renderExerciseMetaChips(e)}<span class="textlink">${icon("play", 11)} View 3D movement</span></button>`;
+          const mi = activeMuscles.length > 0 ? matchInfo.get(e.id) : null;
+          const roleBadge = mi
+            ? mi.primHits > 0
+              ? `<span class="muscle-match-badge is-primary">Primary target</span>`
+              : `<span class="muscle-match-badge is-secondary">Secondary</span>`
+            : "";
+          return `<button type="button" class="exercise-card" data-demo="${i}" data-exercise-id="${escapeHtml(e.id)}"><div class="card-top"><span class="ex-icon tone${plans.findIndex((p) => p.id === e.plan) % 3}">${icon(e.plan, 18)}</span><span class="card-top-badges">${roleBadge}<span class="local-label">${e.block}</span></span></div><h3>${escapeHtml(e.name)}</h3><small>${escapeHtml(e.gear)}${holdSummary ? ` · ${escapeHtml(holdSummary)}` : ""}</small>${renderExerciseMetaChips(e, { highlightMuscles: activeMuscles })}<span class="textlink">${icon("play", 11)} View 3D movement</span></button>`;
         })
         .join("")
-    : '<p class="empty">No matching exercises. Try another search or filter.</p>';
+    : `<p class="empty">${
+        activeMuscles.length > 0 && libraryMuscleRole === "primary"
+          ? 'No exercises target this muscle as primary with the current filters. Try switching to "All roles" or clearing a filter.'
+          : "No matching exercises. Try another search or filter."
+      }</p>`;
+}
+
+function syncLibraryViewPanels() {
+  const grid = $(".library-grid");
+  if (grid) grid.innerHTML = libraryCards();
+  const panel = $(".library-anatomy-panel");
+  if (panel) panel.innerHTML = renderLibraryAnatomyPanelInner();
 }
 
 function renderLibraryView() {
@@ -8739,10 +8854,7 @@ main.addEventListener("click", (ev) => {
     libraryMuscle = libraryMuscles[0] || "all";
     const sel = $("#library-muscle");
     if (sel) sel.value = libraryMuscle;
-    const panel = $(".library-anatomy-panel");
-    if (panel) panel.innerHTML = renderLibraryAnatomyPanelInner();
-    const grid = $(".library-grid");
-    if (grid) grid.innerHTML = libraryCards();
+    syncLibraryViewPanels();
     return;
   }
 
@@ -8961,42 +9073,29 @@ main.addEventListener("click", (ev) => {
     checkIn.soreness = {};
     writeStorage("checkin", checkIn);
     render();
-  } else if (d.anatomyMuscle) {
-    const mId = d.anatomyMuscle;
-    if (libraryMuscles.includes(mId)) {
-      libraryMuscles = libraryMuscles.filter((x) => x !== mId);
-    } else {
-      libraryMuscles = [...libraryMuscles, mId];
-    }
-    libraryMuscle = libraryMuscles[0] || "all";
-    const sel = $("#library-muscle");
-    if (sel) sel.value = libraryMuscle;
-    const panel = $(".library-anatomy-panel");
-    if (panel) panel.innerHTML = renderLibraryAnatomyPanelInner();
-    const grid = $(".library-grid");
-    if (grid) grid.innerHTML = libraryCards();
   } else if (d.action === "clear-library-muscles") {
     libraryMuscles = [];
     libraryMuscle = "all";
     const sel = $("#library-muscle");
     if (sel) sel.value = "all";
-    const panel = $(".library-anatomy-panel");
-    if (panel) panel.innerHTML = renderLibraryAnatomyPanelInner();
-    const grid = $(".library-grid");
-    if (grid) grid.innerHTML = libraryCards();
+    syncLibraryViewPanels();
+  } else if (d.setMuscleRole) {
+    libraryMuscleRole = d.setMuscleRole === "primary" ? "primary" : "all";
+    syncLibraryViewPanels();
   } else if (d.setAnatomySex) {
     const nextSex = normalizeAnatomySex(d.setAnatomySex);
     state = { ...state, profile: { ...state.profile, anatomySex: nextSex, updatedAt: Date.now() } };
     persistState();
     const panel = $(".library-anatomy-panel");
     if (panel) panel.innerHTML = renderLibraryAnatomyPanelInner();
-    const stageHud = $(".vitruvian-muscle-hud");
-    if (stageHud?.dataset.vitruvianExercise) {
-      stageHud.innerHTML = renderVitruvianMuscleOverlaySVG(stageHud.dataset.vitruvianExercise, {
-        sex: nextSex,
-        difficultyScalePct: sessionDifficultyScalePct,
-        compact: stageHud.dataset.slot === "player",
-      });
+    for (const hud of document.querySelectorAll(".vitruvian-muscle-hud")) {
+      if (hud?.dataset?.vitruvianExercise) {
+        hud.innerHTML = renderVitruvianMuscleOverlaySVG(hud.dataset.vitruvianExercise, {
+          sex: nextSex,
+          difficultyScalePct: sessionDifficultyScalePct,
+          compact: hud.dataset.slot === "player",
+        });
+      }
     }
   } else if (d.toggleBlock !== undefined) {
     const bIdx = Number(d.toggleBlock);
@@ -9272,11 +9371,46 @@ main.addEventListener("click", (ev) => {
   }
 });
 
+// Live hover & keyboard focus readout on the interactive #library anatomy atlas
+function findAnatomyHoverTarget(node) {
+  const reg = node?.closest?.("[data-anatomy-muscle]");
+  if (!reg) return null;
+  return reg.closest?.(".library-anatomy-panel") ? reg : null;
+}
+
+main.addEventListener("mouseover", (ev) => {
+  const reg = findAnatomyHoverTarget(ev.target);
+  if (reg?.dataset?.anatomyMuscle) {
+    updateAnatomyHoverReadout(reg.dataset.anatomyMuscle);
+  }
+});
+main.addEventListener("mouseout", (ev) => {
+  const fromReg = findAnatomyHoverTarget(ev.target);
+  if (!fromReg) return;
+  const toReg = findAnatomyHoverTarget(ev.relatedTarget);
+  if (!toReg) {
+    updateAnatomyHoverReadout(null);
+  }
+});
+main.addEventListener("focusin", (ev) => {
+  const reg = findAnatomyHoverTarget(ev.target);
+  if (reg?.dataset?.anatomyMuscle) {
+    updateAnatomyHoverReadout(reg.dataset.anatomyMuscle);
+  }
+});
+main.addEventListener("focusout", (ev) => {
+  const fromReg = findAnatomyHoverTarget(ev.target);
+  if (!fromReg) return;
+  const toReg = findAnatomyHoverTarget(ev.relatedTarget);
+  if (!toReg) {
+    updateAnatomyHoverReadout(null);
+  }
+});
+
 main.addEventListener("input", (e) => {
   if (e.target.id === "search") {
     query = e.target.value;
-    const grid = $(".library-grid");
-    if (grid) grid.innerHTML = libraryCards();
+    syncLibraryViewPanels();
   }
 });
 
@@ -9295,13 +9429,10 @@ main.addEventListener("change", async (e) => {
     else if (id === "library-muscle") {
       libraryMuscle = e.target.value;
       libraryMuscles = libraryMuscle === "all" ? [] : [libraryMuscle];
-      const panel = $(".library-anatomy-panel");
-      if (panel) panel.innerHTML = renderLibraryAnatomyPanelInner();
     } else if (id === "library-difficulty") libraryDifficulty = e.target.value;
     else if (id === "library-stimulus") libraryStimulus = e.target.value;
     else libraryTier = e.target.value;
-    const grid = $(".library-grid");
-    if (grid) grid.innerHTML = libraryCards();
+    syncLibraryViewPanels();
   } else if (id === "import-backup-input") {
     const file = e.target.files?.[0];
     if (!file) return;

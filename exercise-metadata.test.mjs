@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { getExerciseCatalog } from './engine.mjs';
 import { EXERCISE_PROFILES } from './adaptive.mjs';
+import { CANONICAL_MUSCLE_IDS, MUSCLE_TAXONOMY } from './science.mjs';
 import {
   CANONICAL_MUSCLES,
   EXERCISE_TIERS,
@@ -208,4 +209,53 @@ test('all 10 mocap exercises pass metadata validation and resolveProgressionStep
   // Verify INTERNAL_GEAR_MAP gates band/dumbbell exercises without profiles when gear is missing
   // (e.g. single-leg-calf-hold can still regress to bent-knee-soleus-hold because 'Clear wall' is always available)
   assert.equal(resolveProgressionStep('single-leg-calf-hold', -1, { equipmentIds: [] }).stepsTaken, -1);
+});
+
+test('Phase 4 kinesiology guardrails: anatomically accurate primary/secondary mappings & MUSCLE_TAXONOMY metadata', () => {
+  // 1. No phantom antagonist / inverted muscles on key isolation & abduction exercises
+  const tib = getExerciseMetadata('tibialis-raise');
+  assert.ok(tib.primaryMuscles.includes('tibialis_foot'), 'tibialis-raise must target tibialis_foot as primary');
+  assert.equal(tib.secondaryMuscles.includes('calves_achilles'), false, 'tibialis-raise must not include antagonist calves_achilles');
+
+  for (const id of ['side-lying-hip-abduction', 'banded-glute-bridge', 'banded-monster-walk']) {
+    const m = getExerciseMetadata(id);
+    assert.equal(m.primaryMuscles.includes('hip_flexors_adductors'), false, `${id} abduction drill must not list hip_flexors_adductors as primary`);
+    assert.equal(m.secondaryMuscles.includes('hip_flexors_adductors'), false, `${id} abduction drill must not list hip_flexors_adductors as secondary`);
+  }
+
+  const sbb = getExerciseMetadata('step-back-burpee');
+  assert.equal(sbb.primaryMuscles.includes('pecs'), false, 'step-back-burpee (no push-up) must not list pecs as primary');
+  assert.equal(sbb.secondaryMuscles.includes('pecs'), false, 'step-back-burpee (no push-up) must not list pecs as secondary');
+
+  assert.equal(getExerciseMetadata('calf-roll').secondaryMuscles.includes('tibialis_foot'), false);
+  assert.equal(getExerciseMetadata('ankle-rock').secondaryMuscles.includes('quads'), false);
+  assert.equal(getExerciseMetadata('dead-bug').secondaryMuscles.includes('lower_back_erectors'), false);
+  assert.equal(getExerciseMetadata('assisted-stand-up').bodyRegion, 'full');
+
+  // 2. Prime-mover & synergist accuracy on headline exercises
+  const bc = getExerciseMetadata('bicycle-crunch');
+  assert.deepEqual(bc.primaryMuscles, ['core_obliques', 'core_anterior']);
+  assert.ok(bc.secondaryMuscles.includes('hip_flexors_adductors'), 'bicycle-crunch must include hip_flexors_adductors secondary');
+
+  const wec = getExerciseMetadata('wrist-extensor-curl');
+  assert.ok(wec.primaryMuscles.includes('forearm_extensors_pronators'), 'wrist-extensor-curl must target forearm_extensors_pronators primary');
+  assert.ok(wec.secondaryMuscles.includes('finger_flexors'), 'wrist-extensor-curl must include finger_flexors grip secondary');
+
+  const cp = getExerciseMetadata('copenhagen-plank');
+  assert.ok(cp.primaryMuscles.includes('hip_flexors_adductors') && cp.primaryMuscles.includes('core_obliques'),
+    'copenhagen-plank must list hip_flexors_adductors and core_obliques as primary');
+
+  // 3. All 18 MUSCLE_TAXONOMY entries carry unique non-empty shortLabel & description
+  assert.equal(CANONICAL_MUSCLE_IDS.length, 18);
+  const shortLabels = new Set();
+  for (const id of CANONICAL_MUSCLE_IDS) {
+    const entry = MUSCLE_TAXONOMY[id];
+    assert.ok(entry, `Missing MUSCLE_TAXONOMY entry for ${id}`);
+    assert.equal(typeof entry.shortLabel, 'string', `${id} missing shortLabel`);
+    assert.ok(entry.shortLabel.trim().length > 0, `${id} empty shortLabel`);
+    assert.equal(typeof entry.description, 'string', `${id} missing description`);
+    assert.ok(entry.description.trim().length >= 20, `${id} description too short`);
+    shortLabels.add(entry.shortLabel.trim());
+  }
+  assert.equal(shortLabels.size, 18, `Expected 18 unique MUSCLE_TAXONOMY shortLabels, got ${shortLabels.size}`);
 });

@@ -281,8 +281,8 @@ export const SCIENTIFIC_METHODS_REGISTRY = Object.freeze({
 
 const TIER_KEYS = ['foundation', 'intermediate', 'advanced', 'elite'];
 
-function makeMuscle(id, label, region, recoveryHours, mev, mav, mrv) {
-  return { id, label, region, recoveryHours, mev, mav, mrv };
+function makeMuscle(id, label, region, recoveryHours, mev, mav, mrv, shortLabel, description) {
+  return Object.freeze({ id, label, shortLabel, region, description, recoveryHours, mev, mav, mrv });
 }
 
 export const MUSCLE_TAXONOMY = Object.freeze({
@@ -294,6 +294,8 @@ export const MUSCLE_TAXONOMY = Object.freeze({
     { foundation: 3, intermediate: 5, advanced: 7, elite: 9 },
     { foundation: [5, 8], intermediate: [8, 13], advanced: [10, 16], elite: [12, 20] },
     { foundation: 10, intermediate: 16, advanced: 20, elite: 24 },
+    'Finger Flexors',
+    'Deep and superficial finger flexors (FDP, FDS, FPL) and palmar hand intrinsics governing crimp, open-hand drag, pinch, and bar grip strength.',
   ),
   forearm_extensors_pronators: makeMuscle(
     'forearm_extensors_pronators',
@@ -303,6 +305,8 @@ export const MUSCLE_TAXONOMY = Object.freeze({
     { foundation: 2, intermediate: 4, advanced: 6, elite: 8 },
     { foundation: [4, 8], intermediate: [6, 12], advanced: [8, 14], elite: [10, 18] },
     { foundation: 12, intermediate: 16, advanced: 20, elite: 24 },
+    'Forearm Extensors',
+    'Dorsal wrist and finger extensors (ECRB, ECRL, ECU, ED), brachioradialis, pronator teres, and supinator stabilizing wrist posture under load.',
   ),
   lats_teres: makeMuscle(
     'lats_teres',
@@ -312,6 +316,8 @@ export const MUSCLE_TAXONOMY = Object.freeze({
     { foundation: 6, intermediate: 8, advanced: 10, elite: 12 },
     { foundation: [8, 14], intermediate: [12, 18], advanced: [14, 22], elite: [16, 26] },
     { foundation: 16, intermediate: 22, advanced: 26, elite: 30 },
+    'Lats',
+    'Latissimus dorsi and teres major driving shoulder extension, adduction, and humeral depression in pull-ups, rows, hangs, and levers.',
   ),
   upper_back_scapular: makeMuscle(
     'upper_back_scapular',
@@ -321,6 +327,8 @@ export const MUSCLE_TAXONOMY = Object.freeze({
     { foundation: 6, intermediate: 8, advanced: 10, elite: 12 },
     { foundation: [8, 14], intermediate: [12, 18], advanced: [14, 22], elite: [16, 26] },
     { foundation: 18, intermediate: 22, advanced: 26, elite: 32 },
+    'Upper Back',
+    'Upper, middle, and lower trapezius, rhomboids, serratus anterior, and posterior rotator cuff (infraspinatus, teres minor) governing scapular control and shoulder stability.',
   ),
   biceps_brachialis: makeMuscle(
     'biceps_brachialis',
@@ -330,6 +338,8 @@ export const MUSCLE_TAXONOMY = Object.freeze({
     { foundation: 4, intermediate: 6, advanced: 8, elite: 10 },
     { foundation: [6, 12], intermediate: [10, 16], advanced: [12, 20], elite: [14, 24] },
     { foundation: 14, intermediate: 20, advanced: 24, elite: 28 },
+    'Biceps',
+    'Biceps brachii and brachialis driving elbow flexion, forearm supination, and isometric lock-off strength.',
   ),
   pecs: makeMuscle(
     'pecs',
@@ -339,6 +349,8 @@ export const MUSCLE_TAXONOMY = Object.freeze({
     { foundation: 4, intermediate: 6, advanced: 8, elite: 10 },
     { foundation: [8, 12], intermediate: [10, 16], advanced: [12, 20], elite: [14, 22] },
     { foundation: 14, intermediate: 20, advanced: 24, elite: 28 },
+    'Chest',
+    'Clavicular and sternocostal heads of pectoralis major (with pectoralis minor) driving horizontal adduction, pressing, and parallel-bar dips.',
   ),
   anterior_delts: makeMuscle(
     'anterior_delts',
@@ -348,6 +360,8 @@ export const MUSCLE_TAXONOMY = Object.freeze({
     { foundation: 2, intermediate: 4, advanced: 6, elite: 8 },
     { foundation: [4, 8], intermediate: [6, 12], advanced: [8, 14], elite: [10, 18] },
     { foundation: 12, intermediate: 16, advanced: 20, elite: 24 },
+    'Front Delts',
+    'Clavicular anterior deltoid fibers driving shoulder flexion, incline pressing, handstand support, and overhead pressing.',
   ),
   lateral_posterior_delts: makeMuscle(
     'lateral_posterior_delts',
@@ -357,6 +371,8 @@ export const MUSCLE_TAXONOMY = Object.freeze({
     { foundation: 4, intermediate: 6, advanced: 8, elite: 10 },
     { foundation: [6, 12], intermediate: [10, 16], advanced: [12, 20], elite: [14, 24] },
     { foundation: 16, intermediate: 20, advanced: 24, elite: 28 },
+    'Side/Rear Delts',
+    'Acromial lateral and spinal posterior deltoids driving shoulder abduction, horizontal abduction, external rotation, and overhead stabilization.',
   ),
   triceps: makeMuscle(
     'triceps',
@@ -366,6 +382,8 @@ export const MUSCLE_TAXONOMY = Object.freeze({
     { foundation: 4, intermediate: 6, advanced: 8, elite: 10 },
     { foundation: [6, 10], intermediate: [8, 14], advanced: [10, 18], elite: [12, 22] },
     { foundation: 14, intermediate: 18, advanced: 22, elite: 26 },
+    'Triceps',
+    'Long, lateral, and medial heads of triceps brachii driving elbow extension across push-ups, presses, dips, and inverted lockouts.',
   ),
   core_anterior: makeMuscle(
     'core_anterior',
@@ -375,6 +393,8 @@ export const MUSCLE_TAXONOMY = Object.freeze({
     { foundation: 4, intermediate: 6, advanced: 8, elite: 10 },
     { foundation: [6, 12], intermediate: [8, 16], advanced: [10, 18], elite: [12, 22] },
     { foundation: 16, intermediate: 20, advanced: 24, elite: 28 },
+    'Abs',
+    'Rectus abdominis and transversus abdominis controlling spinal flexion, posterior pelvic tilt, and anti-extension trunk bracing.',
   ),
   core_obliques: makeMuscle(
     'core_obliques',
@@ -384,6 +404,8 @@ export const MUSCLE_TAXONOMY = Object.freeze({
     { foundation: 3, intermediate: 5, advanced: 7, elite: 9 },
     { foundation: [5, 10], intermediate: [7, 14], advanced: [9, 16], elite: [11, 20] },
     { foundation: 14, intermediate: 18, advanced: 22, elite: 26 },
+    'Obliques',
+    'External and internal obliques plus quadratus lumborum controlling trunk rotation, anti-rotation, and lateral flexion stability.',
   ),
   lower_back_erectors: makeMuscle(
     'lower_back_erectors',
@@ -393,6 +415,8 @@ export const MUSCLE_TAXONOMY = Object.freeze({
     { foundation: 3, intermediate: 5, advanced: 7, elite: 9 },
     { foundation: [5, 9], intermediate: [7, 12], advanced: [9, 15], elite: [11, 18] },
     { foundation: 12, intermediate: 16, advanced: 20, elite: 24 },
+    'Lower Back',
+    'Lumbar erector spinae (iliocostalis, longissimus, spinalis) and multifidus driving spinal extension and anti-flexion hinging support.',
   ),
   glutes: makeMuscle(
     'glutes',
@@ -402,6 +426,8 @@ export const MUSCLE_TAXONOMY = Object.freeze({
     { foundation: 4, intermediate: 6, advanced: 8, elite: 10 },
     { foundation: [6, 12], intermediate: [10, 16], advanced: [12, 20], elite: [14, 24] },
     { foundation: 14, intermediate: 20, advanced: 24, elite: 28 },
+    'Glutes',
+    'Gluteus maximus, medius, and minimus driving hip extension, hip abduction, external rotation, and single-leg pelvic stability.',
   ),
   quads: makeMuscle(
     'quads',
@@ -411,6 +437,8 @@ export const MUSCLE_TAXONOMY = Object.freeze({
     { foundation: 4, intermediate: 6, advanced: 8, elite: 10 },
     { foundation: [8, 12], intermediate: [10, 16], advanced: [12, 20], elite: [14, 22] },
     { foundation: 14, intermediate: 20, advanced: 24, elite: 28 },
+    'Quads',
+    'Rectus femoris and vasti (lateralis, medialis, intermedius) driving knee extension and landing deceleration across squats, lunges, and jumps.',
   ),
   hamstrings: makeMuscle(
     'hamstrings',
@@ -420,6 +448,8 @@ export const MUSCLE_TAXONOMY = Object.freeze({
     { foundation: 4, intermediate: 6, advanced: 8, elite: 10 },
     { foundation: [6, 10], intermediate: [8, 14], advanced: [10, 18], elite: [12, 20] },
     { foundation: 12, intermediate: 18, advanced: 22, elite: 26 },
+    'Hamstrings',
+    'Biceps femoris, semitendinosus, and semimembranosus driving hip extension and eccentric/concentric knee flexion across hinges and Nordics.',
   ),
   hip_flexors_adductors: makeMuscle(
     'hip_flexors_adductors',
@@ -429,6 +459,8 @@ export const MUSCLE_TAXONOMY = Object.freeze({
     { foundation: 2, intermediate: 4, advanced: 6, elite: 8 },
     { foundation: [4, 8], intermediate: [6, 12], advanced: [8, 14], elite: [10, 18] },
     { foundation: 12, intermediate: 16, advanced: 20, elite: 24 },
+    'Hip Flexors/Add',
+    'Iliopsoas, TFL, and medial thigh adductors (longus, brevis, magnus, gracilis) driving hip flexion, groin adduction, and lateral lunge control.',
   ),
   calves_achilles: makeMuscle(
     'calves_achilles',
@@ -438,6 +470,8 @@ export const MUSCLE_TAXONOMY = Object.freeze({
     { foundation: 4, intermediate: 6, advanced: 8, elite: 10 },
     { foundation: [6, 12], intermediate: [8, 16], advanced: [10, 18], elite: [12, 22] },
     { foundation: 16, intermediate: 20, advanced: 24, elite: 28 },
+    'Calves',
+    'Gastrocnemius, soleus, and Achilles tendon driving ankle plantarflexion and elastic stretch-shortening rebound in hops and sprints.',
   ),
   tibialis_foot: makeMuscle(
     'tibialis_foot',
@@ -447,6 +481,8 @@ export const MUSCLE_TAXONOMY = Object.freeze({
     { foundation: 2, intermediate: 4, advanced: 6, elite: 8 },
     { foundation: [4, 8], intermediate: [6, 12], advanced: [8, 14], elite: [10, 18] },
     { foundation: 14, intermediate: 18, advanced: 22, elite: 26 },
+    'Tibialis/Foot',
+    'Tibialis anterior, ankle dorsiflexors, peroneals, and intrinsic foot arch muscles controlling dorsiflexion, shin resilience, and single-leg balance.',
   ),
 });
 

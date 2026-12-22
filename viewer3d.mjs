@@ -2237,7 +2237,7 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
     || id === 'supine-side-stretch' || id === 'single-leg-deadlift' || id === 'high-knee-sprint'
     || id === 'pistol-squat' || id === 'standing-knee-hug' || id === 'single-leg-calf-hold'
     || id === 'single-leg-pogo' || id === 'worlds-greatest-stretch' || id === 'standing-cross-crunch'
-    || id === 'mountain-climber-sprint' || id === 'slow-mountain-climber';
+    || id === 'mountain-climber-sprint' || id === 'slow-mountain-climber' || id === 'bicycle-crunch';
   if (!isHanging && !isDipSupport && !isSeatedFloor && !isBenchEx && !pinchDrills.has(id) && id !== 'side-plank' && id !== 'copenhagen-plank') {
     const refRecLeg = isUnilateralStraight ? Math.max(recLegR, recLegL) : Math.min(recLegR, recLegL);
     const straightW = smoothstep(0.88 * legSpan, 0.998 * legSpan, refRecLeg);
@@ -2394,10 +2394,19 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
     const totalTwist = clamp(Math.atan2(twistSin, twistCos), -maxSpineTwist, maxSpineTwist);
     const fwdAt = (frac) => pFwdProj.clone().applyAxisAngle(spineUp, totalTwist * frac);
 
-    // Optional gentle sagittal arch/round curve for dedicated spinal mobility drills (cat-cow, cobra, down-dog-to-cobra, diving-push-up)
+    // Optional gentle sagittal arch/round curve for dedicated spinal mobility & supine crunch drills
     let sagCurveRad = 0;
-    const sagAxis = new THREE.Vector3().crossVectors(spineUp, cfProj);
-    if ((id === 'cat-cow' || id === 'cobra-stretch' || id === 'down-dog-to-cobra' || id === 'diving-push-up') && sagAxis.lengthSq() > 1e-4) {
+    let hipsSagFrac = 0;
+    let spineSagFracs = [-0.25, 0.15, 0.65];
+    const isSupineCrunch = id === 'bicycle-crunch';
+    const sagAxis = new THREE.Vector3().crossVectors(spineUp, isSupineCrunch ? pFwdProj : cfProj);
+    if (isSupineCrunch && sagAxis.lengthSq() > 1e-4) {
+      sagAxis.normalize();
+      const supineW = smoothstep(0.05, 0.45, pFwdProj.y) * (1 - smoothstep(0.70, 0.92, spineUp.y));
+      sagCurveRad = (20 * Math.PI / 180) * supineW;
+      hipsSagFrac = -0.50;
+      spineSagFracs = [-0.15, 0.22, 0.65];
+    } else if ((id === 'cat-cow' || id === 'cobra-stretch' || id === 'down-dog-to-cobra' || id === 'diving-push-up') && sagAxis.lengthSq() > 1e-4) {
       sagAxis.normalize();
       const headPitch = Math.atan2(headUnit.dot(cfProj), headUnit.dot(spineUp));
       sagCurveRad = clamp(headPitch * 0.35, -18 * Math.PI / 180, 18 * Math.PI / 180);
@@ -2406,10 +2415,10 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
       ? spineUp.clone().applyAxisAngle(sagAxis, sagCurveRad * frac)
       : spineUp;
 
-    aimMixamoBone(bones, rest, 'mixamorig:Hips', spineUp, pFwdProj);
-    aimMixamoBone(bones, rest, 'mixamorig:Spine', dirAt(-0.25), fwdAt(0.24));
-    aimMixamoBone(bones, rest, 'mixamorig:Spine1', dirAt(0.15), fwdAt(0.62));
-    aimMixamoBone(bones, rest, 'mixamorig:Spine2', dirAt(0.65), fwdAt(1.0));
+    aimMixamoBone(bones, rest, 'mixamorig:Hips', dirAt(hipsSagFrac), pFwdProj);
+    aimMixamoBone(bones, rest, 'mixamorig:Spine', dirAt(spineSagFracs[0]), fwdAt(0.24));
+    aimMixamoBone(bones, rest, 'mixamorig:Spine1', dirAt(spineSagFracs[1]), fwdAt(0.62));
+    aimMixamoBone(bones, rest, 'mixamorig:Spine2', dirAt(spineSagFracs[2]), fwdAt(1.0));
   } else {
     aimMixamoBone(bones, rest, 'mixamorig:Hips', spineUp, pelvisFwd);
     aimMixamoBone(bones, rest, 'mixamorig:Spine', spineUp, cf);
@@ -3346,6 +3355,8 @@ export function getInitialOrbit(id) {
       ? 0.0
       : prone.has(id)
         ? 0.28
+        : id === 'bicycle-crunch'
+          ? 0.56
       : (id === 'wall-handstand-shift' || id === 'wall-slides' || id === 'tibialis-raise' || id === 'bent-knee-soleus-hold')
         ? 0.55
         : id === 'pallof-press'
@@ -3355,7 +3366,11 @@ export function getInitialOrbit(id) {
             : boardHangs.has(id)
               ? -0.85
               : -0.46,
-    pitch: prone.has(id) ? 0.79 : (id === 'pallof-press' ? 0.22 : 0.19),
+    pitch: prone.has(id)
+      ? 0.79
+      : id === 'bicycle-crunch'
+        ? 0.42
+        : (id === 'pallof-press' ? 0.22 : 0.19),
   };
 }
 
@@ -3530,7 +3545,9 @@ function createStudioEnvironment(renderer3) {
   }
 }
 
-const MUSCLE_GLSL_HELPERS = /* glsl */ `
+// Shared anatomical shader primitives & 4-stop Vitruvian intensity palette (LINEAR RGB)
+// Matches anatomy.mjs intensityToMuscleColor: Low sage-teal -> Secondary chartreuse-gold -> High amber-orange -> Peak coral-crimson
+const MUSCLE_GLSL_CORE = /* glsl */ `
 varying vec3 vBindPos;
 varying vec3 vBindNorm;
 uniform float uMuscles[18];
@@ -3560,28 +3577,72 @@ void fwAccumMuscle(float act, float mask, float fiber, inout float bestAct, inou
   }
 }
 
-// Subtle anatomical contour lines for sculptural studio maquette depth
+void fwMuscleColorRamp(float act, out vec3 colDeep, out vec3 colHi) {
+  // 4 studio-calibrated LINEAR RGB stops aligned with the 2D Vitruvian muscle intensity legend:
+  // Stop 0 (Low ~0.18):      cool sage-teal
+  // Stop 1 (Secondary ~0.44): warm chartreuse-gold
+  // Stop 2 (High ~0.74):     vivid amber-orange
+  // Stop 3 (Peak ~0.95):     vivid striated coral-crimson
+  vec3 d0 = vec3(0.007, 0.107, 0.070), h0 = vec3(0.028, 0.462, 0.285);
+  vec3 d1 = vec3(0.112, 0.095, 0.004), h1 = vec3(0.585, 0.522, 0.024);
+  vec3 d2 = vec3(0.176, 0.030, 0.001), h2 = vec3(0.842, 0.232, 0.013);
+  vec3 d3 = vec3(0.107, 0.002, 0.001), h3 = vec3(0.812, 0.033, 0.013);
+
+  float t01 = smoothstep(0.16, 0.42, act);
+  float t12 = smoothstep(0.46, 0.72, act);
+  float t23 = smoothstep(0.74, 0.94, act);
+
+  colDeep = mix(d0, d1, t01);
+  colDeep = mix(colDeep, d2, t12);
+  colDeep = mix(colDeep, d3, t23);
+
+  colHi = mix(h0, h1, t01);
+  colHi = mix(colHi, h2, t12);
+  colHi = mix(colHi, h3, t23);
+}
+`;
+
+const MUSCLE_GLSL_HELPERS = /* glsl */ `
+${MUSCLE_GLSL_CORE}
+varying vec4 vPartMask;
+varying vec4 vSubMask;
+uniform vec4 uAnatA; // (yHips, ySpine1, ySpine2, yNeck)
+uniform vec4 uAnatB; // (xShoulder, xArm, xForeArm, xHand)
+uniform vec4 uAnatC; // (yArm, yUpLeg, yKnee, yAnkle)
+uniform vec4 uAnatD; // (wChest, wWaist, xThighCtr, isFemale)
+uniform vec4 uAnatE; // (wNeckBase, wHip, xShinCtr, zArm)
+uniform float uHasSkinWeights;
+
+// Landmark-anchored anatomical contour lines for sculptural studio maquette depth
 float fwSculptAO(vec3 p, vec3 n) {
+  float ySpine2 = uAnatA.z, yNeck = uAnatA.w;
+  float xArm = uAnatB.y;
+  float yArm = uAnatC.x, yUpLeg = uAnatC.y;
+  float wChest = uAnatD.x, wWaist = uAnatD.y, isFemale = uAnatD.w;
+
   float ax = abs(p.x);
   float y = p.y;
   float nz = n.z;
   float ao = 1.0;
+
   // Linea alba & spinal furrow
-  float midline = (1.0 - smoothstep(0.0, 0.014, ax)) * fwBand(y, 0.94, 1.38, 0.03, 0.03);
+  float midline = (1.0 - smoothstep(0.0, 0.014, ax)) * fwBand(y, yUpLeg + 0.02, yNeck - 0.03, 0.03, 0.03);
   ao -= 0.11 * midline * max(smoothstep(0.45, 0.85, nz), smoothstep(-0.45, -0.85, nz));
-  // Lower pectoral crease
-  float pecFold = exp(-pow((y - (1.215 + 0.024 * smoothstep(0.06, 0.16, ax))) / 0.011, 2.0))
-    * fwBand(ax, 0.025, 0.155, 0.015, 0.02) * smoothstep(0.25, 0.65, nz);
+  // Lower pectoral / inframammary crease (calibrated for Male & Female)
+  float pecBase = mix(ySpine2 - 0.042, ySpine2 - 0.060, isFemale);
+  float pecFold = exp(-pow((y - (pecBase + 0.024 * smoothstep(0.06, wChest * 0.92, ax))) / 0.011, 2.0))
+    * fwBand(ax, 0.025, wChest * 0.92, 0.015, 0.02) * smoothstep(0.25, 0.65, nz);
   ao -= 0.12 * pecFold;
-  // Deltoid-pectoral / deltoid-arm groove
-  float deltSeam = exp(-pow((ax - 0.162) / 0.012, 2.0)) * fwBand(y, 1.29, 1.42, 0.02, 0.02) * smoothstep(0.15, 0.55, nz);
+  // Deltopectoral groove
+  float deltSeam = exp(-pow((ax - (xArm + 0.020)) / 0.012, 2.0)) * fwBand(y, yArm - 0.065, yArm + 0.065, 0.02, 0.02) * smoothstep(0.15, 0.55, nz);
   ao -= 0.10 * deltSeam;
   // Subgluteal crease
-  float gluteFold = exp(-pow((y - 0.775) / 0.012, 2.0)) * fwBand(ax, 0.02, 0.14, 0.015, 0.02) * smoothstep(-0.20, -0.60, nz);
+  float gluteFold = exp(-pow((y - (yUpLeg - 0.138)) / 0.012, 2.0)) * fwBand(ax, 0.02, 0.145, 0.015, 0.02) * smoothstep(-0.20, -0.60, nz);
   ao -= 0.14 * gluteFold;
   // Subtle rectus abdominal tendinous bands
-  float abGrid = fwBand(y, 0.95, 1.19, 0.02, 0.02) * fwBand(ax, 0.012, 0.068, 0.008, 0.012)
-    * smoothstep(0.55, 0.85, nz) * (1.0 - smoothstep(-0.35, 0.25, sin((y - 0.955) * 78.0)));
+  float abTop = mix(ySpine2 - 0.056, ySpine2 - 0.072, isFemale);
+  float abGrid = fwBand(y, yUpLeg + 0.032, abTop, 0.02, 0.02) * fwBand(ax, 0.012, wWaist * 0.54, 0.008, 0.012)
+    * smoothstep(0.55, 0.85, nz) * (1.0 - smoothstep(-0.35, 0.25, sin((y - (yUpLeg + 0.035)) * 78.0)));
   ao -= 0.07 * abGrid;
   return clamp(ao, 0.80, 1.0);
 }
@@ -3591,6 +3652,12 @@ void fwEvalMuscles(vec3 p, vec3 n, out float outAct, out float outFiber, out flo
   outFiber = 0.5;
   outEdge = 0.0;
 
+  float yHips = uAnatA.x, ySpine1 = uAnatA.y, ySpine2 = uAnatA.z, yNeck = uAnatA.w;
+  float xArm = uAnatB.y, xForeArm = uAnatB.z, xHand = uAnatB.w;
+  float yArm = uAnatC.x, yUpLeg = uAnatC.y, yKnee = uAnatC.z, yAnkle = uAnatC.w;
+  float wChest = uAnatD.x, wWaist = uAnatD.y, xThighCtr = uAnatD.z, isFemale = uAnatD.w;
+  float wHip = uAnatE.y, xShinCtr = uAnatE.z, zArm = uAnatE.w;
+
   float ax = abs(p.x);
   float y = p.y;
   float z = p.z;
@@ -3598,173 +3665,399 @@ void fwEvalMuscles(vec3 p, vec3 n, out float outAct, out float outFiber, out flo
   float ny = n.y;
   float nz = n.z;
 
-  // Limb isolation gates (T-pose in glTF meters: arms extend along +-X at y in [1.30, 1.43], palms down -Y)
-  float isArmZone = smoothstep(0.145, 0.195, ax) * smoothstep(1.22, 1.29, y);
-  float isTorso = (1.0 - smoothstep(0.16, 0.208, ax)) * fwBand(y, 0.90, 1.49, 0.04, 0.04);
-  float isLeg = (1.0 - smoothstep(0.175, 0.23, ax)) * (1.0 - smoothstep(0.95, 1.04, y));
+  // Bone skin-weight macro/sub-compartment masks (exact on SkinnedMesh, geometric fallback on non-skinned mocks)
+  float fbTorso = (1.0 - smoothstep(wChest - 0.012, wChest + 0.032, ax)) * fwBand(y, yUpLeg - 0.02, yNeck + 0.08, 0.04, 0.04);
+  float fbArm = smoothstep(xArm + 0.005, xArm + 0.050, ax) * smoothstep(yArm - 0.13, yArm - 0.06, y);
+  float fbLeg = (1.0 - smoothstep(wHip + 0.005, wHip + 0.055, ax)) * (1.0 - smoothstep(yUpLeg + 0.03, yHips + 0.04, y));
+  float fbClav = (1.0 - smoothstep(xArm + 0.03, xArm + 0.07, ax)) * fwBand(y, ySpine2 + 0.07, yNeck + 0.085, 0.03, 0.025);
 
-  // 0: finger_flexors (entire palmar/ulnar flexor compartment of forearm + palmar hand/fingers)
+  float wTorso = mix(fbTorso, vPartMask.x, uHasSkinWeights);
+  float wArm = mix(fbArm, vPartMask.y, uHasSkinWeights);
+  float wLeg = mix(fbLeg, vPartMask.z, uHasSkinWeights);
+  float wClavNeck = mix(fbClav, vPartMask.w, uHasSkinWeights);
+
+  float wHips = mix(fbTorso * (1.0 - smoothstep(yHips + 0.01, yHips + 0.07, y)), vSubMask.x, uHasSkinWeights);
+  float wSpine = clamp(wTorso - wHips, 0.0, 1.0);
+  float wForearm = mix(fbArm * fwBand(ax, xForeArm, xHand, 0.025, 0.020), vSubMask.y, uHasSkinWeights);
+  float wHand = mix(fbArm * smoothstep(xHand - 0.010, xHand + 0.025, ax), vSubMask.z, uHasSkinWeights);
+  float wUpperArm = clamp(wArm - wForearm - wHand, 0.0, 1.0);
+  float wShinFoot = mix(fbLeg * (1.0 - smoothstep(yKnee - 0.01, yKnee + 0.03, y)), vSubMask.w, uHasSkinWeights);
+  float wThigh = clamp(wLeg - wShinFoot, 0.0, 1.0);
+
+  // Strict anatomical compartment isolation gates (zero arm<->torso<->leg<->head bleed)
+  float gateTorsoOnly = smoothstep(0.35, 0.78, wTorso + wClavNeck) * (1.0 - smoothstep(0.18, 0.45, wArm)) * (1.0 - smoothstep(0.18, 0.48, wLeg));
+  float gateUpperArm = smoothstep(0.38, 0.78, wUpperArm) * (1.0 - smoothstep(0.25, 0.55, wForearm + wHand));
+  float gateForearm = smoothstep(0.38, 0.78, wForearm) * (1.0 - smoothstep(0.28, 0.58, wHand));
+  float gateHand = smoothstep(0.45, 0.82, wHand);
+  float gateThigh = smoothstep(0.42, 0.80, wThigh) * (1.0 - smoothstep(0.28, 0.58, wShinFoot));
+  float gateShin = smoothstep(0.45, 0.82, wShinFoot);
+  float gateDelt = smoothstep(0.20, 0.58, wUpperArm) * smoothstep(0.45, 0.85, wUpperArm + wClavNeck) * (1.0 - smoothstep(0.20, 0.48, wTorso));
+
+  // T-pose arm cross-section septa (palm = -Y, dorsum = +Y, thumb/radial = +Z, pinky/ulnar = -Z)
+  float foreAxis = (-ny) * 0.88 + (-nz) * 0.48; // + palmar/ulnar flexors, - dorsal/radial extensors
+  float armAxis = nz * 0.88 + ny * 0.48;        // + anterior biceps, - posterior triceps
+
+  // 0: finger_flexors (palmar & ulnar forearm flexor compartment + palmar hand & fingers)
   {
-    float foreMask = isArmZone * fwBand(ax, 0.42, 0.675, 0.032, 0.025) * smoothstep(0.32, -0.22, ny);
-    float handMask = isArmZone * smoothstep(0.665, 0.705, ax) * (0.48 + 0.52 * smoothstep(0.38, -0.22, ny));
-    float m = max(foreMask, handMask * 0.94);
-    float fib = fwStriate(ax, z * 1.45 + y * 0.65, 160.0, 48.0);
+    float foreMask = gateForearm * fwBand(ax, xForeArm + 0.008, xHand - 0.006, 0.022, 0.016) * smoothstep(-0.04, 0.26, foreAxis);
+    float handMask = gateHand * smoothstep(0.06, 0.42, -ny);
+    float m = max(foreMask, handMask * 0.90);
+    float fib = fwStriate(ax, (z - zArm) * 1.45 + (y - yArm) * 0.65, 160.0, 48.0);
     fwAccumMuscle(uMuscles[0], m, fib, outAct, outEdge, outFiber);
   }
-  // 1: forearm_extensors_pronators (dorsal/radial forearm)
+  // 1: forearm_extensors_pronators (dorsal & radial forearm / brachioradialis; stops cleanly at wrist!)
   {
-    float m = isArmZone * fwBand(ax, 0.41, 0.665, 0.032, 0.025) * max(smoothstep(-0.12, 0.35, ny), smoothstep(0.20, -0.35, nz) * smoothstep(-0.45, 0.05, ny));
-    float fib = fwStriate(ax, y * 1.35 - z * 0.9, 155.0, 46.0);
+    float m = gateForearm * fwBand(ax, xForeArm - 0.004, xHand - 0.012, 0.022, 0.016) * smoothstep(0.04, -0.26, foreAxis);
+    float fib = fwStriate(ax, (y - yArm) * 1.35 + (z - zArm) * 0.90, 155.0, 46.0);
     fwAccumMuscle(uMuscles[1], m, fib, outAct, outEdge, outFiber);
   }
-  // 2: lats_teres (back V-wing sweeping from lumbar spine to posterior axilla & lateral ribcage)
+  // 2: lats_teres (lateral-posterior V-wing cleanly outside lumbar erectors & trapezius diamond)
   {
-    float latWidth = mix(0.055, 0.192, smoothstep(1.03, 1.34, y));
-    float m = isTorso * fwBand(y, 1.055, 1.36, 0.04, 0.035)
-      * smoothstep(0.022, 0.055, ax) * (1.0 - smoothstep(latWidth - 0.028, latWidth + 0.03, ax))
-      * smoothstep(0.32, -0.14, nz);
-    float u = (ax * 0.75 + y * 0.66);
-    float v = (-ax * 0.66 + y * 0.75);
+    float tFracTrap = clamp((y - (ySpine1 + 0.01)) / ((yNeck + 0.065) - (ySpine1 + 0.01)), 0.0, 1.0);
+    float trapEdge = mix(0.044, mix(xArm * 0.96, xArm * 0.90, isFemale), sin(tFracTrap * 3.14159)) * smoothstep(ySpine1 - 0.02, ySpine1 + 0.03, y);
+    float latInner = max(wWaist * 0.62, trapEdge - 0.004);
+    float latOuter = mix(wWaist * 0.98, wChest * 1.08, smoothstep(ySpine1 - 0.08, yArm - 0.03, y));
+    float m = gateTorsoOnly * fwBand(y, yHips + 0.095, yArm - 0.010, 0.026, 0.024)
+      * smoothstep(latInner - 0.014, latInner + 0.014, ax)
+      * (1.0 - smoothstep(latOuter - 0.020, latOuter + 0.020, ax))
+      * smoothstep(0.18, -0.18, nz);
+    float u = ax * 0.72 + y * 0.69;
+    float v = -ax * 0.69 + y * 0.72;
     float fib = fwStriate(u, v, 128.0, 36.0);
     fwAccumMuscle(uMuscles[2], m, fib, outAct, outEdge, outFiber);
   }
-  // 3: upper_back_scapular (trapezius diamond + rhomboids + scapular ridge)
+  // 3: upper_back_scapular (trapezius diamond + rhomboids + scapular ridge; zero head/deltoid bleed)
   {
-    float trapW = mix(0.048, 0.165, sin(clamp((y - 1.15) / 0.34, 0.0, 1.0) * 3.14159));
-    float backFace = smoothstep(0.06, -0.28, nz);
-    float upperRidge = smoothstep(1.37, 1.43, y) * smoothstep(0.22, 0.62, ny) * (1.0 - smoothstep(0.11, 0.16, ax));
-    float m = (1.0 - smoothstep(0.165, 0.215, ax)) * fwBand(y, 1.17, 1.495, 0.035, 0.035)
-      * (1.0 - smoothstep(trapW - 0.025, trapW + 0.03, ax))
+    float tFrac = clamp((y - (ySpine1 + 0.01)) / ((yNeck + 0.065) - (ySpine1 + 0.01)), 0.0, 1.0);
+    float trapW = mix(0.044, mix(xArm * 0.96, xArm * 0.90, isFemale), sin(tFrac * 3.14159));
+    float backFace = smoothstep(-0.04, -0.36, nz);
+    float upperRidge = smoothstep(yArm + 0.012, yNeck + 0.020, y) * smoothstep(0.24, 0.62, ny) * smoothstep(0.32, -0.05, nz)
+      * (1.0 - smoothstep(xArm * 0.78, xArm * 1.00, ax));
+    float occiputCut = 1.0 - smoothstep(yNeck + 0.058, yNeck + 0.084, y);
+    float m = gateTorsoOnly * occiputCut * fwBand(y, ySpine1 + 0.024, yNeck + 0.072, 0.024, 0.022)
+      * (1.0 - smoothstep(trapW - 0.016, trapW + 0.016, ax))
       * max(backFace, upperRidge);
-    float u = ax * 0.8 + (1.42 - y) * 0.6;
-    float v = -ax * 0.6 + (1.42 - y) * 0.8;
+    float u = ax * 0.8 + (yNeck - y) * 0.6;
+    float v = -ax * 0.6 + (yNeck - y) * 0.8;
     float fib = fwStriate(u, v, 132.0, 40.0);
     fwAccumMuscle(uMuscles[3], m, fib, outAct, outEdge, outFiber);
   }
-  // 4: biceps_brachialis (anterior-superior upper arm)
+  // 4: biceps_brachialis (anterior-superior upper arm cleanly between deltoid insertion & elbow crease)
   {
-    float m = isArmZone * fwBand(ax, 0.235, 0.415, 0.035, 0.03) * smoothstep(-0.15, 0.28, nz) * smoothstep(-0.40, 0.12, ny);
-    float fib = fwStriate(ax, y * 1.4 + z * 0.6, 150.0, 44.0);
+    float m = gateUpperArm * fwBand(ax, xArm + 0.104, xForeArm - 0.010, 0.022, 0.020) * smoothstep(-0.04, 0.28, armAxis);
+    float fib = fwStriate(ax, (y - yArm) * 1.4 + (z - zArm) * 0.6, 150.0, 44.0);
     fwAccumMuscle(uMuscles[4], m, fib, outAct, outEdge, outFiber);
   }
-  // 5: pecs (paired fan-shaped pectoralis major with sternal cleft & curved inferior border)
+  // 5: pecs (paired fan-shaped pectoralis major with sternal cleft, Male/Female contour, deltopectoral stop)
   {
-    float pecFloor = 1.210 + 0.024 * smoothstep(0.075, 0.175, ax) + 0.014 * (1.0 - smoothstep(0.01, 0.04, ax));
-    float m = isTorso * fwBand(y, pecFloor, 1.385, 0.022, 0.024)
-      * smoothstep(0.007, 0.024, ax) * (1.0 - smoothstep(0.168, 0.208, ax))
+    float baseFloor = mix(ySpine2 - 0.046, ySpine2 - 0.064, isFemale);
+    float pecFloor = baseFloor + 0.026 * smoothstep(0.065, wChest * 0.92, ax) + 0.012 * (1.0 - smoothstep(0.01, 0.038, ax));
+    float m = gateTorsoOnly * fwBand(y, pecFloor, yNeck - 0.030, 0.018, 0.022)
+      * smoothstep(0.007, 0.022, ax) * (1.0 - smoothstep(wChest * 0.90, wChest * 1.08, ax))
       * smoothstep(0.14, 0.44, nz);
-    vec2 toIns = vec2(0.225 - ax, 1.345 - y);
+    vec2 toIns = vec2((xArm + 0.080) - ax, (yArm - 0.010) - y);
     float ang = atan(toIns.y, toIns.x);
     float fib = fwStriate(length(toIns), ang * 0.26, 140.0, 42.0);
     fwAccumMuscle(uMuscles[5], m, fib, outAct, outEdge, outFiber);
   }
-  // 6: anterior_delts (front deltoid cap)
+  // 6: anterior_delts (clavicular anterior deltoid head)
   {
-    float m = smoothstep(0.13, 0.168, ax) * (1.0 - smoothstep(0.25, 0.288, ax))
-      * fwBand(y, 1.285, 1.44, 0.03, 0.028)
-      * smoothstep(0.10, 0.44, nz);
+    float m = gateDelt * fwBand(ax, xArm + 0.002, xArm + 0.086, 0.020, 0.020)
+      * fwBand(y, yArm - 0.064, yArm + 0.076, 0.022, 0.022)
+      * smoothstep(0.14, 0.46, nz) * (1.0 - smoothstep(0.55, 0.85, ny));
     float fib = fwStriate(ax - y * 0.4, y + ax * 0.4, 146.0, 44.0);
     fwAccumMuscle(uMuscles[6], m, fib, outAct, outEdge, outFiber);
   }
-  // 7: lateral_posterior_delts (lateral & rear deltoid cap)
+  // 7: lateral_posterior_delts (acromial lateral dome & posterior spinous deltoid head)
   {
-    float capOrient = max(smoothstep(0.20, 0.60, ny), smoothstep(0.08, -0.32, nz));
-    float m = smoothstep(0.13, 0.168, ax) * (1.0 - smoothstep(0.26, 0.298, ax))
-      * fwBand(y, 1.285, 1.445, 0.03, 0.028)
-      * capOrient * (1.0 - smoothstep(0.28, 0.56, nz));
-    float fib = fwStriate(ax + y * 0.35, z * 1.1 - y * 0.4, 142.0, 42.0);
+    float capOrient = max(smoothstep(0.24, 0.62, ny), smoothstep(0.04, -0.32, nz));
+    float m = gateDelt * fwBand(ax, xArm + 0.002, xArm + 0.088, 0.020, 0.020)
+      * fwBand(y, yArm - 0.064, yArm + 0.080, 0.022, 0.022)
+      * capOrient * (1.0 - smoothstep(0.14, 0.44, nz));
+    float fib = fwStriate(ax + y * 0.35, (z - zArm) * 1.1 - (y - yArm) * 0.4, 142.0, 42.0);
     fwAccumMuscle(uMuscles[7], m, fib, outAct, outEdge, outFiber);
   }
   // 8: triceps (posterior & inferior upper arm horseshoe)
   {
-    float m = isArmZone * fwBand(ax, 0.225, 0.415, 0.035, 0.03) * max(smoothstep(0.08, -0.32, nz), smoothstep(-0.10, -0.50, ny));
-    float fib = fwStriate(ax, y * 1.3 - z * 0.8, 150.0, 44.0);
+    float m = gateUpperArm * fwBand(ax, xArm + 0.104, xForeArm - 0.006, 0.022, 0.020) * smoothstep(0.04, -0.28, armAxis);
+    float fib = fwStriate(ax, (y - yArm) * 1.3 - (z - zArm) * 0.8, 150.0, 44.0);
     fwAccumMuscle(uMuscles[8], m, fib, outAct, outEdge, outFiber);
   }
   // 9: core_anterior (rectus abdominis with linea alba & horizontal tendinous inscriptions)
   {
-    float abW = mix(0.056, 0.085, smoothstep(0.92, 1.15, y));
-    float lineaAlba = smoothstep(0.004, 0.015, ax);
-    float tendBands = 0.72 + 0.28 * smoothstep(-0.55, 0.25, sin((y - 0.945) * 78.0));
-    float m = isTorso * fwBand(y, 0.925, 1.205, 0.028, 0.025)
-      * lineaAlba * (1.0 - smoothstep(abW - 0.015, abW + 0.018, ax))
-      * smoothstep(0.30, 0.60, nz) * tendBands;
+    float abW = mix(wWaist * 0.42, wWaist * 0.62, smoothstep(yUpLeg + 0.01, ySpine1 - 0.01, y));
+    float abTop = mix(ySpine2 - 0.052, ySpine2 - 0.070, isFemale);
+    float lineaAlba = smoothstep(0.004, 0.014, ax);
+    float tendBands = 0.74 + 0.26 * smoothstep(-0.55, 0.25, sin((y - (yUpLeg + 0.030)) * 78.0));
+    float m = gateTorsoOnly * fwBand(y, yUpLeg + 0.024, abTop, 0.020, 0.018)
+      * lineaAlba * (1.0 - smoothstep(abW - 0.012, abW + 0.014, ax))
+      * smoothstep(0.36, 0.66, nz) * tendBands;
     float fib = fwStriate(y, ax, 146.0, 42.0);
     fwAccumMuscle(uMuscles[9], m, fib, outAct, outEdge, outFiber);
   }
-  // 10: core_obliques (external obliques & serratus flank)
+  // 10: core_obliques (external obliques & serratus flank cleanly lateral to linea semilunaris)
   {
-    float m = isTorso * fwBand(y, 0.94, 1.23, 0.03, 0.03)
-      * smoothstep(0.068, 0.095, ax)
-      * smoothstep(-0.30, 0.12, nz) * (1.0 - smoothstep(0.58, 0.82, nz));
+    float abW = mix(wWaist * 0.42, wWaist * 0.62, smoothstep(yUpLeg + 0.01, ySpine1 - 0.01, y));
+    float obTop = mix(ySpine2 - 0.040, ySpine2 - 0.058, isFemale);
+    float m = gateTorsoOnly * fwBand(y, yHips + 0.002, obTop, 0.020, 0.020)
+      * smoothstep(abW - 0.002, abW + 0.020, ax)
+      * smoothstep(-0.18, 0.16, nz) * (1.0 - smoothstep(0.48, 0.76, nz));
     float u = ax * 0.62 + y * 0.78;
     float v = -ax * 0.78 + y * 0.62;
     float fib = fwStriate(u, v, 132.0, 38.0);
     fwAccumMuscle(uMuscles[10], m, fib, outAct, outEdge, outFiber);
   }
-  // 11: lower_back_erectors (paired lumbar erector spinae columns)
+  // 11: lower_back_erectors (paired lumbar erector spinae columns strictly on Spine, zero glute bleed)
   {
-    float spinalGroove = smoothstep(0.006, 0.018, ax);
-    float m = isTorso * fwBand(y, 0.96, 1.195, 0.03, 0.03)
-      * spinalGroove * (1.0 - smoothstep(0.075, 0.108, ax))
-      * smoothstep(-0.22, -0.56, nz);
+    float spinalGroove = smoothstep(0.006, 0.017, ax);
+    float gateSpine = smoothstep(0.32, 0.72, wSpine) * gateTorsoOnly;
+    float m = gateSpine * fwBand(y, yHips + 0.004, ySpine1 + 0.008, 0.022, 0.020)
+      * spinalGroove * (1.0 - smoothstep(wWaist * 0.48, wWaist * 0.64, ax))
+      * smoothstep(-0.28, -0.60, nz);
     float fib = fwStriate(y, ax, 146.0, 44.0);
     fwAccumMuscle(uMuscles[11], m, fib, outAct, outEdge, outFiber);
   }
-  // 12: glutes (gluteus maximus & medius with gluteal cleft & subgluteal fold)
+  // 12: glutes (gluteus maximus & lateral gluteus medius; zero erector or hamstring bleed)
   {
-    float cleft = smoothstep(0.006, 0.022, ax);
-    float m = (1.0 - smoothstep(0.165, 0.21, ax)) * fwBand(y, 0.765, 0.995, 0.032, 0.032)
-      * cleft * smoothstep(0.06, -0.32, nz);
+    float gateGlute = smoothstep(0.14, 0.44, wHips) * (1.0 - smoothstep(0.28, 0.62, wSpine)) * (1.0 - smoothstep(0.15, 0.45, wArm));
+    float cleft = smoothstep(0.007, 0.022, ax);
+    float postOrMedius = max(
+      smoothstep(-0.04, -0.36, nz),
+      smoothstep(yUpLeg - 0.03, yHips - 0.01, y) * smoothstep(0.45, 0.78, nx) * smoothstep(0.18, -0.14, nz)
+    );
+    float m = gateGlute * fwBand(y, yUpLeg - 0.136, yHips + 0.012, 0.022, 0.022)
+      * cleft * (1.0 - smoothstep(wHip * 0.94, wHip * 1.14, ax))
+      * postOrMedius;
     float u = ax * 0.82 - y * 0.57;
     float v = ax * 0.57 + y * 0.82;
     float fib = fwStriate(u, v, 118.0, 34.0);
     fwAccumMuscle(uMuscles[12], m, fib, outAct, outEdge, outFiber);
   }
-  // 13: quads (rectus femoris, vastus lateralis & VMO teardrop above patella)
+  // 13: quads (rectus femoris, vastus lateralis & medial VMO teardrop above patella)
   {
-    float kneeCut = 0.485 + 0.024 * (1.0 - smoothstep(0.035, 0.075, abs(ax - 0.085)));
-    float m = isLeg * fwBand(y, kneeCut, 0.875, 0.028, 0.032)
-      * smoothstep(0.020, 0.045, ax)
-      * max(smoothstep(0.02, 0.36, nz), smoothstep(0.24, 0.64, nx) * smoothstep(-0.28, 0.10, nz));
-    float fib = fwStriate(y, (ax - 0.085) + z * 0.35, 134.0, 40.0);
+    float kneeCut = yKnee + 0.006 + 0.026 * (1.0 - smoothstep(0.026, 0.062, abs(ax - xThighCtr)));
+    float vmoAllow = mix(smoothstep(-0.34, -0.02, nx), 1.0, 1.0 - smoothstep(yKnee + 0.030, yKnee + 0.080, y));
+    float m = gateThigh * fwBand(y, kneeCut, yUpLeg - 0.064, 0.020, 0.020)
+      * smoothstep(xThighCtr - 0.048, xThighCtr - 0.020, ax)
+      * vmoAllow
+      * max(smoothstep(0.08, 0.42, nz), smoothstep(0.32, 0.70, nx) * smoothstep(-0.18, 0.16, nz));
+    float fib = fwStriate(y, (ax - xThighCtr) + z * 0.35, 134.0, 40.0);
     fwAccumMuscle(uMuscles[13], m, fib, outAct, outEdge, outFiber);
   }
-  // 14: hamstrings (posterior thigh below gluteal fold to popliteal fossa)
+  // 14: hamstrings (posterior thigh strictly below subgluteal fold to popliteal fossa)
   {
-    float m = isLeg * fwBand(y, 0.495, 0.785, 0.028, 0.03)
-      * smoothstep(0.018, 0.045, ax)
-      * smoothstep(-0.10, -0.44, nz);
-    float fib = fwStriate(y, ax - 0.085, 132.0, 38.0);
+    float gateHam = gateThigh * (1.0 - smoothstep(0.14, 0.42, wHips));
+    float m = gateHam * fwBand(y, yKnee + 0.018, yUpLeg - 0.142, 0.022, 0.022)
+      * smoothstep(xThighCtr - 0.048, xThighCtr - 0.020, ax)
+      * smoothstep(-0.34, -0.02, nx)
+      * smoothstep(-0.14, -0.46, nz);
+    float fib = fwStriate(y, ax - xThighCtr, 132.0, 38.0);
     fwAccumMuscle(uMuscles[14], m, fib, outAct, outEdge, outFiber);
   }
-  // 15: hip_flexors_adductors (medial thigh & anterior hip flexor crease)
+  // 15: hip_flexors_adductors (medial thigh adductors & anterior iliopsoas hip-flexor crease)
   {
-    float adduct = isLeg * fwBand(y, 0.56, 0.86, 0.03, 0.03) * (1.0 - smoothstep(0.058, 0.085, ax)) * smoothstep(0.15, -0.35, nx);
-    float hipFlex = (1.0 - smoothstep(0.14, 0.18, ax)) * fwBand(y, 0.82, 0.94, 0.025, 0.025) * smoothstep(0.025, 0.055, ax) * smoothstep(0.22, 0.56, nz);
+    float adduct = gateThigh * fwBand(y, yKnee + 0.065, yUpLeg - 0.045, 0.024, 0.024)
+      * (1.0 - smoothstep(xThighCtr - 0.032, xThighCtr - 0.008, ax))
+      * smoothstep(-0.08, -0.44, nx);
+    float gateHipFlex = smoothstep(0.45, 0.85, wHips + wThigh) * (1.0 - smoothstep(0.32, 0.65, wSpine));
+    float hipFlex = gateHipFlex * fwBand(y, yUpLeg - 0.042, yUpLeg + 0.018, 0.018, 0.018)
+      * smoothstep(0.024, 0.050, ax) * (1.0 - smoothstep(wHip * 0.76, wHip * 0.94, ax))
+      * smoothstep(0.28, 0.60, nz);
     float m = max(adduct, hipFlex);
     float fib = fwStriate(y, z * 1.1 + ax * 0.5, 138.0, 40.0);
     fwAccumMuscle(uMuscles[15], m, fib, outAct, outEdge, outFiber);
   }
-  // 16: calves_achilles (twin-head gastrocnemius tapering into Achilles tendon)
+  // 16: calves_achilles (twin-head gastrocnemius & soleus tapering into Achilles tendon)
   {
-    float calfW = mix(0.026, 0.065, smoothstep(0.14, 0.34, y));
-    float m = isLeg * fwBand(y, 0.135, 0.455, 0.045, 0.028)
-      * (1.0 - smoothstep(calfW, calfW + 0.035, abs(ax - 0.080)))
-      * smoothstep(-0.06, -0.40, nz);
-    float fib = fwStriate(y, (ax - 0.080) * 1.2, 145.0, 42.0);
+    float calfW = mix(0.024, 0.062, smoothstep(yAnkle + 0.05, yAnkle + 0.25, y));
+    float m = gateShin * fwBand(y, yAnkle + 0.022, yKnee - 0.032, 0.032, 0.024)
+      * (1.0 - smoothstep(calfW, calfW + 0.028, abs(ax - xShinCtr)))
+      * smoothstep(-0.10, -0.44, nz);
+    float fib = fwStriate(y, (ax - xShinCtr) * 1.2, 145.0, 42.0);
     fwAccumMuscle(uMuscles[16], m, fib, outAct, outEdge, outFiber);
   }
-  // 17: tibialis_foot (anterior-lateral shin & foot dorsum)
+  // 17: tibialis_foot (anterior-lateral shin lateral to tibial crest & foot dorsum)
   {
-    float shin = isLeg * fwBand(y, 0.10, 0.435, 0.03, 0.025) * smoothstep(0.055, 0.085, ax) * smoothstep(0.12, 0.46, nz);
-    float foot = isLeg * (1.0 - smoothstep(0.06, 0.10, y)) * smoothstep(0.02, 0.35, ny);
+    float shin = gateShin * fwBand(y, yAnkle + 0.006, yKnee - 0.052, 0.022, 0.022)
+      * smoothstep(xShinCtr - 0.024, xShinCtr + 0.004, ax)
+      * max(smoothstep(0.16, 0.48, nz), smoothstep(0.35, 0.70, nx) * smoothstep(-0.12, 0.22, nz));
+    float foot = gateShin * (1.0 - smoothstep(yAnkle - 0.018, yAnkle + 0.015, y)) * smoothstep(0.05, 0.38, ny);
     float m = max(shin, foot * 0.85);
-    float fib = fwStriate(y, ax - 0.080, 150.0, 44.0);
+    float fib = fwStriate(y, ax - xShinCtr, 150.0, 44.0);
     fwAccumMuscle(uMuscles[17], m, fib, outAct, outEdge, outFiber);
   }
 }
 `;
+
+// Dedicated anatomical muscle shader for articulated 2-hand closeup rig (assets/hand_rig.glb)
+// Bind pose: fingers +Y, wrist y=0, palm +Z, dorsum -Z, ulnar/pinky lateral (+x*sideSign), radial/thumb medial (-x*sideSign)
+const HAND_MUSCLE_GLSL_HELPERS = /* glsl */ `
+${MUSCLE_GLSL_CORE}
+varying vec2 vHandPartMask; // (wForearm, wHand)
+
+void fwEvalHandMuscles(vec3 p, vec3 n, out float outAct, out float outFiber, out float outEdge) {
+  outAct = 0.0;
+  outFiber = 0.5;
+  outEdge = 0.0;
+
+  float sideSign = p.x >= 0.0 ? 1.0 : -1.0;
+  float nUlnar = n.x * sideSign;
+  float compAxis = n.z * 0.88 + nUlnar * 0.48; // + palmar/ulnar flexors, - dorsal/radial extensors
+
+  float gateFore = smoothstep(0.35, 0.78, vHandPartMask.x) * (1.0 - smoothstep(-0.012, 0.004, p.y));
+  float gateHand = smoothstep(0.45, 0.85, vHandPartMask.y) * smoothstep(-0.015, 0.008, p.y);
+
+  // 0: finger_flexors (palmar & ulnar forearm flexors + palmar hand & finger flexors)
+  {
+    float fore = gateFore * smoothstep(-0.04, 0.24, compAxis);
+    float palmFingers = gateHand * smoothstep(0.08, 0.42, n.z) * (1.0 - smoothstep(0.165, 0.185, p.y));
+    float m = max(fore, palmFingers * 0.88);
+    float fib = fwStriate(p.y, p.x * 1.35 + p.z * 0.55, 195.0, 56.0);
+    fwAccumMuscle(uMuscles[0], m, fib, outAct, outEdge, outFiber);
+  }
+  // 1: forearm_extensors_pronators (dorsal & radial forearm compartment stopping cleanly at wrist!)
+  {
+    float m = gateFore * smoothstep(0.04, -0.24, compAxis);
+    float fib = fwStriate(p.y, p.x * 1.35 - p.z * 0.65, 190.0, 54.0);
+    fwAccumMuscle(uMuscles[1], m, fib, outAct, outEdge, outFiber);
+  }
+}
+`;
+
+const DEFAULT_HUMAN_LANDMARKS = Object.freeze({
+  yHips: 0.9801, ySpine1: 1.1706, ySpine2: 1.2561, yNeck: 1.4127,
+  xShoulder: 0.0429, xArm: 0.1425, xForeArm: 0.4041, xHand: 0.6702,
+  yArm: 1.3540, yUpLeg: 0.9167, yKnee: 0.4998, yAnkle: 0.0824,
+  wChest: 0.1754, wWaist: 0.1334, xThighCtr: 0.0905, isFemale: 0.0,
+  wNeckBase: 0.1210, wHip: 0.1727, xShinCtr: 0.0861, zArm: -0.0472,
+  hasSkinWeights: 0.0,
+});
+
+function classifyAnatomicalBone(rawName) {
+  const bn = (rawName || '').replace(/^mixamorig:?/i, '');
+  if (bn === 'Hips') return 'hips';
+  if (/^Spine\d*$/.test(bn)) return 'spine';
+  if (/^(Left|Right)Shoulder$/.test(bn) || bn === 'Neck') return 'clavNeck';
+  if (/^Head/.test(bn)) return 'head';
+  if (/^(Left|Right)Arm$/.test(bn)) return 'upperArm';
+  if (/^(Left|Right)ForeArm$/.test(bn)) return 'forearm';
+  if (/^(Left|Right)Hand/.test(bn)) return 'hand';
+  if (/^(Left|Right)UpLeg$/.test(bn)) return 'thigh';
+  if (/^(Left|Right)(Leg|Foot|Toe)/.test(bn)) return 'shinFoot';
+  return 'other';
+}
+
+function buildHumanAnatUniforms(rigRoot) {
+  rigRoot.updateMatrixWorld(true);
+  const bonePos = {};
+  rigRoot.traverse((o) => {
+    if (!o.isBone) return;
+    const bn = (o.name || '').replace(/^mixamorig:?/i, '');
+    const v = new THREE.Vector3();
+    o.getWorldPosition(v);
+    bonePos[bn] = v;
+  });
+  const avgAbsX = (a, b, fb) => (bonePos[a] && bonePos[b]) ? (Math.abs(bonePos[a].x) + Math.abs(bonePos[b].x)) * 0.5 : fb;
+  const avgY = (a, b, fb) => (bonePos[a] && bonePos[b]) ? (bonePos[a].y + bonePos[b].y) * 0.5 : fb;
+  const avgZ = (a, b, fb) => (bonePos[a] && bonePos[b]) ? (bonePos[a].z + bonePos[b].z) * 0.5 : fb;
+
+  const yHips = bonePos.Hips?.y ?? DEFAULT_HUMAN_LANDMARKS.yHips;
+  const ySpine1 = bonePos.Spine1?.y ?? DEFAULT_HUMAN_LANDMARKS.ySpine1;
+  const ySpine2 = bonePos.Spine2?.y ?? DEFAULT_HUMAN_LANDMARKS.ySpine2;
+  const yNeck = bonePos.Neck?.y ?? DEFAULT_HUMAN_LANDMARKS.yNeck;
+  const xShoulder = avgAbsX('LeftShoulder', 'RightShoulder', DEFAULT_HUMAN_LANDMARKS.xShoulder);
+  const xArm = avgAbsX('LeftArm', 'RightArm', DEFAULT_HUMAN_LANDMARKS.xArm);
+  const xForeArm = avgAbsX('LeftForeArm', 'RightForeArm', DEFAULT_HUMAN_LANDMARKS.xForeArm);
+  const xHand = avgAbsX('LeftHand', 'RightHand', DEFAULT_HUMAN_LANDMARKS.xHand);
+  const yArm = avgY('LeftArm', 'RightArm', DEFAULT_HUMAN_LANDMARKS.yArm);
+  const zArm = avgZ('LeftArm', 'RightArm', DEFAULT_HUMAN_LANDMARKS.zArm);
+  const yUpLeg = avgY('LeftUpLeg', 'RightUpLeg', DEFAULT_HUMAN_LANDMARKS.yUpLeg);
+  const yKnee = avgY('LeftLeg', 'RightLeg', DEFAULT_HUMAN_LANDMARKS.yKnee);
+  const yAnkle = avgY('LeftFoot', 'RightFoot', DEFAULT_HUMAN_LANDMARKS.yAnkle);
+
+  let wChest = 0, wWaist = 0, wHip = 0, wNeckBase = 0, zChest = 0;
+  let thighSum = 0, thighN = 0, shinSum = 0, shinN = 0;
+  let hasTop = false;
+  let hasSkinned = false;
+
+  rigRoot.traverse((obj) => {
+    if (!obj.isMesh || !obj.geometry?.attributes?.position) return;
+    const pos = obj.geometry.attributes.position;
+    const count = pos.count;
+    const matNames = Array.isArray(obj.material) ? obj.material.map((m) => m?.name || '').join(' ') : (obj.material?.name || '');
+    if (/(^|[_-])top($|[_-])/i.test(matNames)) hasTop = true;
+
+    const si = obj.geometry.attributes.skinIndex;
+    const sw = obj.geometry.attributes.skinWeight;
+    const bones = obj.skeleton?.bones;
+    const isSkinned = Boolean(obj.isSkinnedMesh && si && sw && bones?.length);
+
+    const partArr = new Float32Array(count * 4);
+    const subArr = new Float32Array(count * 4);
+    if (isSkinned) {
+      hasSkinned = true;
+      const boneClasses = bones.map((b) => classifyAnatomicalBone(b?.name));
+      const isBodySample = classifyRigMaterialRole(matNames, obj.name) !== 'native';
+      for (let i = 0; i < count; i++) {
+        let wTorso = 0, wArm = 0, wLeg = 0, wClavNeck = 0;
+        let wHips = 0, wForearm = 0, wHand = 0, wShinFoot = 0;
+        const i0 = si.getX(i), i1 = si.getY(i), i2 = si.getZ(i), i3 = si.getW(i);
+        const s0 = sw.getX(i), s1 = sw.getY(i), s2 = sw.getZ(i), s3 = sw.getW(i);
+        const pairs = [[i0, s0], [i1, s1], [i2, s2], [i3, s3]];
+        for (let k = 0; k < 4; k++) {
+          const wt = pairs[k][1];
+          if (wt <= 0) continue;
+          const cls = boneClasses[pairs[k][0]];
+          if (cls === 'hips') { wTorso += wt; wHips += wt; }
+          else if (cls === 'spine') { wTorso += wt; }
+          else if (cls === 'clavNeck') { wClavNeck += wt; }
+          else if (cls === 'upperArm') { wArm += wt; }
+          else if (cls === 'forearm') { wArm += wt; wForearm += wt; }
+          else if (cls === 'hand') { wArm += wt; wHand += wt; }
+          else if (cls === 'thigh') { wLeg += wt; }
+          else if (cls === 'shinFoot') { wLeg += wt; wShinFoot += wt; }
+        }
+        const o4 = i * 4;
+        partArr[o4] = wTorso;
+        partArr[o4 + 1] = wArm;
+        partArr[o4 + 2] = wLeg;
+        partArr[o4 + 3] = wClavNeck;
+        subArr[o4] = wHips;
+        subArr[o4 + 1] = wForearm;
+        subArr[o4 + 2] = wHand;
+        subArr[o4 + 3] = wShinFoot;
+
+        if (isBodySample) {
+          const ax = Math.abs(pos.getX(i));
+          const y = pos.getY(i);
+          const z = pos.getZ(i);
+          const wThigh = Math.max(0, wLeg - wShinFoot);
+          if (wTorso > 0.5 && y > ySpine2 - 0.015 && y < ySpine2 + 0.065) {
+            if (ax > wChest) wChest = ax;
+            if (z > zChest) zChest = z;
+          }
+          if (wTorso > 0.5 && y > yHips + 0.075 && y < ySpine1 - 0.045 && ax > wWaist) wWaist = ax;
+          if (wTorso + wThigh > 0.5 && y > yUpLeg - 0.05 && y < yUpLeg + 0.03 && ax > wHip) wHip = ax;
+          if (y > yNeck - 0.030 && y < yNeck + 0.005 && ax < xArm * 0.85 && ax > wNeckBase) wNeckBase = ax;
+          if (wThigh > 0.85 && y > yKnee + 0.10 && y < yUpLeg - 0.12) { thighSum += ax; thighN++; }
+          if (wShinFoot > 0.85 && y > yAnkle + 0.12 && y < yKnee - 0.10) { shinSum += ax; shinN++; }
+        }
+      }
+    }
+    obj.geometry.setAttribute('aPartMask', new THREE.BufferAttribute(partArr, 4));
+    obj.geometry.setAttribute('aSubMask', new THREE.BufferAttribute(subArr, 4));
+  });
+
+  const isFemale = (hasTop || zChest > 0.118) ? 1.0 : 0.0;
+  return {
+    uAnatA: { value: new THREE.Vector4(yHips, ySpine1, ySpine2, yNeck) },
+    uAnatB: { value: new THREE.Vector4(xShoulder, xArm, xForeArm, xHand) },
+    uAnatC: { value: new THREE.Vector4(yArm, yUpLeg, yKnee, yAnkle) },
+    uAnatD: { value: new THREE.Vector4(wChest || DEFAULT_HUMAN_LANDMARKS.wChest, wWaist || DEFAULT_HUMAN_LANDMARKS.wWaist, thighN ? thighSum / thighN : DEFAULT_HUMAN_LANDMARKS.xThighCtr, isFemale) },
+    uAnatE: { value: new THREE.Vector4(wNeckBase || DEFAULT_HUMAN_LANDMARKS.wNeckBase, wHip || DEFAULT_HUMAN_LANDMARKS.wHip, shinN ? shinSum / shinN : DEFAULT_HUMAN_LANDMARKS.xShinCtr, zArm) },
+    uHasSkinWeights: { value: hasSkinned ? 1.0 : 0.0 },
+  };
+}
 
 const NON_MUSCLE_SLOT_RE = /(^|[_-])(hair|brow|brows|eyebrow|eyebrows|eye|eyes|eyewhite|eyepupil|iris|pupil|cornea|lash|lashes|eyelash|eyelashes|mouth|lip|lips|teeth|tongue|shoe|shoes|shoesole|sneaker|sneakers|sole|soles|sock|socks|lace|laces|accent|accents|trim|belt|watch|cap|hat)($|[_-])/i;
 const GARMENT_MUSCLE_SLOT_RE = /(^|[_-])(top|shirt|tank|singlet|shorts|short|pant|tight|legging|apparel|outfit|cloth)($|[_-])/i;
@@ -3783,7 +4076,25 @@ export function classifyRigMaterialRole(matName = '', meshName = '') {
   return 'skin';
 }
 
-function createAnatomicalMuscleMaterial(muscleUniforms, sourceMat = null, role = 'skin') {
+function isBodyOutfitAccentSlot(matName = '', meshName = '') {
+  return /(^|[_-])(accent|accents|trim)($|[_-])/i.test(matName || '')
+    && /body/i.test(meshName || '')
+    && !/shoe|sneaker|hat|cap|eye/i.test(meshName || '');
+}
+
+function defaultAnatUniforms() {
+  const L = DEFAULT_HUMAN_LANDMARKS;
+  return {
+    uAnatA: { value: new THREE.Vector4(L.yHips, L.ySpine1, L.ySpine2, L.yNeck) },
+    uAnatB: { value: new THREE.Vector4(L.xShoulder, L.xArm, L.xForeArm, L.xHand) },
+    uAnatC: { value: new THREE.Vector4(L.yArm, L.yUpLeg, L.yKnee, L.yAnkle) },
+    uAnatD: { value: new THREE.Vector4(L.wChest, L.wWaist, L.xThighCtr, L.isFemale) },
+    uAnatE: { value: new THREE.Vector4(L.wNeckBase, L.wHip, L.xShinCtr, L.zArm) },
+    uHasSkinWeights: { value: 0.0 },
+  };
+}
+
+function createAnatomicalMuscleMaterial(muscleUniforms, sourceMat = null, role = 'skin', anatUniforms = null) {
   const hasNamedSourceColor = Boolean(
     sourceMat?.isMaterial &&
     sourceMat.color &&
@@ -3814,13 +4125,14 @@ function createAnatomicalMuscleMaterial(muscleUniforms, sourceMat = null, role =
 
   const isGarment = role === 'garment';
   const aoStrength = isGarment ? 0.42 : 0.88;
-  const muscleOverlayScale = isGarment ? 0.88 : 1.0;
+  const muscleOverlayScale = isGarment ? 0.90 : 1.0;
   const uGnmClayMix = muscleUniforms.uGnmClayMix ?? { value: 0.0 };
   const uEdgeflow = muscleUniforms.uEdgeflow ?? { value: 0.0 };
   const uRimColor = muscleUniforms.uRimColor ?? { value: new THREE.Color(0xfff3e0) };
   const uRimStrength = muscleUniforms.uRimStrength ?? { value: 0.14 };
   const uDetailMap = muscleUniforms.uDetailMap ?? { value: detailTex };
   const uHasDetailMap = muscleUniforms.uHasDetailMap ?? { value: detailTex ? 1.0 : 0.0 };
+  const anat = anatUniforms ?? defaultAnatUniforms();
 
   mat.customProgramCacheKey = () => `fw-anatomical-muscle-v3-${role}`;
   mat.onBeforeCompile = (shader) => {
@@ -3834,11 +4146,17 @@ function createAnatomicalMuscleMaterial(muscleUniforms, sourceMat = null, role =
     shader.uniforms.uEdgeflow = uEdgeflow;
     shader.uniforms.uRimColor = uRimColor;
     shader.uniforms.uRimStrength = uRimStrength;
+    shader.uniforms.uAnatA = anat.uAnatA;
+    shader.uniforms.uAnatB = anat.uAnatB;
+    shader.uniforms.uAnatC = anat.uAnatC;
+    shader.uniforms.uAnatD = anat.uAnatD;
+    shader.uniforms.uAnatE = anat.uAnatE;
+    shader.uniforms.uHasSkinWeights = anat.uHasSkinWeights;
 
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vBindPos;\nvarying vec3 vBindNorm;\nvarying vec2 vDetailUv;`)
+      .replace('#include <common>', `#include <common>\nattribute vec4 aPartMask;\nattribute vec4 aSubMask;\nvarying vec3 vBindPos;\nvarying vec3 vBindNorm;\nvarying vec2 vDetailUv;\nvarying vec4 vPartMask;\nvarying vec4 vSubMask;`)
       .replace('#include <uv_vertex>', `#include <uv_vertex>\n#ifdef USE_NORMALMAP\n  vDetailUv = vNormalMapUv;\n#elif defined( USE_UV )\n  vDetailUv = vUv;\n#else\n  vDetailUv = vec2(0.0);\n#endif`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvBindPos = position;\nvBindNorm = normalize(normal);`);
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvBindPos = position;\nvBindNorm = normalize(normal);\nvPartMask = aPartMask;\nvSubMask = aSubMask;`);
 
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -3878,19 +4196,15 @@ ${MUSCLE_GLSL_HELPERS}`,
         vec3 fwEdgeCol = mix(fwBase * 0.62, vec3(0.025, 0.115, 0.380), uGnmClayMix);
         fwBase = mix(fwBase, fwEdgeCol, fwDetail.b * uEdgeflow * 0.48);
 
-        // Anatomical fascia/tendon rim & vivid striated crimson-coral muscle palette in LINEAR RGB
-        vec3 fwTendon = vec3(0.560, 0.305, 0.245);
-        float fwPrimaryMix = smoothstep(0.46, 0.74, fwAct);
-        vec3 fwSecDeep = vec3(0.370, 0.044, 0.020);
-        vec3 fwSecHi = vec3(0.820, 0.175, 0.082);
-        vec3 fwPriDeep = vec3(0.240, 0.010, 0.005);
-        vec3 fwPriHi = vec3(0.840, 0.062, 0.026);
-        vec3 fwMuscleDeep = mix(fwSecDeep, fwPriDeep, fwPrimaryMix);
-        vec3 fwMuscleHi = mix(fwSecHi, fwPriHi, fwPrimaryMix);
+        // 4-stop Vitruvian intensity color ramp (Low teal -> Secondary chartreuse-gold -> High amber -> Peak crimson)
+        vec3 fwMuscleDeep = vec3(0.0);
+        vec3 fwMuscleHi = vec3(0.0);
+        fwMuscleColorRamp(fwAct, fwMuscleDeep, fwMuscleHi);
+        vec3 fwTendon = mix(vec3(0.540, 0.470, 0.410), fwMuscleHi, 0.36);
         vec3 fwMuscleCol = mix(fwMuscleDeep, fwMuscleHi, fwFiber) * (0.76 + 0.24 * fwAO);
-        vec3 fwBlended = mix(fwTendon, fwMuscleCol, smoothstep(0.08, 0.42, fwEdge));
-        float fwCoverage = smoothstep(0.05, 0.44, fwEdge);
-        float fwStrength = clamp(0.48 + fwAct * 0.54, 0.0, 1.0) * smoothstep(0.04, 0.14, fwAct) * uMuscleOpacity * uMuscleOverlayScale;
+        vec3 fwBlended = mix(fwTendon, fwMuscleCol, smoothstep(0.08, 0.40, fwEdge));
+        float fwCoverage = smoothstep(0.05, 0.42, fwEdge);
+        float fwStrength = clamp(0.46 + fwAct * 0.54, 0.0, 1.0) * smoothstep(0.04, 0.14, fwAct) * uMuscleOpacity * uMuscleOverlayScale;
         float fwMask = fwCoverage * fwStrength;
         diffuseColor.rgb = mix(fwBase, fwBlended, fwMask);
       `)
@@ -3905,30 +4219,149 @@ ${MUSCLE_GLSL_HELPERS}`,
         float fwNdotV = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
         float fwFresnel = pow(1.0 - fwNdotV, 2.8);
         totalEmissiveRadiance += uRimColor * fwFresnel * uRimStrength * (0.65 + 0.35 * fwAO);
-        totalEmissiveRadiance += vec3(0.048, 0.007, 0.003) * fwMask * fwPrimaryMix * (0.35 + 0.65 * fwFiber);
+        totalEmissiveRadiance += fwMuscleHi * 0.052 * fwMask * smoothstep(0.45, 0.82, fwAct) * (0.35 + 0.65 * fwFiber);
       `);
   };
   return mat;
 }
 
+// Body outfit accent/trim material (waistband, shorts hem, sports-bra trim on GNM_BodyMesh):
+// Keeps crisp coral-red native PBR in Athlete & Dark Stage, and seamlessly merges into unified GNM Blue maquette in GNM Blue mode!
+function createBodyAccentMaterial(muscleUniforms, sourceMat, anatUniforms = null) {
+  const mat = sourceMat.clone();
+  if ('envMapIntensity' in mat) {
+    mat.envMapIntensity = Math.max(mat.envMapIntensity ?? 0.9, 0.92);
+  }
+  mat.userData = {
+    ...(mat.userData || {}),
+    isBodyAccent: true,
+    nativeColorHex: mat.color ? mat.color.getHex() : 0xe35a38,
+    nativeRoughness: typeof mat.roughness === 'number' ? mat.roughness : 0.48,
+  };
+
+  const uGnmClayMix = muscleUniforms.uGnmClayMix ?? { value: 0.0 };
+  const uEdgeflow = muscleUniforms.uEdgeflow ?? { value: 0.0 };
+  const uRimColor = muscleUniforms.uRimColor ?? { value: new THREE.Color(0xfff3e0) };
+  const uRimStrength = muscleUniforms.uRimStrength ?? { value: 0.14 };
+  const uDetailMap = muscleUniforms.uDetailMap ?? { value: null };
+  const uHasDetailMap = muscleUniforms.uHasDetailMap ?? { value: 0.0 };
+  const anat = anatUniforms ?? defaultAnatUniforms();
+
+  mat.customProgramCacheKey = () => 'fw-body-accent-v3';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uMuscles = muscleUniforms.uMuscles;
+    shader.uniforms.uMuscleOpacity = muscleUniforms.uMuscleOpacity;
+    shader.uniforms.uDetailMap = uDetailMap;
+    shader.uniforms.uHasDetailMap = uHasDetailMap;
+    shader.uniforms.uGnmClayMix = uGnmClayMix;
+    shader.uniforms.uEdgeflow = uEdgeflow;
+    shader.uniforms.uRimColor = uRimColor;
+    shader.uniforms.uRimStrength = uRimStrength;
+    shader.uniforms.uAnatA = anat.uAnatA;
+    shader.uniforms.uAnatB = anat.uAnatB;
+    shader.uniforms.uAnatC = anat.uAnatC;
+    shader.uniforms.uAnatD = anat.uAnatD;
+    shader.uniforms.uAnatE = anat.uAnatE;
+    shader.uniforms.uHasSkinWeights = anat.uHasSkinWeights;
+
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\nattribute vec4 aPartMask;\nattribute vec4 aSubMask;\nvarying vec3 vBindPos;\nvarying vec3 vBindNorm;\nvarying vec2 vDetailUv;\nvarying vec4 vPartMask;\nvarying vec4 vSubMask;`)
+      .replace('#include <uv_vertex>', `#include <uv_vertex>\n#ifdef USE_NORMALMAP\n  vDetailUv = vNormalMapUv;\n#elif defined( USE_UV )\n  vDetailUv = vUv;\n#else\n  vDetailUv = vec2(0.0);\n#endif`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvBindPos = position;\nvBindNorm = normalize(normal);\nvPartMask = aPartMask;\nvSubMask = aSubMask;`);
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform sampler2D uDetailMap;
+uniform float uHasDetailMap;
+uniform float uGnmClayMix;
+uniform float uEdgeflow;
+uniform vec3 uRimColor;
+uniform float uRimStrength;
+varying vec2 vDetailUv;
+${MUSCLE_GLSL_HELPERS}`,
+      )
+      .replace('#include <color_fragment>', /* glsl */ `
+        #include <color_fragment>
+        vec3 fwN = normalize(vBindNorm);
+        float fwAct = 0.0;
+        float fwFiber = 0.5;
+        float fwEdge = 0.0;
+        fwEvalMuscles(vBindPos, fwN, fwAct, fwFiber, fwEdge);
+
+        vec3 fwDetail = uHasDetailMap > 0.5 ? texture2D(uDetailMap, vDetailUv).rgb : vec3(1.0, 0.5, 0.0);
+        float fwProcAO = fwSculptAO(vBindPos, fwN);
+        float fwBakedAO = mix(1.0, fwDetail.r, 0.42 * 1.08);
+        float fwAO = mix(mix(1.0, fwProcAO, 0.42), fwBakedAO * mix(1.0, fwProcAO, 0.35), uHasDetailMap);
+
+        // In GNM Blue mode, erase coral outfit trim completely into unified cerulean clay + active muscle overlay
+        vec3 fwGnmBlue = vec3(0.072, 0.288, 0.765);
+        vec3 fwBlueBase = fwGnmBlue * fwAO;
+        vec3 fwEdgeCol = vec3(0.025, 0.115, 0.380);
+        fwBlueBase = mix(fwBlueBase, fwEdgeCol, fwDetail.b * uEdgeflow * 0.48);
+
+        vec3 fwMuscleDeep = vec3(0.0);
+        vec3 fwMuscleHi = vec3(0.0);
+        fwMuscleColorRamp(fwAct, fwMuscleDeep, fwMuscleHi);
+        vec3 fwTendon = mix(vec3(0.540, 0.470, 0.410), fwMuscleHi, 0.36);
+        vec3 fwMuscleCol = mix(fwMuscleDeep, fwMuscleHi, fwFiber) * (0.76 + 0.24 * fwAO);
+        vec3 fwBlended = mix(fwTendon, fwMuscleCol, smoothstep(0.08, 0.40, fwEdge));
+        float fwCoverage = smoothstep(0.05, 0.42, fwEdge);
+        float fwStrength = clamp(0.46 + fwAct * 0.54, 0.0, 1.0) * smoothstep(0.04, 0.14, fwAct) * uMuscleOpacity * 0.90;
+        float fwMask = fwCoverage * fwStrength * uGnmClayMix;
+        vec3 fwBlueFinal = mix(fwBlueBase, fwBlended, fwCoverage * fwStrength);
+        diffuseColor.rgb = mix(diffuseColor.rgb, fwBlueFinal, uGnmClayMix);
+      `)
+      .replace('#include <roughnessmap_fragment>', /* glsl */ `
+        #include <roughnessmap_fragment>
+        float fwClayRough = mix(roughnessFactor, 0.48, uGnmClayMix);
+        float fwRidgeRough = clamp(fwClayRough - 0.07 * fwDetail.g * uHasDetailMap * uGnmClayMix, 0.26, 0.92);
+        roughnessFactor = mix(fwRidgeRough, 0.34 + 0.22 * (1.0 - fwFiber), fwMask);
+      `)
+      .replace('#include <emissivemap_fragment>', /* glsl */ `
+        #include <emissivemap_fragment>
+        float fwNdotV = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
+        float fwFresnel = pow(1.0 - fwNdotV, 2.8);
+        totalEmissiveRadiance += uRimColor * fwFresnel * uRimStrength * (0.65 + 0.35 * fwAO) * uGnmClayMix;
+        totalEmissiveRadiance += fwMuscleHi * 0.052 * fwMask * smoothstep(0.45, 0.82, fwAct) * (0.35 + 0.65 * fwFiber);
+      `);
+  };
+  return mat;
+}
+
+export function syncStudioLookMaterials(materials, look = 'athlete') {
+  if (!Array.isArray(materials)) return;
+  const isBlue = look === 'gnm-blue';
+  for (const m of materials) {
+    if (!m?.userData?.isBodyAccent) continue;
+    if (m.color) m.color.setHex(isBlue ? 0x4b93e2 : (m.userData.nativeColorHex ?? 0xe35a38));
+    if (typeof m.roughness === 'number') m.roughness = isBlue ? 0.48 : (m.userData.nativeRoughness ?? 0.48);
+  }
+}
+
 export function configureRigMaterials(rigRoot, muscleUniforms) {
+  const anatUniforms = buildHumanAnatUniforms(rigRoot);
   const createdMaterials = [];
   const matCache = new Map();
 
   const adaptMaterial = (srcMat, meshName) => {
     const matName = srcMat?.name || '';
     const role = classifyRigMaterialRole(matName, meshName);
-    const cacheKey = `${role}::${srcMat?.uuid || matName || meshName}`;
+    const isBodyAccent = role === 'native' && Boolean(srcMat?.isMaterial) && isBodyOutfitAccentSlot(matName, meshName);
+    const cacheKey = `${isBodyAccent ? 'body-accent' : role}::${srcMat?.uuid || matName || meshName}`;
     if (matCache.has(cacheKey)) return matCache.get(cacheKey);
 
     let outMat;
-    if (role === 'native' && srcMat?.isMaterial) {
+    if (isBodyAccent) {
+      outMat = createBodyAccentMaterial(muscleUniforms, srcMat, anatUniforms);
+    } else if (role === 'native' && srcMat?.isMaterial) {
       outMat = srcMat.clone();
       if ('envMapIntensity' in outMat) {
         outMat.envMapIntensity = Math.max(outMat.envMapIntensity ?? 0.9, 0.92);
       }
     } else {
-      outMat = createAnatomicalMuscleMaterial(muscleUniforms, srcMat, role);
+      outMat = createAnatomicalMuscleMaterial(muscleUniforms, srcMat, role, anatUniforms);
     }
     matCache.set(cacheKey, outMat);
     createdMaterials.push(outMat);
@@ -3946,6 +4379,163 @@ export function configureRigMaterials(rigRoot, muscleUniforms) {
     obj.castShadow = true;
     obj.receiveShadow = true;
     obj.frustumCulled = false;
+  });
+
+  return createdMaterials;
+}
+
+// Configure articulated 2-hand closeup rig (assets/hand_rig.glb) with dedicated dorsal/palmar forearm + hand muscle shader
+export function configureHandRigMaterials(handRigRoot, muscleUniforms, baked = null) {
+  const createdMaterials = [];
+  const matCache = new Map();
+
+  handRigRoot.traverse((obj) => {
+    if (!obj.isMesh || !obj.geometry?.attributes?.position) return;
+    const pos = obj.geometry.attributes.position;
+    const count = pos.count;
+    const si = obj.geometry.attributes.skinIndex;
+    const sw = obj.geometry.attributes.skinWeight;
+    const bones = obj.skeleton?.bones;
+    const handPart = new Float32Array(count * 2);
+    if (obj.isSkinnedMesh && si && sw && bones?.length) {
+      const isFore = bones.map((b) => /ForeArm/i.test(b?.name || ''));
+      const isHand = bones.map((b) => /Hand|Thumb|Index|Middle|Ring|Pinky/i.test(b?.name || ''));
+      for (let i = 0; i < count; i++) {
+        let wF = 0, wH = 0;
+        const pairs = [
+          [si.getX(i), sw.getX(i)],
+          [si.getY(i), sw.getY(i)],
+          [si.getZ(i), sw.getZ(i)],
+          [si.getW(i), sw.getW(i)],
+        ];
+        for (let k = 0; k < 4; k++) {
+          const wt = pairs[k][1];
+          if (wt <= 0) continue;
+          const idx = pairs[k][0];
+          if (isFore[idx]) wF += wt;
+          else if (isHand[idx]) wH += wt;
+        }
+        handPart[i * 2] = wF;
+        handPart[i * 2 + 1] = wH;
+      }
+    } else {
+      for (let i = 0; i < count; i++) {
+        const y = pos.getY(i);
+        handPart[i * 2] = y < 0.002 ? 1.0 : 0.0;
+        handPart[i * 2 + 1] = y >= 0.002 ? 1.0 : 0.0;
+      }
+    }
+    obj.geometry.setAttribute('aHandPartMask', new THREE.BufferAttribute(handPart, 2));
+  });
+
+  const uGnmClayMix = muscleUniforms.uGnmClayMix ?? { value: 0.0 };
+  const uEdgeflow = muscleUniforms.uEdgeflow ?? { value: 0.0 };
+  const uRimColor = muscleUniforms.uRimColor ?? { value: new THREE.Color(0xfff3e0) };
+  const uRimStrength = muscleUniforms.uRimStrength ?? { value: 0.14 };
+  const uDetailMap = muscleUniforms.uDetailMap ?? { value: baked?.detailMap ?? null };
+  const uHasDetailMap = muscleUniforms.uHasDetailMap ?? { value: baked?.detailMap ? 1.0 : 0.0 };
+
+  const adaptHandMat = (srcMat, meshName) => {
+    const matName = srcMat?.name || meshName || 'FW_HandSkin';
+    const key = srcMat?.uuid || matName;
+    if (matCache.has(key)) return matCache.get(key);
+
+    const mat = new THREE.MeshStandardMaterial({
+      name: matName,
+      color: srcMat?.color ? srcMat.color.clone() : new THREE.Color(0xd2a17e),
+      map: srcMat?.map ?? null,
+      normalMap: baked?.normalMap ?? srcMat?.normalMap ?? null,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: srcMat?.roughnessMap ?? null,
+      roughness: typeof srcMat?.roughness === 'number' ? srcMat.roughness : 0.50,
+      metalness: typeof srcMat?.metalness === 'number' ? srcMat.metalness : 0.02,
+      envMapIntensity: 0.94,
+    });
+    mat.customProgramCacheKey = () => 'fw-anatomical-hand-v3';
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uMuscles = muscleUniforms.uMuscles;
+      shader.uniforms.uMuscleOpacity = muscleUniforms.uMuscleOpacity;
+      shader.uniforms.uDetailMap = uDetailMap;
+      shader.uniforms.uHasDetailMap = uHasDetailMap;
+      shader.uniforms.uGnmClayMix = uGnmClayMix;
+      shader.uniforms.uEdgeflow = uEdgeflow;
+      shader.uniforms.uRimColor = uRimColor;
+      shader.uniforms.uRimStrength = uRimStrength;
+
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', `#include <common>\nattribute vec2 aHandPartMask;\nvarying vec3 vBindPos;\nvarying vec3 vBindNorm;\nvarying vec2 vDetailUv;\nvarying vec2 vHandPartMask;`)
+        .replace('#include <uv_vertex>', `#include <uv_vertex>\n#ifdef USE_NORMALMAP\n  vDetailUv = vNormalMapUv;\n#elif defined( USE_UV )\n  vDetailUv = vUv;\n#else\n  vDetailUv = vec2(0.0);\n#endif`)
+        .replace('#include <begin_vertex>', `#include <begin_vertex>\nvBindPos = position;\nvBindNorm = normalize(normal);\nvHandPartMask = aHandPartMask;`);
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform sampler2D uDetailMap;
+uniform float uHasDetailMap;
+uniform float uGnmClayMix;
+uniform float uEdgeflow;
+uniform vec3 uRimColor;
+uniform float uRimStrength;
+varying vec2 vDetailUv;
+${HAND_MUSCLE_GLSL_HELPERS}`,
+        )
+        .replace('#include <color_fragment>', /* glsl */ `
+          #include <color_fragment>
+          vec3 fwN = normalize(vBindNorm);
+          float fwAct = 0.0;
+          float fwFiber = 0.5;
+          float fwEdge = 0.0;
+          fwEvalHandMuscles(vBindPos, fwN, fwAct, fwFiber, fwEdge);
+
+          vec3 fwDetail = uHasDetailMap > 0.5 ? texture2D(uDetailMap, vDetailUv).rgb : vec3(1.0, 0.5, 0.0);
+          float fwAO = mix(1.0, fwDetail.r, 0.88 * uHasDetailMap);
+
+          vec3 fwGnmBlue = vec3(0.072, 0.288, 0.765);
+          vec3 fwSkinOrClay = mix(diffuseColor.rgb, fwGnmBlue, uGnmClayMix);
+          vec3 fwBase = fwSkinOrClay * fwAO;
+          vec3 fwEdgeCol = mix(fwBase * 0.62, vec3(0.025, 0.115, 0.380), uGnmClayMix);
+          fwBase = mix(fwBase, fwEdgeCol, fwDetail.b * uEdgeflow * 0.48);
+
+          vec3 fwMuscleDeep = vec3(0.0);
+          vec3 fwMuscleHi = vec3(0.0);
+          fwMuscleColorRamp(fwAct, fwMuscleDeep, fwMuscleHi);
+          vec3 fwTendon = mix(vec3(0.540, 0.470, 0.410), fwMuscleHi, 0.36);
+          vec3 fwMuscleCol = mix(fwMuscleDeep, fwMuscleHi, fwFiber) * (0.76 + 0.24 * fwAO);
+          vec3 fwBlended = mix(fwTendon, fwMuscleCol, smoothstep(0.08, 0.40, fwEdge));
+          float fwCoverage = smoothstep(0.05, 0.42, fwEdge);
+          float fwStrength = clamp(0.46 + fwAct * 0.54, 0.0, 1.0) * smoothstep(0.04, 0.14, fwAct) * uMuscleOpacity;
+          float fwMask = fwCoverage * fwStrength;
+          diffuseColor.rgb = mix(fwBase, fwBlended, fwMask);
+        `)
+        .replace('#include <roughnessmap_fragment>', /* glsl */ `
+          #include <roughnessmap_fragment>
+          float fwClayRough = mix(roughnessFactor, 0.48, uGnmClayMix);
+          float fwRidgeRough = clamp(fwClayRough - 0.07 * fwDetail.g * uHasDetailMap, 0.26, 0.92);
+          roughnessFactor = mix(fwRidgeRough, 0.34 + 0.22 * (1.0 - fwFiber), fwMask);
+        `)
+        .replace('#include <emissivemap_fragment>', /* glsl */ `
+          #include <emissivemap_fragment>
+          float fwNdotV = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
+          float fwFresnel = pow(1.0 - fwNdotV, 2.8);
+          totalEmissiveRadiance += uRimColor * fwFresnel * uRimStrength * (0.65 + 0.35 * fwAO);
+          totalEmissiveRadiance += fwMuscleHi * 0.052 * fwMask * smoothstep(0.45, 0.82, fwAct) * (0.35 + 0.65 * fwFiber);
+        `);
+    };
+    matCache.set(key, mat);
+    createdMaterials.push(mat);
+    return mat;
+  };
+
+  handRigRoot.traverse((obj) => {
+    if (!obj.isMesh) return;
+    obj.userData.isSharedRig = true;
+    obj.castShadow = true;
+    obj.receiveShadow = true;
+    obj.frustumCulled = false;
+    obj.material = Array.isArray(obj.material)
+      ? obj.material.map((m) => adaptHandMat(m, obj.name))
+      : adaptHandMat(obj.material, obj.name);
   });
 
   return createdMaterials;
@@ -4537,7 +5127,6 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
   let rigData = null;
   let handRigRoot = null;
   let handRigData = null;
-  let handForearmMats = [];
   let handRigMats = [];
   let disposed = false;
   let lastArgs = null;
@@ -4620,8 +5209,6 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
       const hasGnmHands = Boolean(handRigRoot && handRigData);
       if (hasGnmHands) {
         poseGnmHandCloseup(handRigData, pose, exId);
-        const targetCol = muscleUniforms.uMuscleOpacity.value > 0.5 ? 0xc84b31 : 0xd2a17e;
-        for (const fm of handForearmMats) fm.color.setHex(targetCol);
       }
       const handSideNames = ['Left', 'Right'];
       for (let hi = 0; hi < pose.length; hi++) {
@@ -4874,6 +5461,7 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
       studioRingMat.color.setHex(isDark ? 0x5aaeff : (isBlue ? 0x5b8bc9 : 0x8e9d8f));
       studioRingMat.opacity = isDark ? 0.36 : 0.24;
     }
+    syncStudioLookMaterials(rigMaterials, curLook);
   };
   applyStudioLook();
 
@@ -4891,12 +5479,14 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
       }
       rigRoot = cloneSkinned(gltf.scene);
       rigMaterials = configureRigMaterials(rigRoot, muscleUniforms);
+      syncStudioLookMaterials(rigMaterials, curLook);
       if (baked?.normalMap) {
         for (const m of rigMaterials) {
           const r = classifyRigMaterialRole(m?.name || '', '');
-          if (r === 'skin' || r === 'garment') {
+          if (r === 'skin' || r === 'garment' || m?.userData?.isBodyAccent) {
             m.normalMap = baked.normalMap;
-            m.normalScale?.set(r === 'skin' ? 0.90 : 0.45, r === 'skin' ? 0.90 : 0.45);
+            const ns = r === 'skin' ? 0.90 : 0.45;
+            m.normalScale?.set(ns, ns);
             m.needsUpdate = true;
           }
         }
@@ -4912,33 +5502,12 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
       loadBakedRigTextures(options?.assetBase ?? '', 'gnm_hands'),
     ]).then(([gltf, baked]) => {
       if (disposed) return;
+      if (baked?.detailMap) {
+        muscleUniforms.uDetailMap.value = baked.detailMap;
+        muscleUniforms.uHasDetailMap.value = 1.0;
+      }
       handRigRoot = cloneSkinned(gltf.scene);
-      handRigMats = [];
-      handForearmMats = [];
-      handRigRoot.traverse((obj) => {
-        if (!obj.isMesh) return;
-        obj.userData.isSharedRig = true;
-        obj.castShadow = true;
-        obj.receiveShadow = true;
-        obj.frustumCulled = false;
-        const adapt = (m) => {
-          const cm = m?.isMaterial ? m.clone() : new THREE.MeshStandardMaterial({ color: 0xd2a17e, roughness: 0.50 });
-          if ('envMapIntensity' in cm) cm.envMapIntensity = 0.94;
-          if (baked?.normalMap) {
-            cm.normalMap = baked.normalMap;
-            cm.normalScale = new THREE.Vector2(0.85, 0.85);
-          }
-          if (baked?.detailMap) {
-            cm.aoMap = baked.detailMap;
-            cm.aoMapIntensity = 0.88;
-          }
-          cm.needsUpdate = true;
-          handRigMats.push(cm);
-          if (/forearm/i.test(cm.name || '')) handForearmMats.push(cm);
-          return cm;
-        };
-        obj.material = Array.isArray(obj.material) ? obj.material.map(adapt) : adapt(obj.material);
-      });
+      handRigMats = configureHandRigMaterials(handRigRoot, muscleUniforms, baked);
       scene3.add(handRigRoot);
       handRigData = captureHandRigRest(handRigRoot);
       if (lastArgs) renderFrame(...lastArgs);
@@ -5001,7 +5570,6 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
       rigMaterials = [];
       for (const m of handRigMats) m.dispose?.();
       handRigMats = [];
-      handForearmMats = [];
       matBand.dispose?.();
       for (const t of Object.values(backdrops)) t?.dispose?.();
       envRT?.dispose?.();

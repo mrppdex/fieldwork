@@ -2522,29 +2522,36 @@ def build_all_recipes():
     add('lunge-and-reach', lr_seq, alternate=[_swap_sides_sideview(p) for p in lr_seq],
         seconds=3.8, times=lr_t, key_times=lr_t, view='side', surface='floor', still=lr_s, sample_count=41)
 
-    # 109. bicycle-crunch (hands stay behind occiput wrX < headX - 4 while torso rotates opposite elbow across toward lifted knee, long low opposite leg)
+    # 109. bicycle-crunch (curled upper back ~47 deg with natural chin tuck, ~54 deg thoracic rotation driving opposite shoulder & open-forward elbow cleanly toward tucked knee with horizontal shin, hands lightly behind ears wrX < headX - 4, long straight low opposite leg, and true staggered 4-phase bicycle-pedal oval)
     bc_L = pose(
-        (-4, 8.2, 0), (-41, 24.5, 0),
-        (-58.0, 36.0, 14.0), (-48.0, 20.0, 34.0),
-        (-57.0, 41.0, 4.0), (-26.0, 44.0, 16.0),
-        (20.0, 36.0, 9.0), (-4.0, 42.0, 9.0),
-        (59.0, 14.5, -9.0), (26.0, 12.5, -9.0),
-        front=(0.45, 0.72, 0.53), pelvis_front=(0.05, 0.999, 0.0),
-        head_dir=(-0.5, 0.86, 0.25),
-        toeL=(26.0, 48.0, 9.0), toeR=(68.0, 24.5, -9.0),
+        (-4.0, 9.5, 0.0), (-32.5, 42.0, 0.0),
+        (-40.5, 48.0, 11.5), (-40.0, 28.0, 36.0),
+        (-36.0, 56.0, -6.0), (-14.0, 74.0, -14.0),
+        (16.0, 41.5, 8.0), (-15.0, 48.0, 7.5),
+        (64.0, 15.0, -9.0), (30.0, 16.0, -9.0),
+        front=(0.43, 0.39, 0.814), pelvis_front=(0.06, 0.998, 0.0), pelvis_up=(-0.998, 0.06, 0.0),
+        head_dir=(0.14, 0.96, 0.24),
+        toeL=(24.5, 52.5, 8.0), toeR=(73.0, 26.0, -9.0),
     )
-    bc_mid = pose(
-        (-4, 8.2, 0), (-41, 23.0, 0),
-        (-58.0, 37.0, 11.0), (-44.0, 24.0, 30.0),
-        (-58.0, 37.0, -11.0), (-44.0, 24.0, -30.0),
-        (36.0, 28.0, 9.0), (14.0, 32.0, 9.0),
-        (36.0, 28.0, -9.0), (14.0, 32.0, -9.0),
-        front=(0.38, 0.925, 0.0), pelvis_front=(0.05, 0.999, 0.0),
-        head_dir=(-0.5, 0.86, 0.0),
-        toeL=(44.0, 39.0, 9.0), toeR=(44.0, 39.0, -9.0),
+    bc_pass_LR = pose(
+        (-4.0, 9.5, 0.0), (-34.5, 40.0, 0.0),
+        (-39.5, 52.0, 11.5), (-30.0, 52.0, 36.0),
+        (-39.5, 52.0, -11.5), (-30.0, 52.0, -36.0),
+        (46.0, 37.5, 9.0), (16.0, 49.5, 9.0),
+        (32.0, 18.5, -9.0), (8.0, 36.5, -9.0),
+        front=(0.71, 0.704, 0.0), pelvis_front=(0.06, 0.998, 0.0), pelvis_up=(-0.998, 0.06, 0.0),
+        head_dir=(0.12, 0.993, 0.0),
+        toeL=(54.5, 48.5, 9.0), toeR=(41.5, 29.5, -9.0),
     )
     bc_R = _swap_sides_sideview(bc_L)
-    add('bicycle-crunch', [bc_L, bc_mid, bc_R, bc_mid, bc_L], seconds=2.6, view='side', surface='floor', still=0, sample_count=49)
+    bc_pass_RL = _swap_sides_sideview(bc_pass_LR)
+    bc_seq, bc_t, bc_s = _pin_pose_sequence(
+        [bc_L, bc_pass_LR, bc_R, bc_pass_RL, bc_L],
+        times=[0.0, 0.25, 0.50, 0.75, 1.0],
+        still=0, substeps=4,
+    )
+    add('bicycle-crunch', bc_seq, seconds=2.8, times=bc_t, key_times=bc_t,
+        view='side', surface='floor', still=bc_s, sample_count=65)
 
     # 110. chin-up (true straight dead hang -> shoulder-width supinated pull with chin clearly over bar y=145, head clear behind bar)
     cu_lo = bar_hang(handL=(-16, 145, 9), handR=(16, 145, 9), sh_y=99.2, body_z=-1.5,

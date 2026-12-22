@@ -4670,14 +4670,68 @@ dialog[open]::backdrop {
   font-size: 0.72rem;
   padding: 2px 7px;
   border-radius: 999px;
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.24));
+  color: var(--ink-soft, var(--ink));
+  border: 1px solid var(--line-strong, var(--border, rgba(128, 128, 128, 0.24)));
   background: var(--surface-2, rgba(128, 128, 128, 0.06));
 }
 .muscle-chip.primary {
+  font-size: 0.72rem;
   font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  gap: 4px;
+  color: var(--ink, #f3f7f4);
+  background: color-mix(in srgb, var(--ink, #f3f7f4) 7%, var(--surface-2, rgba(128, 128, 128, 0.08)));
+  border: 1px solid var(--line-strong, rgba(128, 128, 128, 0.28));
+  box-shadow: none;
+}
+.muscle-chip.primary:hover:not(:disabled) {
+  filter: none;
+  transform: none;
+}
+.library-selected-muscles .muscle-chip.primary:hover:not(:disabled) {
+  filter: brightness(1.06);
 }
 .muscle-chip.secondary {
-  opacity: 0.82;
+  color: var(--muted, var(--ink-soft));
+  opacity: 0.9;
+}
+.muscle-chip.primary.is-matched {
+  color: var(--accent-ink, #ff8e73);
+  border-color: color-mix(in srgb, var(--accent, #ff5a36) 58%, transparent);
+  background: color-mix(in srgb, var(--accent, #ff5a36) 15%, transparent);
+  box-shadow: none;
+}
+.muscle-chip.secondary.is-matched {
+  opacity: 1;
+  color: var(--mint-ink, var(--mint));
+  border-color: color-mix(in srgb, var(--mint, #10f5a0) 52%, transparent);
+  background: color-mix(in srgb, var(--mint, #10f5a0) 13%, transparent);
+}
+.card-top-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.muscle-match-badge {
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 999px;
+}
+.muscle-match-badge.is-primary {
+  color: var(--accent-ink, #ff8e73);
+  background: color-mix(in srgb, var(--accent, #ff5a36) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff5a36) 44%, transparent);
+}
+.muscle-match-badge.is-secondary {
+  color: var(--mint-ink, var(--mint));
+  background: color-mix(in srgb, var(--mint, #10f5a0) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--mint, #10f5a0) 36%, transparent);
 }
 
 .muscle-volume-grid,
@@ -4785,7 +4839,7 @@ dialog[open]::backdrop {
 
 .library-browser-layout {
   display: grid;
-  grid-template-columns: minmax(250px, 310px) minmax(0, 1fr);
+  grid-template-columns: minmax(280px, 344px) minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
@@ -4798,9 +4852,9 @@ dialog[open]::backdrop {
 .library-anatomy-panel {
   position: sticky;
   top: 12px;
-  padding: 12px 14px;
+  padding: 13px 14px 11px;
   border-radius: var(--r-md, 14px);
-  border: 1px solid var(--line, rgba(128, 128, 128, 0.22));
+  border: 1px solid var(--line-strong, var(--line, rgba(128, 128, 128, 0.22)));
   background: var(--surface, var(--card, rgba(255, 255, 255, 0.72)));
 }
 @media (max-width: 860px) {
@@ -4822,30 +4876,114 @@ dialog[open]::backdrop {
   align-items: center;
   gap: 8px;
 }
-.anatomy-sex-toggle {
+.library-anatomy-controls {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.anatomy-sex-toggle,
+.anatomy-role-toggle {
   display: inline-flex;
   border-radius: 999px;
-  border: 1px solid var(--line, rgba(128, 128, 128, 0.25));
+  border: 1px solid var(--line-strong, rgba(128, 128, 128, 0.25));
+  background: var(--surface-2, transparent);
   overflow: hidden;
 }
-.anatomy-sex-toggle .tiny-btn {
+.anatomy-sex-toggle .tiny-btn,
+.anatomy-role-toggle .tiny-btn {
   border: 0;
   border-radius: 0;
-  padding: 3px 9px;
+  padding: 3px 10px;
+  font-size: 0.72rem;
 }
 .anatomy-sex-toggle .tiny-btn.on {
-  background: var(--accent, #2e8b57);
-  color: #fff;
+  background: var(--mint, #10f5a0);
+  color: #061811;
+  font-weight: 700;
+}
+[data-theme="light"] .anatomy-sex-toggle .tiny-btn.on {
+  color: #ffffff;
+}
+.anatomy-role-toggle .tiny-btn.on {
+  background: var(--accent, #ff5a36);
+  color: #ffffff;
+  font-weight: 700;
 }
 .library-selected-muscles {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 5px;
   margin-bottom: 8px;
 }
 .library-selected-muscles .muscle-chip {
   cursor: pointer;
-  border: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.library-selected-muscles .chip-count {
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  opacity: 0.8;
+}
+
+.anatomy-hover-readout {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 34px;
+  padding: 5px 9px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--line, rgba(128, 128, 128, 0.2));
+  background: var(--surface-2, rgba(128, 128, 128, 0.08));
+  font-size: 0.74rem;
+  line-height: 1.25;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.anatomy-hover-readout.is-inspecting {
+  border-color: color-mix(in srgb, var(--mint, #10f5a0) 56%, transparent);
+  background: color-mix(in srgb, var(--mint, #10f5a0) 10%, var(--surface-2, transparent));
+}
+.anatomy-readout-name {
+  font-weight: 600;
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.anatomy-readout-tag {
+  font-style: normal;
+  font-size: 0.62rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+  border-radius: 999px;
+  color: #fff;
+  background: var(--accent, #ff5a36);
+}
+.anatomy-readout-counts {
+  font-family: var(--mono);
+  font-size: 0.69rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.anatomy-readout-counts b.is-primary {
+  color: var(--accent-ink, var(--accent, #ff5a36));
+  font-weight: 700;
+}
+.anatomy-readout-muted {
+  opacity: 0.72;
+}
+.anatomy-readout-placeholder {
+  color: var(--muted);
+  font-size: 0.72rem;
 }
 
 .anatomy-picker-svg {
@@ -4856,27 +4994,68 @@ dialog[open]::backdrop {
 }
 .anatomy-body-outline {
   fill: color-mix(in srgb, var(--ink, #111) 5%, transparent);
-  stroke: color-mix(in srgb, var(--ink, #111) 34%, transparent);
-  stroke-width: 1.1;
+  stroke: color-mix(in srgb, var(--ink, #111) 38%, transparent);
+  stroke-width: 1.05;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
-.anatomy-muscle-region path {
-  fill: color-mix(in srgb, var(--ink, #111) 14%, transparent);
-  stroke: color-mix(in srgb, var(--ink, #111) 28%, transparent);
-  stroke-width: 0.7;
+.anatomy-atlas-lines,
+.vitruvian-atlas-lines {
+  stroke: color-mix(in srgb, var(--ink, #111) 26%, transparent);
+  stroke-width: 0.52;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.anatomy-muscle-region {
+  outline: none;
   cursor: pointer;
-  transition: fill 140ms ease, stroke 140ms ease, opacity 140ms ease;
 }
-.anatomy-muscle-region:hover path,
-.anatomy-muscle-region:focus-visible path {
-  fill: color-mix(in srgb, var(--accent, #2e8b57) 52%, transparent);
-  stroke: var(--accent, #2e8b57);
+.anatomy-muscle-region .anatomy-muscle-fill {
+  fill: color-mix(in srgb, var(--ink, #111) 14%, transparent);
+  stroke: color-mix(in srgb, var(--ink, #111) 30%, transparent);
+  stroke-width: 0.65;
+  stroke-linejoin: round;
+  transition: fill 130ms ease, fill-opacity 130ms ease, stroke 130ms ease, stroke-width 130ms ease, opacity 130ms ease;
+}
+.anatomy-muscle-region .anatomy-muscle-detail {
+  fill: none;
+  stroke: color-mix(in srgb, var(--ink, #111) 32%, transparent);
+  stroke-width: 0.46;
+  stroke-linecap: round;
+  transition: stroke 130ms ease, opacity 130ms ease;
+}
+.anatomy-muscle-region.is-empty .anatomy-muscle-fill {
+  opacity: 0.34;
+}
+.anatomy-muscle-region:hover .anatomy-muscle-fill,
+.anatomy-muscle-region:focus-visible .anatomy-muscle-fill {
+  fill: color-mix(in srgb, var(--mint, #10f5a0) 56%, transparent);
+  stroke: var(--mint, #10f5a0);
   stroke-width: 1.1;
+  opacity: 1;
 }
-.anatomy-muscle-region.is-selected path {
-  fill: var(--coral, #e25c47);
-  fill-opacity: 0.85;
-  stroke: var(--coral, #e25c47);
-  stroke-width: 1.25;
+.anatomy-muscle-region:focus-visible .anatomy-muscle-fill {
+  stroke-width: 1.45;
+}
+.anatomy-muscle-region.is-selected .anatomy-muscle-fill {
+  fill: var(--accent, #ff5a36);
+  fill-opacity: 0.86;
+  stroke: var(--accent-strong, #ff3e14);
+  stroke-width: 1.15;
+  opacity: 1;
+}
+.anatomy-muscle-region.is-selected .anatomy-muscle-detail {
+  stroke: rgba(255, 255, 255, 0.55);
+}
+[data-theme="light"] .anatomy-muscle-region.is-selected .anatomy-muscle-detail {
+  stroke: rgba(20, 14, 10, 0.42);
+}
+.anatomy-muscle-region.is-selected:hover .anatomy-muscle-fill,
+.anatomy-muscle-region.is-selected:focus-visible .anatomy-muscle-fill {
+  fill: var(--accent-strong, #ff3e14);
+  fill-opacity: 0.94;
+  stroke: var(--ink, #fff);
+  stroke-width: 1.3;
 }
 .anatomy-view-label,
 .vitruvian-view-label {
@@ -4892,18 +5071,18 @@ dialog[open]::backdrop {
   right: 8px;
   z-index: 6;
   pointer-events: none;
-  width: clamp(114px, 24%, 156px);
+  width: clamp(118px, 24%, 162px);
   padding: 6px 7px;
   border-radius: 12px;
-  background: color-mix(in srgb, var(--bg, #f8f6f2) 82%, transparent);
+  background: color-mix(in srgb, var(--bg, #f8f6f2) 84%, transparent);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  border: 1px solid color-mix(in srgb, var(--ink, #111) 14%, transparent);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+  border: 1px solid color-mix(in srgb, var(--ink, #111) 16%, transparent);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.1);
 }
 .vitruvian-muscle-hud[data-slot="player"] {
   top: 44px;
-  width: clamp(102px, 22%, 138px);
+  width: clamp(104px, 22%, 140px);
 }
 .vitruvian-hud-inner .vitruvian-muscle-svg,
 .demo-stage .vitruvian-muscle-hud .vitruvian-muscle-svg {
@@ -4913,12 +5092,15 @@ dialog[open]::backdrop {
 }
 .vitruvian-body-outline {
   fill: color-mix(in srgb, var(--ink, #111) 4%, transparent);
-  stroke: color-mix(in srgb, var(--ink, #111) 30%, transparent);
+  stroke: color-mix(in srgb, var(--ink, #111) 34%, transparent);
   stroke-width: 0.95;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .vitruvian-muscle-idle {
-  fill: color-mix(in srgb, var(--ink, #111) 9%, transparent);
-  stroke: none;
+  fill: color-mix(in srgb, var(--ink, #111) 8%, transparent);
+  stroke: color-mix(in srgb, var(--ink, #111) 12%, transparent);
+  stroke-width: 0.35;
 }
 .vitruvian-legend {
   margin-top: 3px;
@@ -4926,7 +5108,14 @@ dialog[open]::backdrop {
 .vitruvian-scale-bar {
   height: 4px;
   border-radius: 999px;
-  background: linear-gradient(90deg, hsl(150 76% 52%), hsl(65 82% 52%), hsl(35 86% 52%), hsl(6 88% 50%));
+  background: linear-gradient(
+    90deg,
+    hsl(152 74% 53%) 0%,
+    hsl(108 78% 52%) 30%,
+    hsl(62 80% 51%) 52%,
+    hsl(40 84% 50%) 72%,
+    hsl(5 90% 49%) 100%
+  );
 }
 .vitruvian-scale-labels {
   display: flex;
