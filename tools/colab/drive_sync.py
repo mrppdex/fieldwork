@@ -108,6 +108,7 @@ def build_bundle(tar_path, include_blender_assets=True):
         "assets/human_rig.glb",
         "tools/colab/render_all_contact_sheets.py",
         "tools/colab/colab_runner.py",
+        "tools/colab/gnm_explore.py",
         "tools/blender/rig_builder.py",
         "tools/blender/motion_recipes.py",
         "tools/blender/export_motions.py",

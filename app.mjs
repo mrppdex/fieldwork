@@ -980,6 +980,7 @@ function mount3DInto(container, exerciseId, slot = "stage", opts = {}) {
   const disposer = mountDemo3D(container, exerciseId, {
     difficultyScalePct: sessionDifficultyScalePct,
     targetRpe: opts?.targetRpe ?? null,
+    sex: state.profile?.anatomySex || "male",
   });
 
   container.querySelector(".vitruvian-muscle-hud")?.remove();

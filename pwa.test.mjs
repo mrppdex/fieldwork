@@ -733,6 +733,13 @@ describe('Zero-Dependency Offline PWA & Action Mode Integration (M3)', () => {
     assert.ok(serveCfg.files.has('motions3d.mjs'));
     assert.ok(swSet.has('motions3d.mjs'));
     assert.ok(serveCfg.files.has('sw.js'));
+    for (const glb of ['assets/human_rig.glb', 'assets/human_rig_female.glb', 'assets/hand_rig.glb']) {
+      assert.ok(serveCfg.files.has(glb), `serve.mjs missing 3D rig asset: ${glb}`);
+      assert.ok(swSet.has(glb), `sw.js shell missing 3D rig asset: ${glb}`);
+    }
+    for (const asset of swSet) {
+      assert.ok(serveCfg.files.has(asset), `serve.mjs missing sw.js shell asset: ${asset}`);
+    }
 
     for (const entry of [...serveCfg.files, ...swSet]) {
       assert.equal(entry.startsWith('tools/'), false, `dev tool leaked: ${entry}`);

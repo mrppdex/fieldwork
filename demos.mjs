@@ -1074,9 +1074,18 @@ add('kneeling-lat-stretch', rep(
 
   {
     const dbAttr = `<rect x="-6" y="-3" width="12" height="6" rx="2" fill="${ink}"/><circle cx="-5" cy="0" r="4" fill="${orange}"/><circle cx="5" cy="0" r="4" fill="${orange}"/>`;
-    const dbs0 = side([156, 66, 152, 106], [158, 90, 160, 116], [164, 138, 166, 170, 180, 170], [148, 90, 150, 116], [128, 138, 118, 169, 130, 170]);
-    const dbs1 = side([150, 96, 146, 136], [152, 120, 154, 146], [170, 140, 166, 170, 180, 170], [142, 120, 144, 146], [126, 158, 106, 164, 116, 170]);
-    add('db-split-squat', rep(dbs0, dbs1), {
+    const dbsSeq = (alt = false) => rep(
+      side([156, 66, 152, 106], [158, 90, 160, 116],
+        alt ? [128, 138, 118, 169, 130, 170] : [164, 138, 166, 170, 180, 170],
+        [148, 90, 150, 116],
+        alt ? [164, 138, 166, 170, 180, 170] : [128, 138, 118, 169, 130, 170]),
+      side([150, 96, 146, 136], [152, 120, 154, 146],
+        alt ? [126, 158, 106, 164, 116, 170] : [170, 140, 166, 170, 180, 170],
+        [142, 120, 144, 146],
+        alt ? [170, 140, 166, 170, 180, 170] : [126, 158, 106, 164, 116, 170]),
+    );
+    add('db-split-squat', dbsSeq(false), {
+      alternate: dbsSeq(true),
       seconds: 3.6, still: 1,
       gear: ({ at }) => at(p => p[0][2], dbAttr) + at(p => p[2][2], dbAttr),
     });
@@ -1394,6 +1403,7 @@ add('kneeling-lat-stretch', rep(
     return rep(pose(alt ? 162 : 158), pose(alt ? 204 : 116));
   };
   add('band-external-rotation', erSeq(false), {
+    alternate: erSeq(true),
     view: 'front', seconds: 3.4, still: 1,
     scenery: anchorPost(234),
     gear: ({ line }) => line(p => [[234, 86], p[0][2]], 2.5, orange),
@@ -1505,13 +1515,9 @@ export function getDemoMotion(id) {
 export function demoSVG(id) {
   const demo = getDemoEntry(id);
   if (!demo) return '';
-  const { frames, still = 0, render = athlete, scenery = '', seconds = 2.8, alternate, label: entryLabel, surface: _surface, ...options } = demo;
+  const { frames, still = 0, render = athlete, scenery = '', seconds = 2.8, alternate: _alternate, label: entryLabel, surface: _surface, ...options } = demo;
   const label = entryLabel ?? demoLabel(id);
-  const animate = poses => render(poses, { ...options, seconds });
-  const motion = alternate ? [frames, alternate].map((poses, i) => {
-    const [from, to] = i ? ['hidden', 'visible'] : ['visible', 'hidden'];
-    return `<g visibility="${from}"><animate attributeName="visibility" values="${from};${to}" keyTimes="0;.5" calcMode="discrete" dur="${seconds * 2}s" repeatCount="indefinite"/>${animate(poses)}</g>`;
-  }).join('') : animate(frames);
+  const motion = render(frames, { ...options, seconds });
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 192" width="320" height="192" role="img" aria-label="Exercise demonstration: ${label}" data-exercise-demo="${id}">
     ${style}
     <rect width="320" height="192" rx="14" fill="#f8efdf"/>

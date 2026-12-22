@@ -1,5 +1,5 @@
 const PREFIX = `fieldwork:${self.registration.scope}:`,
-  CACHE = PREFIX + "67";
+  CACHE = PREFIX + "73";
 const shell = [
   "./",
   "index.html",
@@ -21,6 +21,14 @@ const shell = [
   "vendor/three/SkeletonUtils.js",
   "vendor/three/BufferGeometryUtils.js",
   "assets/human_rig.glb",
+  "assets/human_rig_female.glb",
+  "assets/hand_rig.glb",
+  "assets/gnm_male_normal.png",
+  "assets/gnm_male_detail.png",
+  "assets/gnm_female_normal.png",
+  "assets/gnm_female_detail.png",
+  "assets/gnm_hands_normal.png",
+  "assets/gnm_hands_detail.png",
   "assets/audio/swap-sides.mp3",
   "assets/audio/5.mp3",
   "assets/audio/4.mp3",

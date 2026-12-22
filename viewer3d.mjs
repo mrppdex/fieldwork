@@ -313,7 +313,7 @@ export function getWallSpecs(id, alt = false) {
     return [{ pos: [alt ? 46 : -46, 79, 0], radii: [3, 79, 43], rotZ: 0 }];
   }
   if (id === 'wall-slides') {
-    return [{ pos: [-24, 79, 0], radii: [3, 79, 43], rotZ: 0 }];
+    return [{ pos: [-25.5, 79, 0], radii: [3, 79, 43], rotZ: 0 }];
   }
   if (id === 'tibialis-raise' || id === 'bent-knee-soleus-hold') {
     return [{ pos: [-62, 79, 0], radii: [3, 79, 43], rotZ: 0 }];
@@ -388,8 +388,6 @@ export function getPulleySpecs(id) {
       bases: [-57, 57].map((x) => ({ pos: [x, 2, 10], radii: [4, 2, 17], mat: 'rail' })),
       crossbar: { a: [-57, 165, 10], b: [57, 165, 10], r: 2.5, mat: 'rail' },
       wheel: { pos: [0, 165, 10], radii: [4, 4, 2.5], r: 4, depth: 2.5, mat: 'orange' },
-      seat: { pos: [0, 29, 0], radii: [13, 2.5, 13], rotZ: 0, mat: 'ink' },
-      post: { pos: [0, 14.5, 0], radii: [3.5, 14.5, 3.5], rotZ: 0, mat: 'rail' },
       anchor: [0, 165, 10],
     };
   }
@@ -441,10 +439,9 @@ const rotatedMatDrills = new Set([
 ]);
 
 export function getMatSpec(id, motion = null) {
-  if (id === 'pulley-lat-pulldown') return null;
   const hasMat = motion
-    ? (motion.surface === true || motion.surface === 'floor' || motion.surface === 'mat' || id === 'copenhagen-plank')
-    : rotatedMatDrills.has(id);
+    ? (motion.surface === true || motion.surface === 'floor' || motion.surface === 'mat' || id === 'copenhagen-plank' || id === 'pulley-lat-pulldown')
+    : (rotatedMatDrills.has(id) || id === 'pulley-lat-pulldown');
   if (!hasMat) return null;
   if (rotatedMatDrills.has(id)) {
     let centerZ = 0;
@@ -489,7 +486,11 @@ function drawScene(draw, id, motion, pose, alt = false) {
   if (matSpec) box([matSpec.pos[0], -0.8, matSpec.pos[2]], [matSpec.radii[0], 0.75, matSpec.radii[2]], [0.82, 0.70, 0.56]);
 
   if (motion.fingers) {
-    for (const [forearm, palm, ...fingers] of pose) {
+    // wrist-extensor-curl is unilateral (bothSides: true): demonstrate a single centered hand & dumbbell!
+    const handsToDraw = id === 'wrist-extensor-curl' && pose.length > 1
+      ? [pose[1].map((seg) => seg.map(([x, y, z]) => [x - pose[1][0][1][0], y, z]))]
+      : pose;
+    for (const [forearm, palm, ...fingers] of handsToDraw) {
       rod(...forearm, 9, pine);
       const [wrist, tip] = palm;
       const y = unit(sub(tip, wrist)), x = cross(y, axes[2]);
@@ -733,9 +734,63 @@ function meshes() {
 const RIG_SCALE = 1 / 80;
 const cachedRigPromises = new Map();
 
-function loadHumanRigTemplate(assetBase = '') {
+export function resolveHumanRigAsset(sex = 'male') {
+  return String(sex || '').toLowerCase() === 'female'
+    ? 'assets/human_rig_female.glb'
+    : 'assets/human_rig.glb';
+}
+
+function loadHumanRigTemplate(assetBase = '', sex = 'male') {
   const base = typeof assetBase === 'string' ? assetBase : '';
-  const url = `${base}assets/human_rig.glb`;
+  const assetPath = resolveHumanRigAsset(sex);
+  const url = `${base}${assetPath}`;
+  let promise = cachedRigPromises.get(url);
+  if (!promise) {
+    const loader = new GLTFLoader();
+    promise = loader.loadAsync(url).catch((err) => {
+      cachedRigPromises.delete(url);
+      if (assetPath !== 'assets/human_rig.glb') {
+        return loadHumanRigTemplate(base, 'male');
+      }
+      throw err;
+    });
+    cachedRigPromises.set(url, promise);
+  }
+  return promise;
+}
+
+const cachedTexPromises = new Map();
+
+function loadLinearTexture(url) {
+  let promise = cachedTexPromises.get(url);
+  if (!promise) {
+    const loader = new THREE.TextureLoader();
+    promise = loader.loadAsync(url).then((tex) => {
+      tex.flipY = false;
+      tex.channel = 0;
+      tex.colorSpace = THREE.NoColorSpace;
+      tex.needsUpdate = true;
+      return tex;
+    }).catch(() => {
+      cachedTexPromises.delete(url);
+      return null;
+    });
+    cachedTexPromises.set(url, promise);
+  }
+  return promise;
+}
+
+function loadBakedRigTextures(assetBase = '', prefix = 'gnm_male') {
+  const base = typeof assetBase === 'string' ? assetBase : '';
+  return Promise.all([
+    loadLinearTexture(`${base}assets/${prefix}_normal.png`),
+    loadLinearTexture(`${base}assets/${prefix}_detail.png`),
+  ]).then(([normalMap, detailMap]) => ({ normalMap, detailMap }));
+}
+
+function loadHandRigTemplate(assetBase = '') {
+  const base = typeof assetBase === 'string' ? assetBase : '';
+  const url = `${base}assets/hand_rig.glb`;
   let promise = cachedRigPromises.get(url);
   if (!promise) {
     const loader = new GLTFLoader();
@@ -746,6 +801,365 @@ function loadHumanRigTemplate(assetBase = '') {
     cachedRigPromises.set(url, promise);
   }
   return promise;
+}
+
+const HAND_FINGER_NAMES = ['Thumb', 'Index', 'Middle', 'Ring', 'Pinky'];
+
+export function captureHandRigRest(root) {
+  root.updateMatrixWorld(true);
+  const sides = {};
+  const p0 = new THREE.Vector3();
+  const p1 = new THREE.Vector3();
+  for (const side of ['Left', 'Right']) {
+    const rigObj = root.getObjectByName(`${side}HandRig`);
+    if (!rigObj) continue;
+    const bones = {};
+    rigObj.traverse((obj) => {
+      if (obj.isBone) bones[obj.name] = obj;
+    });
+    const childMap = {
+      [`${side}ForeArm`]: `${side}Hand`,
+      [`${side}Hand`]: `${side}Middle1`,
+    };
+    for (const fn of HAND_FINGER_NAMES) {
+      for (const seg of [1, 2, 3]) {
+        childMap[`${side}${fn}${seg}`] = `${side}${fn}${seg + 1}`;
+      }
+    }
+    const rest = {};
+    for (const [bname, cname] of Object.entries(childMap)) {
+      const b = bones[bname];
+      const c = bones[cname];
+      if (!b || !c) continue;
+      b.getWorldPosition(p0);
+      c.getWorldPosition(p1);
+      const len = p1.distanceTo(p0);
+      const dir = len > 1e-6 ? p1.clone().sub(p0).divideScalar(len) : new THREE.Vector3(0, 1, 0);
+      const worldQ = new THREE.Quaternion();
+      b.getWorldQuaternion(worldQ);
+      rest[bname] = {
+        dir,
+        len,
+        worldQ,
+        localQ: b.quaternion.clone(),
+        front: new THREE.Vector3(0, 0, 1), // rest palm faces +Z
+      };
+    }
+    // Capture rest knuckle across vector (Index1 - Pinky1) and palm normal (+Z)
+    const i1 = new THREE.Vector3(), k1 = new THREE.Vector3();
+    bones[`${side}Index1`]?.getWorldPosition(i1);
+    bones[`${side}Pinky1`]?.getWorldPosition(k1);
+    const restAcross = i1.sub(k1);
+    if (restAcross.lengthSq() > 1e-6) restAcross.normalize();
+    else restAcross.set(side === 'Left' ? -1 : 1, 0, 0);
+
+    sides[side] = {
+      rigObj,
+      bones,
+      rest,
+      restPalmLen: rest[`${side}Hand`]?.len || 0.091,
+      restForeLen: rest[`${side}ForeArm`]?.len || 0.251,
+      restAcross,
+    };
+  }
+  return { root, sides };
+}
+
+function aimHandBone(bones, rest, bname, targetDir, poleHint = null) {
+  const b = bones[bname];
+  const r = rest[bname];
+  if (!b || !r || targetDir.lengthSq() < 1e-8) return;
+  _vTgt.copy(targetDir).normalize();
+  if (r.dir.dot(_vTgt) < -0.9995) {
+    const ortho = Math.abs(_vTgt.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+    ortho.crossVectors(r.dir, ortho).normalize();
+    _qSwing.setFromAxisAngle(ortho, Math.PI);
+  } else {
+    _qSwing.setFromUnitVectors(r.dir, _vTgt);
+  }
+  _qDes.copy(_qSwing).multiply(r.worldQ);
+
+  if (poleHint && poleHint.lengthSq() > 1e-8) {
+    _vCur.copy(r.front).applyQuaternion(_qSwing);
+    _vCur.addScaledVector(_vTgt, -_vCur.dot(_vTgt));
+    _vPole.copy(poleHint).addScaledVector(_vTgt, -poleHint.dot(_vTgt));
+    if (_vCur.lengthSq() > 1e-6 && _vPole.lengthSq() > 1e-6) {
+      _vCur.normalize();
+      _vPole.normalize();
+      if (_vCur.dot(_vPole) < -0.9995) {
+        _qTwist.setFromAxisAngle(_vTgt, Math.PI);
+      } else {
+        _qTwist.setFromUnitVectors(_vCur, _vPole);
+      }
+      _qDes.premultiply(_qTwist);
+    }
+  }
+
+  if (b.parent) {
+    b.parent.updateWorldMatrix(true, false);
+    b.parent.getWorldQuaternion(_qPar);
+    b.quaternion.copy(_qPar.invert().multiply(_qDes));
+  } else {
+    b.quaternion.copy(_qDes);
+  }
+  b.updateMatrixWorld(true);
+}
+
+const _HAND_AX = new THREE.Vector3(1, 0, 0);
+const _HAND_AY = new THREE.Vector3(0, 1, 0);
+const _HAND_AZ = new THREE.Vector3(0, 0, 1);
+const _qHandTmp1 = new THREE.Quaternion();
+const _qHandTmp2 = new THREE.Quaternion();
+const _qHandTmp3 = new THREE.Quaternion();
+
+const HAND_DB_GRIP_ANGLES_DEG = {
+  Index:  [48, 66, 52],
+  Middle: [54, 68, 52],
+  Ring:   [47, 64, 51],
+  Pinky:  [36, 56, 48],
+};
+const HAND_DB_SPLAY_FIX_DEG = { Index: -5, Middle: -4, Ring: -4, Pinky: -8 };
+
+export function poseGnmHandCloseup(handRigData, pose, exId = '') {
+  if (!handRigData?.sides || !Array.isArray(pose)) return;
+  const ptV = (pt) => new THREE.Vector3(pt[0] * RIG_SCALE, pt[1] * RIG_SCALE, pt[2] * RIG_SCALE);
+  const sideOrder = ['Left', 'Right'];
+  const DEG = Math.PI / 180;
+  const isDumbbellGrip = exId === 'wrist-extensor-curl';
+  handRigData.lastGrips = {};
+
+  for (let hi = 0; hi < sideOrder.length; hi++) {
+    const side = sideOrder[hi];
+    const sgn = side === 'Left' ? 1 : -1;
+    const sd = handRigData.sides[side];
+    const handPose = pose[hi];
+    // Unilateral wrist-extensor-curl demonstrates a single centered Right hand & dumbbell (no duplicate mirrored hand!)
+    if ((isDumbbellGrip && side === 'Left') || !sd || !Array.isArray(handPose) || handPose.length < 7) {
+      if (sd?.rigObj) sd.rigObj.visible = false;
+      continue;
+    }
+    sd.rigObj.visible = true;
+    const [forearm, palm, ...fingers] = handPose;
+    const centerShiftX = isDumbbellGrip ? -forearm[1][0] * RIG_SCALE : 0;
+    const vElbow = ptV(forearm[0]);
+    const vWrist = ptV(forearm[1]);
+    vElbow.x += centerShiftX;
+    vWrist.x += centerShiftX;
+    const vMidMcp = ptV(fingers[2][0]);
+    const vIdxMcp = ptV(fingers[1][0]);
+    const vPnkMcp = ptV(fingers[4][0]);
+    vMidMcp.x += centerShiftX;
+    vIdxMcp.x += centerShiftX;
+    vPnkMcp.x += centerShiftX;
+
+    // Scale hand rig uniformly to match zoomed closeup viewport proportions cleanly
+    const targetPalmLen = vMidMcp.distanceTo(vWrist);
+    const s = clamp(targetPalmLen / Math.max(sd.restPalmLen, 0.04), 1.4, 3.6);
+    sd.rigObj.scale.set(s, s, s);
+    sd.rigObj.position.set(0, 0, 0);
+    sd.rigObj.quaternion.identity();
+    for (const [bname, b] of Object.entries(sd.bones)) {
+      if (sd.rest[bname]) b.quaternion.copy(sd.rest[bname].localQ);
+    }
+    sd.rigObj.updateMatrixWorld(true);
+
+    // Compute hand orthonormal basis from actual keypoints
+    const handDir = vMidMcp.clone().sub(vWrist);
+    if (handDir.lengthSq() < 1e-6) handDir.set(0, 1, 0);
+    else handDir.normalize();
+
+    const acrossRaw = vIdxMcp.clone().sub(vPnkMcp);
+    acrossRaw.addScaledVector(handDir, -acrossRaw.dot(handDir));
+    if (acrossRaw.lengthSq() < 1e-6) acrossRaw.set(side === 'Left' ? -1 : 1, 0, 0);
+    else acrossRaw.normalize();
+
+    // Rest palm faces +Z: Left restAcross=(-1,0,0), handDir=(0,1,0) => handDir x across = +Z;
+    // Right restAcross=(+1,0,0), handDir=(0,1,0) => across x handDir = +Z.
+    const palmNorm = side === 'Left'
+      ? new THREE.Vector3().crossVectors(handDir, acrossRaw).normalize()
+      : new THREE.Vector3().crossVectors(acrossRaw, handDir).normalize();
+
+    const foreDir = vWrist.clone().sub(vElbow);
+    if (foreDir.lengthSq() < 1e-6) foreDir.copy(handDir);
+    else foreDir.normalize();
+
+    // 1. Aim ForeArm along elbow->wrist with palmNorm roll so forearm pronates/supinates smoothly
+    aimHandBone(sd.bones, sd.rest, `${side}ForeArm`, foreDir, palmNorm);
+
+    // 2. Shift rig root so Wrist bone sits DEAD-ON vWrist!
+    sd.rigObj.updateMatrixWorld(true);
+    const curWrist = new THREE.Vector3();
+    sd.bones[`${side}Hand`]?.getWorldPosition(curWrist);
+    sd.rigObj.position.add(vWrist.clone().sub(curWrist));
+    sd.rigObj.updateMatrixWorld(true);
+
+    // 3. Aim Hand along wrist->middle_mcp with exact palmNorm
+    aimHandBone(sd.bones, sd.rest, `${side}Hand`, handDir, palmNorm);
+
+    // 4. Twist-free anatomical local-hinge finger articulation!
+    // In hand_rig.glb, all finger phalanges share local +X = anatomical flexion hinge (curling +Y -> +Z palm),
+    // local +Y = bone axis, local +Z = palmar normal. Pure local hinge rotations guarantee ZERO gimbal corkscrewing!
+    if (isDumbbellGrip) {
+      // Millimeter-calibrated cylindrical grip wrapping snugly around a 27mm chrome dumbbell handle
+      for (const fn of ['Index', 'Middle', 'Ring', 'Pinky']) {
+        const [a1, a2, a3] = HAND_DB_GRIP_ANGLES_DEG[fn];
+        const b1 = sd.bones[`${side}${fn}1`];
+        const b2 = sd.bones[`${side}${fn}2`];
+        const b3 = sd.bones[`${side}${fn}3`];
+        if (b1 && sd.rest[`${side}${fn}1`]) {
+          _qHandTmp1.setFromAxisAngle(_HAND_AZ, sgn * HAND_DB_SPLAY_FIX_DEG[fn] * DEG);
+          _qHandTmp2.setFromAxisAngle(_HAND_AX, a1 * DEG);
+          b1.quaternion.copy(sd.rest[`${side}${fn}1`].localQ).multiply(_qHandTmp1).multiply(_qHandTmp2);
+        }
+        if (b2 && sd.rest[`${side}${fn}2`]) {
+          _qHandTmp1.setFromAxisAngle(_HAND_AX, a2 * DEG);
+          b2.quaternion.copy(sd.rest[`${side}${fn}2`].localQ).multiply(_qHandTmp1);
+        }
+        if (b3 && sd.rest[`${side}${fn}3`]) {
+          _qHandTmp1.setFromAxisAngle(_HAND_AX, a3 * DEG);
+          b3.quaternion.copy(sd.rest[`${side}${fn}3`].localQ).multiply(_qHandTmp1);
+        }
+      }
+      // Opposed closed-grip thumb locking cleanly across the outer front face of the Index & Middle fingers
+      const t1 = sd.bones[`${side}Thumb1`];
+      const t2 = sd.bones[`${side}Thumb2`];
+      const t3 = sd.bones[`${side}Thumb3`];
+      if (t1 && sd.rest[`${side}Thumb1`]) {
+        _qHandTmp1.setFromAxisAngle(_HAND_AY, sgn * 32 * DEG);
+        _qHandTmp2.setFromAxisAngle(_HAND_AX, 4 * DEG);
+        t1.quaternion.copy(_qHandTmp1).multiply(_qHandTmp2).multiply(sd.rest[`${side}Thumb1`].localQ);
+      }
+      if (t2 && sd.rest[`${side}Thumb2`]) {
+        _qHandTmp1.setFromAxisAngle(_HAND_AZ, -sgn * 24 * DEG);
+        _qHandTmp2.setFromAxisAngle(_HAND_AX, 16 * DEG);
+        t2.quaternion.copy(sd.rest[`${side}Thumb2`].localQ).multiply(_qHandTmp1).multiply(_qHandTmp2);
+      }
+      if (t3 && sd.rest[`${side}Thumb3`]) {
+        _qHandTmp1.setFromAxisAngle(_HAND_AZ, -sgn * 34 * DEG);
+        _qHandTmp2.setFromAxisAngle(_HAND_AX, 14 * DEG);
+        t3.quaternion.copy(sd.rest[`${side}Thumb3`].localQ).multiply(_qHandTmp1).multiply(_qHandTmp2);
+      }
+    } else {
+      // General keyframe mode (forearm-release open spread <-> tight fist <-> wrist stretches):
+      // Measure clean flexion & splay angles directly in Hand's (handDir, palmNorm, acrossRaw) basis!
+      const restSplayRad = { Index: 0.08, Middle: 0.0, Ring: -0.07, Pinky: -0.15 };
+      let avgCurl01 = 0;
+      let fingerCount = 0;
+
+      for (let fi = 1; fi < HAND_FINGER_NAMES.length; fi++) {
+        const fPts = fingers[fi];
+        if (!Array.isArray(fPts) || fPts.length < 3) continue;
+        const fn = HAND_FINGER_NAMES[fi];
+        const pMcp = ptV(fPts[0]);
+        const pPip = ptV(fPts[1]);
+        const pTip = ptV(fPts[2]);
+        const d1 = pPip.clone().sub(pMcp);
+        const d2 = pTip.clone().sub(pPip);
+        if (d1.lengthSq() < 1e-8) continue;
+        d1.normalize();
+        const d2n = d2.lengthSq() > 1e-8 ? d2.normalize() : d1.clone();
+
+        const d1Y = d1.dot(handDir);
+        const d1Z = d1.dot(palmNorm);
+        const d1X = d1.dot(acrossRaw); // + = toward thumb/index, - = toward pinky
+        const mcpFlex = clamp(Math.atan2(d1Z, d1Y), -10 * DEG, 86 * DEG);
+
+        const d2Y = d2n.dot(handDir);
+        const d2Z = d2n.dot(palmNorm);
+        let theta2Total = Math.atan2(d2Z, d2Y);
+        if (theta2Total < mcpFlex - 0.35) theta2Total += Math.PI * 2;
+        const distalBend = clamp(theta2Total - mcpFlex, -6 * DEG, 165 * DEG);
+        const pipFlex = clamp(distalBend * 0.58, -4 * DEG, 102 * DEG);
+        const dipFlex = clamp(distalBend * 0.42, -4 * DEG, 76 * DEG);
+
+        // Taper lateral splay smoothly to 0 as fingers close into a fist (collateral MCP ligament lock!)
+        const curl01 = clamp((mcpFlex + pipFlex) / (140 * DEG), 0, 1);
+        avgCurl01 += curl01;
+        fingerCount += 1;
+        const rawSplay = Math.atan2(d1X, Math.hypot(d1Y, d1Z));
+        const deltaSplay = clamp((rawSplay - (restSplayRad[fn] || 0)) * (1 - 0.85 * curl01), -18 * DEG, 18 * DEG);
+        // On Left hand: +localZ rotates +Y toward -X (= acrossRaw = thumb/index); on Right hand: -localZ rotates +Y toward +X (= acrossRaw)
+        const splayZ = (sgn * deltaSplay) + (curl01 * sgn * HAND_DB_SPLAY_FIX_DEG[fn] * DEG);
+
+        const b1 = sd.bones[`${side}${fn}1`];
+        const b2 = sd.bones[`${side}${fn}2`];
+        const b3 = sd.bones[`${side}${fn}3`];
+        if (b1 && sd.rest[`${side}${fn}1`]) {
+          _qHandTmp1.setFromAxisAngle(_HAND_AZ, splayZ);
+          _qHandTmp2.setFromAxisAngle(_HAND_AX, mcpFlex);
+          b1.quaternion.copy(sd.rest[`${side}${fn}1`].localQ).multiply(_qHandTmp1).multiply(_qHandTmp2);
+        }
+        if (b2 && sd.rest[`${side}${fn}2`]) {
+          _qHandTmp1.setFromAxisAngle(_HAND_AX, pipFlex);
+          b2.quaternion.copy(sd.rest[`${side}${fn}2`].localQ).multiply(_qHandTmp1);
+        }
+        if (b3 && sd.rest[`${side}${fn}3`]) {
+          _qHandTmp1.setFromAxisAngle(_HAND_AX, dipFlex);
+          b3.quaternion.copy(sd.rest[`${side}${fn}3`].localQ).multiply(_qHandTmp1);
+        }
+      }
+
+      // Smooth anatomical thumb interpolation: open abducted spread <-> closed fist wrap over Index/Middle
+      const f0 = fingers[0];
+      const fistT = fingerCount > 0 ? clamp(avgCurl01 / fingerCount, 0, 1) : 0;
+      let thumbAbduct = 0;
+      if (Array.isArray(f0) && f0.length >= 3) {
+        const tDir = ptV(f0[1]).sub(ptV(f0[0]));
+        if (tDir.lengthSq() > 1e-8) {
+          tDir.normalize();
+          // Extra outward radial spread during open-hand extension phase
+          thumbAbduct = clamp((tDir.dot(acrossRaw) - 0.55) * 0.45, -0.15, 0.25) * (1 - fistT);
+        }
+      }
+      const t1 = sd.bones[`${side}Thumb1`];
+      const t2 = sd.bones[`${side}Thumb2`];
+      const t3 = sd.bones[`${side}Thumb3`];
+      if (t1 && sd.rest[`${side}Thumb1`]) {
+        // Open pose: slight radial abduction; Closed pose: clean opposition across curled fingers
+        _qHandTmp1.setFromAxisAngle(_HAND_AZ, sgn * thumbAbduct);
+        _qHandTmp1.multiply(sd.rest[`${side}Thumb1`].localQ);
+        _qHandTmp2.setFromAxisAngle(_HAND_AY, sgn * 36 * DEG);
+        _qHandTmp3.setFromAxisAngle(_HAND_AX, 12 * DEG);
+        _qHandTmp2.multiply(_qHandTmp3).multiply(sd.rest[`${side}Thumb1`].localQ);
+        t1.quaternion.copy(_qHandTmp1).slerp(_qHandTmp2, fistT);
+      }
+      if (t2 && sd.rest[`${side}Thumb2`]) {
+        _qHandTmp1.setFromAxisAngle(_HAND_AZ, -sgn * 28 * DEG * fistT);
+        _qHandTmp2.setFromAxisAngle(_HAND_AX, 22 * DEG * fistT);
+        t2.quaternion.copy(sd.rest[`${side}Thumb2`].localQ).multiply(_qHandTmp1).multiply(_qHandTmp2);
+      }
+      if (t3 && sd.rest[`${side}Thumb3`]) {
+        _qHandTmp1.setFromAxisAngle(_HAND_AZ, -sgn * 38 * DEG * fistT);
+        _qHandTmp2.setFromAxisAngle(_HAND_AX, 16 * DEG * fistT);
+        t3.quaternion.copy(sd.rest[`${side}Thumb3`].localQ).multiply(_qHandTmp1).multiply(_qHandTmp2);
+      }
+    }
+
+    sd.rigObj.updateMatrixWorld(true);
+
+    // Export exact world-space palmar-arch grip frame for rigidly locked props (wrist-extensor-curl dumbbells!)
+    const handBone = sd.bones[`${side}Hand`];
+    const foreBone = sd.bones[`${side}ForeArm`];
+    if (handBone) {
+      const barCenter = new THREE.Vector3(0.008 * sgn, 0.073, 0.0365).applyMatrix4(handBone.matrixWorld);
+      const qHandW = new THREE.Quaternion();
+      handBone.getWorldQuaternion(qHandW);
+      const barAxis = new THREE.Vector3(sgn, -0.35, -0.02).normalize().applyQuaternion(qHandW).normalize();
+      const wristPos = new THREE.Vector3();
+      const elbowPos = new THREE.Vector3();
+      handBone.getWorldPosition(wristPos);
+      if (foreBone) foreBone.getWorldPosition(elbowPos);
+      else elbowPos.copy(vElbow);
+      handRigData.lastGrips[side] = {
+        barCenter,
+        barAxis,
+        barRadius: 0.0135 * s,
+        scale: s,
+        wristPos,
+        elbowPos,
+      };
+    }
+  }
 }
 
 const MIXAMO_CHILD_MAP = {
@@ -968,6 +1382,7 @@ export function captureMixamoRest(root) {
     ? (Number.isFinite(minRestFootVertY) ? Math.max(0.0, toeBasePos.y - minRestFootVertY) : toeBasePos.y)
     : 0.0004;
   const hipsBound = boneBounds['mixamorig:Hips'];
+  const handBound = boneBounds['mixamorig:LeftHand'];
 
   const metrics = {
     armL1: rest['mixamorig:LeftArm']?.len || 0.2616,
@@ -977,6 +1392,7 @@ export function captureMixamoRest(root) {
     legL2: rest['mixamorig:LeftLeg']?.len || 0.4184,
     footBoneLen,
     palmOffset: rest['mixamorig:LeftHand']?.len || 0.0896,
+    palmHalfThick: handBound ? clamp(-handBound.minY - 0.002, 0.018, 0.03125) : 0.03125,
     hipsToShoulder: (bones['mixamorig:LeftArm'] && bones['mixamorig:Hips']) ? (armPos.y - hipsPos.y) : 0.3739,
     hipsToShoulderFwd: (bones['mixamorig:LeftArm'] && bones['mixamorig:Hips']) ? (armPos.z - hipsPos.z) : 0,
     hipsToUpLeg: (bones['mixamorig:LeftUpLeg'] && bones['mixamorig:Hips']) ? (upLegPos.y - hipsPos.y) : -0.0634,
@@ -1007,6 +1423,24 @@ const _mHand = new THREE.Matrix4();
 function smoothstep(a, b, x) {
   const t = clamp((x - a) / (b - a), 0, 1);
   return t * t * (3 - 2 * t);
+}
+
+// Smooth C1 periodic twist clamp on [-π, +π] with bounded gentle slope (no >2.5x whiplash!):
+// exact identity for |a| <= 0.85*maxRad, smooth peak at ±maxRad, and gentle descent to 0 at ±π.
+function softClampCircle(angle, maxRad) {
+  const absA = Math.abs(angle);
+  const r0 = maxRad * 0.85;
+  if (absA <= r0) return angle;
+  const s = Math.sign(angle);
+  const peak = Math.min(Math.PI - 0.18, maxRad * 1.15);
+  if (absA <= peak) {
+    const t = (absA - r0) / (peak - r0);
+    const val = r0 + (maxRad - r0) * (2 * t - t * t);
+    return s * val;
+  }
+  const u = (absA - peak) / (Math.PI - peak);
+  const desc = 0.55 * (1 - u) + 0.45 * 0.5 * (1 + Math.cos(Math.PI * u));
+  return s * maxRad * desc;
 }
 
 function handBasisQuat(side, fingerDir, palmNormal) {
@@ -1075,13 +1509,21 @@ function aimMixamoBone(bones, rest, bname, targetDir, poleHint = null) {
   b.updateMatrixWorld(true);
 }
 
-function solveTwoBoneIK(rootPos, targetPos, bendPolePos, l1, l2, fallbackPole, isLeg = false) {
+function solveTwoBoneIK(rootPos, targetPos, bendPolePos, l1, l2, fallbackPole, isLeg = false, armLo = 0.005, armThresh = 0.12) {
   const toT = targetPos.clone().sub(rootPos);
   const rawDist = toT.length();
   const minD = Math.abs(l1 - l2) + 1e-4;
   const maxD = l1 + l2 - 1e-4;
   const dirT = rawDist > 1e-6 ? toT.divideScalar(rawDist) : fallbackPole.clone().normalize();
-  const dist = clamp(rawDist, minD, maxD);
+  // C1 soft-extension cushion (~0.45% of limb span = ~2mm): eliminates infinite d/dd arccos pop at full lockout
+  // without noticeably bending straight limbs or shortening KB/bar/dip reaches.
+  const softLen = 0.0045 * (l1 + l2);
+  const softStart = maxD - softLen;
+  let dist = rawDist;
+  if (dist > softStart) {
+    dist = softStart + softLen * (1 - Math.exp(-(dist - softStart) / softLen));
+  }
+  dist = clamp(dist, minD, maxD);
 
   const cosA = clamp((l1 * l1 + dist * dist - l2 * l2) / (2 * l1 * dist), -1, 1);
   const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
@@ -1097,15 +1539,27 @@ function solveTwoBoneIK(rootPos, targetPos, bendPolePos, l1, l2, fallbackPole, i
   fbProj.normalize();
 
   const perpLen = bendProj.length();
-  const lo = (isLeg ? 0.004 : 0.02) * poleScale;
-  const thresh = (isLeg ? 0.03 : 0.14) * poleScale;
+  const lo = (isLeg ? 0.04 : armLo) * poleScale;
+  const thresh = (isLeg ? 0.14 : armThresh) * poleScale;
   const bendDir = fbProj.clone();
   if (perpLen > 1e-6) {
     bendProj.divideScalar(perpLen);
-    const w = smoothstep(lo, thresh, perpLen);
-    const blended = fbProj.clone().lerp(bendProj, w);
-    if (blended.lengthSq() > 1e-6) {
-      bendDir.copy(blended.normalize());
+    const dotFB = clamp(fbProj.dot(bendProj), -1, 1);
+    // For straight/nearly-straight legs: enforce smooth anterior-hemisphere guard so posterior noise
+    // can NEVER flip ik.bendDir 180° backwards (eliminates forearm-plank / hardstyle-plank / prone-y-raise severing!).
+    // For arms: when bendProj is antipodal to fallback (dotFB < -0.35) and clearly defined (>= 0.005*poleScale = 0.21u),
+    // saturate w -> 1.0 so angular slerp NEVER crosses the ±180° branch cut (fixes WGS & prone-y-raise!).
+    const straightGuardW = isLeg ? smoothstep(0.24 * poleScale, 0.14 * poleScale, perpLen) : 0;
+    const antGuard = isLeg ? (1 - straightGuardW * (1 - smoothstep(-0.20, 0.25, dotFB))) : 1;
+    const rawW = smoothstep(lo, thresh, perpLen);
+    const antiCutW = isLeg ? 0 : smoothstep(0.001 * poleScale, 0.005 * poleScale, perpLen) * smoothstep(0.15, -0.45, dotFB);
+    const w = isLeg ? rawW * antGuard : Math.max(rawW, antiCutW);
+    if (w >= 1 - 1e-4) {
+      bendDir.copy(bendProj);
+    } else if (w > 1e-4) {
+      const sinB = new THREE.Vector3().crossVectors(fbProj, bendProj).dot(dirT);
+      const angB = Math.atan2(sinB, dotFB);
+      bendDir.copy(fbProj).applyAxisAngle(dirT, angB * w);
     }
   }
 
@@ -1147,13 +1601,13 @@ const benchGripSet = new Set(['bench-dragon-flag', 'bench-reverse-crunch', 'decl
 const claspSet = new Set(['supine-hamstring-stretch', 'standing-knee-hug']);
 const floorPlantSet = new Set([
   'wrist-rock', 'scapular-push-up', 'prone-w-pull', 'single-leg-bridge', 'banded-glute-bridge', 'side-plank', 'push-up', 'tempo-push-up',
-  'bear-weight-shift', 'pike-shoulder-tap', 'childs-pose', 'prone-t-raise', 'bird-dog', 'open-book',
+  'bear-weight-shift', 'pike-shoulder-tap', 'childs-pose', 'bird-dog', 'open-book',
   'pike-push-up', 'hamstring-walkout', 'forearm-plank', 'hardstyle-plank',
   'kneeling-lat-stretch', 'slow-mountain-climber', 'step-back-burpee', 'nordic-hamstring', 'burpee', 'sprawl-jump',
   'mountain-climber-sprint', 'archer-push-up', 'pseudo-planche-push-up', 'l-sit-hold',
   'inchworm-push-up', 'table-twist', 'ground-superman', 'cobra-stretch', 'worlds-greatest-stretch',
   'forearm-stretch', 'cat-cow', 'down-dog-to-cobra', 'lunge-and-reach', 'diving-push-up',
-  'plank-shoulder-tap', 'bear-hover-switch', 'copenhagen-plank', 'calf-roll',
+  'plank-shoulder-tap', 'bear-hover-switch', 'copenhagen-plank', 'calf-roll', 'hip-compression',
   'handstand-step', 'box-decline-push-up', 'scorpions',
 ]);
 
@@ -1260,9 +1714,10 @@ export function getExerciseGripProfile(id, pose, extra, alt = false) {
     return { Left: fist, Right: fist };
   }
   if (floorPlantSet.has(id) && pose) {
+    const openThresh = (id === 'calf-roll' || id === 'hip-compression') ? 14.0 : 7.5;
     return {
-      Right: pose[0][2][1] <= 7.5 ? openFlat : relaxed,
-      Left: pose[2][2][1] <= 7.5 ? openFlat : relaxed,
+      Right: pose[0][2][1] <= openThresh ? openFlat : relaxed,
+      Left: pose[2][2][1] <= openThresh ? openFlat : relaxed,
     };
   }
   return { Left: relaxed, Right: relaxed };
@@ -1353,7 +1808,13 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
   const isHanging = boardHangs.has(id) || pullups.has(id) || id === 'bar-dip';
   const isBoardFeetAssisted = id === 'board-hang' || id === 'bm-ramp-hang';
   const ankleTargets = { Right: j[8].clone(), Left: j[12].clone() };
+  if (id === 'pulley-cable-row') {
+    // Account for Mixamo sneaker sole thickness against the vertical x=52 footplate so soles press flush without penetrating
+    ankleTargets.Right.x = Math.min(ankleTargets.Right.x, 37.0 * RIG_SCALE);
+    ankleTargets.Left.x = Math.min(ankleTargets.Left.x, 37.0 * RIG_SCALE);
+  }
   const footGroundW = { Right: 0, Left: 0 };
+  const footProneTiptoeW = { Right: 0, Left: 0 };
   const footSurfaceY = { Right: 0, Left: 0 };
   const soleY = metrics?.ankleToSole ?? (6.59 * RIG_SCALE);
   const footBoneLen = metrics?.footBoneLen ?? 0.1297;
@@ -1368,15 +1829,31 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
     ? boxSpec.topY * RIG_SCALE
     : 0;
 
-  if ((!isHanging || isBoardFeetAssisted) && id !== 'bench-dragon-flag' && id !== 'bench-reverse-crunch' && id !== 'decline-bench-crunch') {
+  if ((!isHanging || isBoardFeetAssisted || id === 'scapular-pull-up') && id !== 'bench-dragon-flag' && id !== 'bench-reverse-crunch' && id !== 'decline-bench-crunch') {
     const uprightTorsoW = smoothstep(0.72, 0.88, spineUp.y);
     for (const [side, knIdx, anIdx, toIdx] of [['Right', 7, 8, 9], ['Left', 11, 12, 13]]) {
-      const wFloor = Math.min(
+      if (id === 'scapular-pull-up' && boxSpec) {
+        // Toe-assisted scapular pull-up: keep relaxed hanging sneaker toes resting cleanly atop the 19u step box
+        const minBoxAnkY = (boxSpec.topY + 11.4) * RIG_SCALE;
+        if (ankleTargets[side].y < minBoxAnkY) {
+          ankleTargets[side].y = minBoxAnkY;
+        }
+        continue;
+      }
+      const wFlatFloor = Math.min(
         smoothstep(14.0 * RIG_SCALE, 6.5 * RIG_SCALE, j[anIdx].y),
         smoothstep(14.5 * RIG_SCALE, 7.0 * RIG_SCALE, j[toIdx].y),
       );
       const shinVec = j[anIdx].clone().sub(j[knIdx]);
       const shinDownY = shinVec.lengthSq() > 1e-6 ? shinVec.y / shinVec.length() : -1;
+      // Heel-on-floor dorsiflexed poses (e.g. box-dip, bench-dip, tibialis-raise): heel rests on floor while toes point up
+      // (Exclude pulley-cable-row whose soles brace vertically against the x=52 footplate!)
+      const wHeelFloor = id === 'pulley-cable-row' ? 0 : (
+        smoothstep(9.5 * RIG_SCALE, 5.5 * RIG_SCALE, j[anIdx].y) *
+        smoothstep(-0.40, -0.65, shinDownY) *
+        smoothstep(2.0 * RIG_SCALE, 5.5 * RIG_SCALE, j[toIdx].y - j[anIdx].y)
+      );
+      const wFloor = 1 - (1 - wFlatFloor) * (1 - wHeelFloor);
       const uprightW = smoothstep(-0.62, -0.80, shinDownY) * uprightTorsoW;
       const wBallStand = smoothstep(8.2 * RIG_SCALE, 5.8 * RIG_SCALE, j[toIdx].y) *
         smoothstep(soleY + 1.0 * RIG_SCALE, soleY + 4.0 * RIG_SCALE, j[anIdx].y) *
@@ -1387,12 +1864,13 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
       // recipes store ankle at ~17.5-18.5u while vertical sneaker toe length is ~14.0u, leaving toes hovering 3-4u.
       const proneChestW = smoothstep(-0.15, -0.45, cf.y) * smoothstep(-0.35, -0.05, spineUp.y);
       const wProneTiptoe = proneChestW *
-        smoothstep(8.2 * RIG_SCALE, 6.2 * RIG_SCALE, j[toIdx].y) *
+        smoothstep(10.0 * RIG_SCALE, 5.5 * RIG_SCALE, j[toIdx].y) *
         smoothstep(6.5 * RIG_SCALE, 9.5 * RIG_SCALE, j[anIdx].y - j[toIdx].y) *
-        smoothstep(23.0 * RIG_SCALE, 19.5 * RIG_SCALE, j[anIdx].y) *
+        smoothstep(26.0 * RIG_SCALE, 17.5 * RIG_SCALE, j[anIdx].y) *
         (1 - wGround);
-      const proneTiptoeAnkleY = footBoneLen + 3.8 * RIG_SCALE; // ~14.2u -> sneaker toe tip rests cleanly at Y ≈ 0.0-0.3u
+      const proneTiptoeAnkleY = footBoneLen * 0.96 + ((id === 'forearm-plank' || id === 'hardstyle-plank') ? 3.6 : 4.4) * RIG_SCALE; // upright sneaker ball/toe tip rests cleanly in [0, 3.5u]
       const wAnyFloor = wGround + wProneTiptoe;
+      footProneTiptoeW[side] = wProneTiptoe;
       if (wAnyFloor > 1e-4) {
         // Horizontal/sideways shins (e.g. 90-to-90, quadrupeds, prone) rest on the side/instep (~3.0u)
         // rather than upright sole height (soleY ≈ 6.55u), matching uprightShinW in the foot pitch solver.
@@ -1482,10 +1960,10 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
         // Keep MCPs (Middle1) proud of z=14.2 slab so curled fingers land cleanly on hold edge z=14.3..15.2
         const gPt = new THREE.Vector3(
           wr.x,
-          (id === 'bm-sloper-hang' ? 151.5 : hy - 2.0) * RIG_SCALE,
+          (id === 'bm-sloper-hang' ? 151.5 : hy - 1.2) * RIG_SCALE,
           (id === 'bm-sloper-hang' ? 19.6 : 20.6) * RIG_SCALE,
         );
-        const gDist = (id === 'bm-sloper-hang' ? 6.8 : 7.4) * RIG_SCALE;
+        const gDist = (id === 'bm-sloper-hang' ? 6.2 : 6.4) * RIG_SCALE;
         const pPad = (id === 'bm-sloper-hang' ? 2.2 : 1.2) * RIG_SCALE;
         ht.gripPos = gPt;
         ht.fingerDir = fDir;
@@ -1570,13 +2048,16 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
       ht.anchorW = 1;
       ht.anchored = true;
     } else if (id === 'bench-hip-thrust') {
-      const fDir = new THREE.Vector3(1, 0, 0);
+      // Hands grip the bench edges alongside the torso/hips (x=-16..-10, within pad [-62, 34]) with elbows
+      // cleanly above the y=37.5 pad (minElbY ≈ 43u) and neutral anatomical shoulder rotation (<= 95°).
+      const fDir = new THREE.Vector3(-1, 0, 0);
       const pNorm = new THREE.Vector3(0, -1, 0);
-      const gPt = new THREE.Vector3(31.0 * RIG_SCALE, 37.7 * RIG_SCALE, (side === 'Left' ? -12.5 : 12.5) * RIG_SCALE);
+      const gPt = new THREE.Vector3(-16.0 * RIG_SCALE, 38.52 * RIG_SCALE, (side === 'Left' ? -12.5 : 12.5) * RIG_SCALE);
+      const palmClear = metrics?.palmHalfThick ?? (2.5 * RIG_SCALE);
       ht.gripPos = gPt;
       ht.fingerDir = fDir;
       ht.palmNormal = pNorm;
-      ht.wrist = gPt.clone().addScaledVector(fDir, -6.0 * RIG_SCALE).addScaledVector(pNorm, -2.5 * RIG_SCALE);
+      ht.wrist = gPt.clone().addScaledVector(fDir, -6.0 * RIG_SCALE).addScaledVector(pNorm, -palmClear);
       ht.anchorW = 1;
       ht.anchored = true;
     } else if (plateSet.has(id)) {
@@ -1618,7 +2099,7 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
       const dSelf = wr.distanceTo(propV);
       const dOther = j[otherWrIdx].distanceTo(propV);
       const isActiveSide = dSelf < dOther - 1e-4 || (Math.abs(dSelf - dOther) <= 1e-4 && side === 'Right');
-      const pinchW = isActiveSide ? smoothstep(14 * RIG_SCALE, 7 * RIG_SCALE, dSelf) : 0;
+      const pinchW = isActiveSide ? smoothstep(18 * RIG_SCALE, 10 * RIG_SCALE, dSelf) : 0;
       if (pinchW > 1e-4) {
         const s = side === 'Left' ? 1 : -1;
         const a = 78 * Math.PI / 180;
@@ -1660,12 +2141,13 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
         ht.anchorW = anchorW;
         ht.anchored = anchorW > 0.5;
       }
-    } else if (floorPlantSet.has(id) && id !== 'childs-pose') {
-      const hi = id === 'open-book' ? 10.0 : id === 'handstand-step' ? 38.0 : 20.0;
-      const lo = id === 'calf-roll' ? 10.0 : 5.5;
+    } else if (floorPlantSet.has(id)) {
+      const hi = id === 'open-book' ? 10.0 : id === 'handstand-step' ? 38.0 : 26.0;
+      const lo = 5.5;
       const anchorW = smoothstep(hi * RIG_SCALE, lo * RIG_SCALE, wr.y);
       if (anchorW > 1e-4) {
         const isForearmPlank = id === 'forearm-plank' || id === 'hardstyle-plank';
+        const isSideForearm = (id === 'side-plank' || id === 'copenhagen-plank') && j[elIdx].y <= 9.0 * RIG_SCALE;
         const sideSign = side === 'Left' ? 1 : -1;
         const isOpenBookBottom = id === 'open-book' && side === (isAlt ? 'Left' : 'Right');
         const isOpenBookFar = id === 'open-book' && !isOpenBookBottom && wr.z < 0;
@@ -1681,14 +2163,16 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
         } else if (id === 'l-sit-hold') {
           fDir = new THREE.Vector3(1, 0, 0);
         } else if (id === 'calf-roll') {
-          fDir = new THREE.Vector3(-1, 0, 0);
+          fDir = new THREE.Vector3(-0.70, 0, side === 'Left' ? -0.71 : 0.71).normalize();
+        } else if (id === 'table-twist') {
+          fDir = new THREE.Vector3(-0.35, 0, side === 'Left' ? -0.94 : 0.94).normalize();
         } else if (id === 'archer-push-up') {
           fDir = new THREE.Vector3(side === 'Left' ? 0.72 : -0.72, 0, 0.69).normalize();
         } else if (id === 'pseudo-planche-push-up') {
           fDir = new THREE.Vector3(-0.15, 0, side === 'Left' ? -0.988 : 0.988).normalize();
         } else if (id === 'handstand-step') {
-          fDir = new THREE.Vector3(-0.92, 0, side === 'Left' ? -0.39 : 0.39).normalize();
-        } else if ((id === 'single-leg-bridge' || id === 'banded-glute-bridge' || id === 'hamstring-walkout' || id === 'open-book' || id === 'lunge-and-reach' || id === 'table-twist' || id === 'scorpions') && horizEl.lengthSq() > 1e-4) {
+          fDir = new THREE.Vector3(0.92, 0, side === 'Left' ? -0.39 : 0.39).normalize();
+        } else if ((isSideForearm || id === 'single-leg-bridge' || id === 'banded-glute-bridge' || id === 'hamstring-walkout' || id === 'open-book' || id === 'lunge-and-reach' || id === 'scorpions') && horizEl.lengthSq() > 1e-4) {
           fDir = horizEl.normalize();
         } else if (spineHoriz.lengthSq() > 1e-4) {
           fDir = spineHoriz.clone().normalize();
@@ -1702,6 +2186,11 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
         if (isForearmPlank) {
           const maxFore = (metrics?.armL2 ?? 0.2662) * 0.96;
           ht.wrist = new THREE.Vector3(Math.min(wr.x, j[elIdx].x + maxFore), 5.5 * RIG_SCALE, wr.z);
+        } else if (isSideForearm) {
+          const maxFore = (metrics?.armL2 ?? 0.2662) * 0.96;
+          const foreOff = new THREE.Vector3(wr.x - j[elIdx].x, 0, wr.z - j[elIdx].z);
+          if (foreOff.length() > maxFore) foreOff.setLength(maxFore);
+          ht.wrist = new THREE.Vector3(j[elIdx].x + foreOff.x, Math.max(wr.y, 3.6 * RIG_SCALE), j[elIdx].z + foreOff.z);
         } else {
           // Seat floor-planted palms cleanly to thenar/palm-sole thickness (~2.50u; 2.68u on non-floor-clamped box-decline)
           const palmSeatY = id === 'box-decline-push-up'
@@ -1709,7 +2198,11 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
             : (id === 'pike-push-up' || id === 'pike-shoulder-tap' || id === 'handstand-step')
               ? 2.55 * RIG_SCALE
               : 2.50 * RIG_SCALE;
-          const seatW = (id === 'calf-roll' || id === 'handstand-step') ? 0 : smoothstep(6.6 * RIG_SCALE, 5.6 * RIG_SCALE, wr.y);
+          const seatW = id === 'handstand-step'
+            ? 0
+            : ((id === 'calf-roll' || id === 'hip-compression')
+              ? smoothstep(16.0 * RIG_SCALE, 11.8 * RIG_SCALE, wr.y)
+              : smoothstep(12.5 * RIG_SCALE, 5.2 * RIG_SCALE, wr.y));
           const seatedY = wr.y + (palmSeatY - wr.y) * seatW;
           ht.wrist = new THREE.Vector3(wr.x, Math.max(seatedY, palmSeatY), wr.z);
         }
@@ -1727,53 +2220,87 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
     }
   }
 
-  // 2-constraint (hips, shoulders) torso relaxation (smoothly weighted)
+  // 2-constraint (hips, shoulders) torso relaxation (smoothly weighted & symmetric L/R)
   const hToS = metrics?.hipsToShoulder ?? 0.3739;
   const hToU = metrics?.hipsToUpLeg ?? -0.0634;
   // Dip support drills support bodyweight through the hands/shoulders; anchor torso from recipe
   // shoulders so Mixamo shoulders/head stay at true height above the bars/bench/box instead of dropping -13u.
   const isDipSupport = id === 'bar-dip' || id === 'bench-dip' || id === 'box-dip';
+  const isBenchEx = benchFlat.has(id) || benchIncline.has(id) || benchDecline.has(id);
   let hpCtr = isDipSupport ? shoulders.clone().addScaledVector(spineUp, -hToS) : hips.clone();
   const footAssistW = Math.max(footGroundW.Right, footGroundW.Left);
   const isSeatedFloor = id === '90-to-90' || id === 'band-row' || id === 'l-sit-hold' || id === 'calf-roll' || id === 'hip-compression' || id === 'assisted-stand-up';
-  if (footAssistW > 1e-4 && !isHanging && !isDipSupport && !isSeatedFloor && !supine.has(id) && spineUp.y > 0.2) {
-    hpCtr.addScaledVector(spineUp, Math.abs(metrics?.hipsToUpLeg ?? 0.0634) * 0.45 * footAssistW);
-  }
-  const straightLegStraightSet = new Set([
-    'push-up', 'tempo-push-up', 'scapular-push-up', 'archer-push-up', 'pseudo-planche-push-up',
-    'diving-push-up', 'inchworm-push-up', 'box-incline-push-up', 'box-decline-push-up',
-    'pike-push-up', 'pike-shoulder-tap', 'plank-shoulder-tap', 'forearm-plank', 'hardstyle-plank', 'side-plank', 'copenhagen-plank',
-    'cobra-stretch', 'down-dog-to-cobra', 'prone-w-pull', 'prone-t-raise', 'prone-y-raise', 'ground-superman', 'scorpions',
-  ]);
-  if (straightLegStraightSet.has(id)) {
-    const legSpan = (metrics?.legL1 ?? 0.4169) + (metrics?.legL2 ?? 0.4184);
-    const minRecipeLeg = id === 'scorpions'
-      ? Math.max(j[6].distanceTo(j[8]), j[10].distanceTo(j[12]))
-      : Math.min(j[6].distanceTo(j[8]), j[10].distanceTo(j[12]));
-    const straightW = smoothstep(0.92 * legSpan, 0.985 * legSpan, minRecipeLeg);
-    if (straightW > 1e-4) {
-      hpCtr.addScaledVector(spineUp, Math.abs(hToU) * straightW);
+  const legSpan = (metrics?.legL1 ?? 0.4169) + (metrics?.legL2 ?? 0.4184);
+  const recLegR = j[6].distanceTo(j[8]);
+  const recLegL = j[10].distanceTo(j[12]);
+  const isUnilateralStraight = id === 'scorpions' || id === 'single-leg-bridge' || id === 'side-lying-hip-abduction'
+    || id === 'supine-side-stretch' || id === 'single-leg-deadlift' || id === 'high-knee-sprint'
+    || id === 'pistol-squat' || id === 'standing-knee-hug' || id === 'single-leg-calf-hold'
+    || id === 'single-leg-pogo' || id === 'worlds-greatest-stretch' || id === 'standing-cross-crunch'
+    || id === 'mountain-climber-sprint' || id === 'slow-mountain-climber';
+  if (!isHanging && !isDipSupport && !isSeatedFloor && !isBenchEx && !pinchDrills.has(id) && id !== 'side-plank' && id !== 'copenhagen-plank') {
+    const refRecLeg = isUnilateralStraight ? Math.max(recLegR, recLegL) : Math.min(recLegR, recLegL);
+    const straightW = smoothstep(0.88 * legSpan, 0.998 * legSpan, refRecLeg);
+    // Upright/hinged standing feet lift from 4.8u -> soleY (~6.6u) AND Mixamo UpLeg sits |hToU| (~5.07u) below Hips.
+    // Also restore the ~1.8u recipe-to-Mixamo leg span delta (65u -> 66.8u) when recipe knees are straight!
+    const uprightStandW = smoothstep(0.20, 0.45, spineUp.y) * footAssistW;
+    const baseSocketComp = uprightStandW * 0.45;
+    const socketComp = Math.max(baseSocketComp, straightW);
+    const spanW = smoothstep(0.94 * legSpan, 0.975 * legSpan, refRecLeg);
+    const spanGap = Math.max(0, legSpan * 0.992 - refRecLeg) * spanW;
+    if (socketComp > 1e-4) {
+      // Restore full |hToU| socket offset (plus recipe-to-Mixamo straight-leg span delta on prone/plank/cobra poses!)
+      const proneSpan = (1 - uprightStandW) * spanGap * 0.85 * straightW;
+      hpCtr.addScaledVector(spineUp, Math.abs(hToU) * socketComp + proneSpan);
+      if (id === 'diving-push-up' || id === 'down-dog-to-cobra' || id === 'cobra-stretch') {
+        const cobraHoriz = new THREE.Vector3(spineUp.x, 0, spineUp.z);
+        if (cobraHoriz.lengthSq() > 1e-4) {
+          hpCtr.addScaledVector(cobraHoriz.normalize(), 2.2 * RIG_SCALE * straightW);
+        }
+      }
     }
+    if (uprightStandW > 1e-4 && straightW > 1e-4) {
+      const soleLiftR = Math.max(0, ankleTargets.Right.y - j[8].y) * footGroundW.Right;
+      const soleLiftL = Math.max(0, ankleTargets.Left.y - j[12].y) * footGroundW.Left;
+      const soleLift = Math.max(soleLiftR, soleLiftL);
+      hpCtr.y += (soleLift + spanGap * 0.65) * uprightStandW * straightW;
+    }
+  } else if (footAssistW > 1e-4 && !isHanging && !isDipSupport && !isSeatedFloor && !supine.has(id) && !isBenchEx && id !== 'side-plank' && id !== 'copenhagen-plank' && spineUp.y > 0.2) {
+    hpCtr.addScaledVector(spineUp, Math.abs(hToU) * 0.45 * footAssistW);
   }
   const seatedHipMin = (metrics?.seatedHipClear ?? 0.126) + 0.25 * RIG_SCALE;
   const supineHipMin = (metrics?.supineHipClear ?? 0.094) + 0.25 * RIG_SCALE;
+  const sitUpBlend = smoothstep(0.18, 0.48, spineUp.y);
+  const dynamicSupineHipMin = supineHipMin + (seatedHipMin - supineHipMin) * sitUpBlend;
   const floorRestMinHipY = (id === 'l-sit-hold')
     ? seatedHipMin
     : (id === 'band-row' || id === '90-to-90' || id === 'assisted-stand-up' || id === 'calf-roll' || id === 'hip-compression')
       ? seatedHipMin
-      : (supine.has(id) || id === 'hollow-body-hold' || prone.has(id) || id === 'ground-superman' || id === 'cobra-stretch' || id === 'side-lying-hip-abduction' || id === 'supine-side-stretch' || id === 'hip-flexor-stretch')
-        ? supineHipMin
-        : (id === 'childs-pose')
-          ? 24.0 * RIG_SCALE
-          : 0;
+      : (id === 'plate-sit-up' || id === 'dumbbell-crunch' || id === 'v-up' || id === 'tuck-hollow-hold' || id === 'hollow-body-hold')
+        ? dynamicSupineHipMin
+        : (supine.has(id) || prone.has(id) || id === 'ground-superman' || id === 'cobra-stretch' || id === 'side-lying-hip-abduction' || id === 'supine-side-stretch' || id === 'hip-flexor-stretch')
+          ? supineHipMin
+          : (id === 'childs-pose')
+            ? 12.5 * RIG_SCALE
+            : 0;
   if (floorRestMinHipY > 0) {
     hpCtr.y = Math.max(hpCtr.y, floorRestMinHipY);
   }
-  let shCtr = hpCtr.clone().addScaledVector(spineUp, hToS);
-  const maxArm = ((metrics?.armL1 ?? 0.2616) + (metrics?.armL2 ?? 0.2662)) * 0.99;
-  const maxLeg = ((metrics?.legL1 ?? 0.4169) + (metrics?.legL2 ?? 0.4184)) * 0.99;
+  if (id === 'calf-roll' || id === 'hip-compression') {
+    hpCtr.y = Math.min(hpCtr.y, seatedHipMin + 1.8 * RIG_SCALE);
+  }
+  const lsLiftW = id === 'l-sit-hold' ? smoothstep(11.0 * RIG_SCALE, 14.5 * RIG_SCALE, hips.y) : 0;
+  const lsDepressShift = 0.042 * lsLiftW + (id === 'calf-roll' ? 0.048 : 0) + (id === 'hip-compression' ? 0.032 : 0) + (id === 'box-dip' ? 0.028 : 0); // downward scapular depression lowers Arm relative to Hips during L-sit / seated calf-roll / hip-compression / box-dip support
+  let shCtr = hpCtr.clone().addScaledVector(spineUp, hToS - lsDepressShift);
+  const maxArm = ((metrics?.armL1 ?? 0.2616) + (metrics?.armL2 ?? 0.2662))
+    * (id === 'burpee' ? (0.99 - 0.048 * smoothstep(12.0 * RIG_SCALE, 5.0 * RIG_SCALE, Math.min(j[2].y, j[5].y))) : 0.99);
+  const maxLeg = ((metrics?.legL1 ?? 0.4169) + (metrics?.legL2 ?? 0.4184))
+    * ((id === 'diving-push-up' || id === 'down-dog-to-cobra' || id === 'cobra-stretch') ? 0.997 : 0.99);
 
-  for (let iter = 0; iter < 8; iter++) {
+  // Symmetric Left+Right reach relaxation (prevents sequential Right-before-Left X drift on wide symmetric reaches/hangs)
+  for (let iter = 0; iter < 10; iter++) {
+    const armPull = new THREE.Vector3();
+    let armPullCount = 0;
     for (const [side, shIdx] of [['Right', 0], ['Left', 3]]) {
       const ht = handTargets[side];
       if (ht.anchorW <= 1e-4 || !ht.wrist) continue;
@@ -1781,12 +2308,18 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
       const shP = shCtr.clone().add(shOff);
       const d = shP.distanceTo(ht.wrist);
       if (d > maxArm && d > 1e-6) {
-        shCtr.addScaledVector(ht.wrist.clone().sub(shP), ((d - maxArm) / d) * ht.anchorW);
+        armPull.addScaledVector(ht.wrist.clone().sub(shP), ((d - maxArm) / d) * ht.anchorW);
+        armPullCount += 1;
       }
     }
-    hpCtr.copy(shCtr).addScaledVector(spineUp, -hToS);
+    if (armPullCount > 0) {
+      shCtr.addScaledVector(armPull, 1 / armPullCount);
+    }
+    hpCtr.copy(shCtr).addScaledVector(spineUp, -(hToS - lsDepressShift));
     if (floorRestMinHipY > 0) hpCtr.y = Math.max(hpCtr.y, floorRestMinHipY);
 
+    const legPull = new THREE.Vector3();
+    let legPullCount = 0;
     for (const [side, hipIdx] of [['Right', 6], ['Left', 10]]) {
       const gw = isBoardFeetAssisted ? 1 : footGroundW[side];
       if (gw <= 1e-4) continue;
@@ -1794,17 +2327,32 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
       const upP = hpCtr.clone().addScaledVector(spineUp, hToU).add(hpOff);
       const d = upP.distanceTo(ankleTargets[side]);
       if (d > maxLeg && d > 1e-6) {
-        hpCtr.addScaledVector(ankleTargets[side].clone().sub(upP), ((d - maxLeg) / d) * gw);
+        legPull.addScaledVector(ankleTargets[side].clone().sub(upP), ((d - maxLeg) / d) * gw);
+        legPullCount += 1;
       }
     }
+    if (legPullCount > 0) {
+      hpCtr.addScaledVector(legPull, 1 / legPullCount);
+    }
     if (floorRestMinHipY > 0) hpCtr.y = Math.max(hpCtr.y, floorRestMinHipY);
-    shCtr.copy(hpCtr).addScaledVector(spineUp, hToS);
+    shCtr.copy(hpCtr).addScaledVector(spineUp, hToS - lsDepressShift);
   }
   if (id === 'forearm-plank' || id === 'hardstyle-plank') {
     const minElbShY = 4.6 * RIG_SCALE + (metrics?.armL1 ?? 0.2616) * 0.85;
     const maxElbShY = 5.5 * RIG_SCALE + (metrics?.armL1 ?? 0.2616) * 0.92;
     shCtr.y = clamp(shCtr.y, minElbShY, maxElbShY);
     hpCtr.copy(shCtr).addScaledVector(spineUp, -hToS);
+  } else if (id === 'side-plank' || id === 'copenhagen-plank') {
+    // Lower torso slightly if Mixamo's bottom shoulder sits higher than armL1 above the mat (y=4.8u),
+    // ensuring the supporting forearm elbow rests solidly on the mat (jointY <= 6.5u, meshY <= 3.5u)!
+    const shHalfWidth = (metrics?.shoulderWidth ?? 0.29) * 0.5;
+    const maxBotShY = 4.8 * RIG_SCALE + (metrics?.armL1 ?? 0.2616) * 0.84;
+    const maxShCtrY = maxBotShY + shHalfWidth * 0.72;
+    if (shCtr.y > maxShCtrY) {
+      const dropY = shCtr.y - maxShCtrY;
+      shCtr.y -= dropY;
+      hpCtr.y -= dropY * 0.65;
+    }
   }
 
   // Reset root & bones
@@ -1831,15 +2379,44 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
   }
   rigRoot.updateMatrixWorld(true);
 
-  // Progressive spine twist from pelvisFwd -> cf
-  aimMixamoBone(bones, rest, 'mixamorig:Hips', spineUp, pelvisFwd);
-  aimMixamoBone(bones, rest, 'mixamorig:Spine', spineUp, pelvisFwd.clone().lerp(cf, 0.35).normalize());
-  aimMixamoBone(bones, rest, 'mixamorig:Spine1', spineUp, pelvisFwd.clone().lerp(cf, 0.70).normalize());
-  aimMixamoBone(bones, rest, 'mixamorig:Spine2', spineUp, cf);
-
+  // Progressive angular spine twist from pelvisFwd -> cf around spineUp (clamped to physiological ±80°, zero lerp collapse)
   const headUp = head.clone().sub(shoulders);
   if (headUp.lengthSq() < 1e-6) headUp.copy(spineUp);
   const headUnit = headUp.clone().normalize();
+  const pFwdProj = pelvisFwd.clone().addScaledVector(spineUp, -pelvisFwd.dot(spineUp));
+  const cfProj = cf.clone().addScaledVector(spineUp, -cf.dot(spineUp));
+  if (pFwdProj.lengthSq() > 1e-6 && cfProj.lengthSq() > 1e-6) {
+    pFwdProj.normalize();
+    cfProj.normalize();
+    const twistSin = new THREE.Vector3().crossVectors(pFwdProj, cfProj).dot(spineUp);
+    const twistCos = clamp(pFwdProj.dot(cfProj), -1, 1);
+    const maxSpineTwist = 80 * Math.PI / 180;
+    const totalTwist = clamp(Math.atan2(twistSin, twistCos), -maxSpineTwist, maxSpineTwist);
+    const fwdAt = (frac) => pFwdProj.clone().applyAxisAngle(spineUp, totalTwist * frac);
+
+    // Optional gentle sagittal arch/round curve for dedicated spinal mobility drills (cat-cow, cobra, down-dog-to-cobra, diving-push-up)
+    let sagCurveRad = 0;
+    const sagAxis = new THREE.Vector3().crossVectors(spineUp, cfProj);
+    if ((id === 'cat-cow' || id === 'cobra-stretch' || id === 'down-dog-to-cobra' || id === 'diving-push-up') && sagAxis.lengthSq() > 1e-4) {
+      sagAxis.normalize();
+      const headPitch = Math.atan2(headUnit.dot(cfProj), headUnit.dot(spineUp));
+      sagCurveRad = clamp(headPitch * 0.35, -18 * Math.PI / 180, 18 * Math.PI / 180);
+    }
+    const dirAt = (frac) => Math.abs(sagCurveRad) > 1e-4
+      ? spineUp.clone().applyAxisAngle(sagAxis, sagCurveRad * frac)
+      : spineUp;
+
+    aimMixamoBone(bones, rest, 'mixamorig:Hips', spineUp, pFwdProj);
+    aimMixamoBone(bones, rest, 'mixamorig:Spine', dirAt(-0.25), fwdAt(0.24));
+    aimMixamoBone(bones, rest, 'mixamorig:Spine1', dirAt(0.15), fwdAt(0.62));
+    aimMixamoBone(bones, rest, 'mixamorig:Spine2', dirAt(0.65), fwdAt(1.0));
+  } else {
+    aimMixamoBone(bones, rest, 'mixamorig:Hips', spineUp, pelvisFwd);
+    aimMixamoBone(bones, rest, 'mixamorig:Spine', spineUp, cf);
+    aimMixamoBone(bones, rest, 'mixamorig:Spine1', spineUp, cf);
+    aimMixamoBone(bones, rest, 'mixamorig:Spine2', spineUp, cf);
+  }
+
   const spine2B = bones['mixamorig:Spine2'];
   const qSpine2 = new THREE.Quaternion();
   if (spine2B) spine2B.getWorldQuaternion(qSpine2);
@@ -1877,21 +2454,43 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
       const toW = approxWrist.clone().sub(actualArmPos);
       const toWLen = toW.length();
       const toWDir = toWLen > 1e-6 ? toW.clone().divideScalar(toWLen) : new THREE.Vector3();
-      const shrug = Math.max(0, toWDir.dot(spineUp));
+      const rawShrug = Math.max(0, toWDir.dot(spineUp));
+      // On scapular-pull-up, release upward shrug as chest rises (active scapular depression!)
+      const scapPullScale = id === 'scapular-pull-up' ? smoothstep(maxArm * 0.88, maxArm * 0.99, toWLen) : 1;
+      const shrug = rawShrug * scapPullScale;
       const shrugBlend = smoothstep(0.10, 0.35, shrug);
-      // Natural forward scapular protraction ONLY when floor-anchored palms exceed full arm reach (push-ups, planks, quadrupeds)
+      // Anatomical downward scapular depression (~18-22°) for downward floor/bar/bench support drills
+      const isDownSupport = id === 'l-sit-hold' || id === 'bar-dip' || id === 'bench-dip' || id === 'calf-roll' || id === 'hip-compression';
+      const depressGate = id === 'l-sit-hold' ? lsLiftW : 1;
+      const depress = isDownSupport ? Math.max(0, -toWDir.dot(spineUp)) * ht.anchorW * depressGate : 0;
+      const depressBlend = smoothstep(0.45, 0.82, depress);
+      // Natural forward scapular protraction when floor-anchored palms exceed full arm reach (capped <= 28°!)
       const reachNeed = (floorPlantSet.has(id) ? ht.anchorW : 0)
         * smoothstep(maxArm * 1.01, maxArm * 1.12, toWLen)
         * smoothstep(0.15, 0.55, toWDir.dot(cf));
-      const blendW = Math.max(shrugBlend, reachNeed);
+      const blendW = Math.max(shrugBlend, reachNeed, depressBlend);
       if (blendW > 1e-4) {
-        const pullW = Math.max(shrugBlend * Math.min(0.32, shrug * 0.32), reachNeed * 0.72);
         const restLocalQ = rest[`mixamorig:${side}Shoulder`]?.localQ;
-        const clavTgt = baseClavDir.clone().lerp(approxWrist.clone().sub(actualClavPos).normalize(), pullW).normalize();
+        let clavTgt;
+        if (depressBlend >= Math.max(shrugBlend, reachNeed)) {
+          clavTgt = baseClavDir.clone().addScaledVector(spineUp, -0.38 * depressBlend).normalize();
+        } else {
+          const pullW = Math.max(shrugBlend * Math.min(0.30, shrug * 0.30), reachNeed * 0.34);
+          clavTgt = baseClavDir.clone().lerp(approxWrist.clone().sub(actualClavPos).normalize(), pullW).normalize();
+        }
         aimMixamoBone(bones, rest, `mixamorig:${side}Shoulder`, clavTgt, cf);
-        if (restLocalQ && blendW < 1 - 1e-4) {
+        if (restLocalQ) {
           const qAimed = clavB.quaternion.clone();
-          clavB.quaternion.copy(restLocalQ).slerp(qAimed, blendW);
+          if (blendW < 1 - 1e-4) {
+            clavB.quaternion.copy(restLocalQ).slerp(qAimed, blendW);
+          }
+          // Hard anatomical clavicle cap (<= 28° from rest, preventing scapular-push-up 70° dislocation!)
+          const maxClavRad = 28 * Math.PI / 180;
+          const clavAng = 2 * Math.acos(clamp(Math.abs(restLocalQ.dot(clavB.quaternion)), 0, 1));
+          if (clavAng > maxClavRad && clavAng > 1e-5) {
+            const qCur = clavB.quaternion.clone();
+            clavB.quaternion.copy(restLocalQ).slerp(qCur, maxClavRad / clavAng);
+          }
           clavB.updateMatrixWorld(true);
         }
       }
@@ -1904,19 +2503,138 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
     const poleAnchored = ht.wrist
       ? j[elIdx].clone().add(wristTarget).sub(j[wrIdx]).lerp(j[elIdx], 0.5)
       : poleFree;
-    const polePos = ht.wrist ? poleFree.clone().lerp(poleAnchored, ht.anchorW) : poleFree;
+    const poleAncW = pinchDrills.has(id) ? 0 : ht.anchorW;
+    const polePos = (ht.wrist && poleAncW > 1e-4) ? poleFree.clone().lerp(poleAnchored, poleAncW) : poleFree;
     if (id === 'forearm-plank' || id === 'hardstyle-plank') {
       polePos.set(j[elIdx].x, 5.5 * RIG_SCALE, j[elIdx].z);
+    } else if (id === 'bench-hip-thrust') {
+      // Natural supine bench-grip elbow pole (slightly down/outward so biceps face +Y with <= 105° shTw and 0u bench pen)
+      polePos.set(8.0 * RIG_SCALE, 34.0 * RIG_SCALE, (side === 'Left' ? -24.0 : 24.0) * RIG_SCALE);
+    } else if (id === 'calf-roll' || id === 'hip-compression') {
+      // Keep seated floor support hands within vertical arm reach beside/behind hips so palms plant flat on the mat
+      const dxReach = wristTarget.x - actualArmPos.x;
+      const dyReach = actualArmPos.y - 2.5 * RIG_SCALE;
+      const maxHoriz = Math.sqrt(Math.max(0, (armL1 + armL2) * (armL1 + armL2) * 0.96 - dyReach * dyReach));
+      const curHoriz = Math.hypot(dxReach, wristTarget.z - actualArmPos.z);
+      if (curHoriz > maxHoriz && curHoriz > 1e-5) {
+        const sH = maxHoriz / curHoriz;
+        wristTarget.x = actualArmPos.x + dxReach * sH;
+        wristTarget.z = actualArmPos.z + (wristTarget.z - actualArmPos.z) * sH;
+      }
+      wristTarget.y = 2.5 * RIG_SCALE;
+    } else if (id === 'side-plank' || id === 'copenhagen-plank') {
+      const elbFloorW = smoothstep(10.0 * RIG_SCALE, 6.5 * RIG_SCALE, j[elIdx].y);
+      if (elbFloorW > 1e-4) {
+        // Stack the supporting forearm elbow vertically beneath Mixamo's actual supporting shoulder on the mat
+        // (compensating for Mixamo's ~13u shorter spine than the 17-joint recipe without shifting hips/feet/box!)
+        const shToElbY = actualArmPos.y - 4.8 * RIG_SCALE;
+        const maxElbOffX = Math.sqrt(Math.max(0, armL1 * armL1 * 0.97 - shToElbY * shToElbY));
+        const rawOffX = j[elIdx].x - actualArmPos.x;
+        const elbX = actualArmPos.x + clamp(rawOffX, -maxElbOffX, maxElbOffX);
+        const floorElb = new THREE.Vector3(elbX, 4.8 * RIG_SCALE, actualArmPos.z);
+        polePos.lerp(floorElb, elbFloorW);
+        // Extend forearm horizontally in front of the supporting elbow along recipe forearm heading
+        const foreHoriz = new THREE.Vector3(j[wrIdx].x - j[elIdx].x, 0, j[wrIdx].z - j[elIdx].z);
+        if (foreHoriz.lengthSq() < 1e-6) foreHoriz.set(0, 0, 1);
+        foreHoriz.setLength(armL2 * 0.96);
+        const seatWr = new THREE.Vector3(floorElb.x + foreHoriz.x, 4.4 * RIG_SCALE, floorElb.z + foreHoriz.z);
+        wristTarget.lerp(seatWr, elbFloorW);
+      }
     }
 
     const supineOut = new THREE.Vector3().crossVectors(spineUp, cf);
     if (supineOut.lengthSq() > 1e-6) supineOut.normalize().multiplyScalar(side === 'Left' ? 1 : -1);
     else supineOut.set(0, 0, side === 'Left' ? -1 : 1);
     const supineFloorArmW = smoothstep(0.45, 0.75, cf.y) * ht.anchorW * smoothstep(10 * RIG_SCALE, 5 * RIG_SCALE, wristTarget.y);
+    const pullupFb = cf.clone().multiplyScalar(0.25).addScaledVector(supineOut, 0.97).normalize();
+    // Compute clavicle-relative rest arm basis BEFORE IK so armFallback stays anatomically aligned
+    // (avoiding -cf antipodal flips on box-jump / v-up / worlds-greatest-stretch!).
+    let restArmDir = null;
+    let restArmFront = null;
+    if (clavB && rest[`mixamorig:${side}Arm`] && rest[`mixamorig:${side}Shoulder`]) {
+      const rArm = rest[`mixamorig:${side}Arm`];
+      const rClav = rest[`mixamorig:${side}Shoulder`];
+      const qClavW = new THREE.Quaternion();
+      clavB.getWorldQuaternion(qClavW);
+      const qArmRestW = qClavW.clone().multiply(rClav.worldQ.clone().invert().multiply(rArm.worldQ));
+      const d0A = rArm.dir.clone().applyQuaternion(rArm.worldQ.clone().invert()).normalize();
+      const f0A = rArm.front.clone().applyQuaternion(rArm.worldQ.clone().invert()).normalize();
+      f0A.addScaledVector(d0A, -f0A.dot(d0A)).normalize();
+      restArmDir = d0A.clone().applyQuaternion(qArmRestW).normalize();
+      restArmFront = f0A.clone().applyQuaternion(qArmRestW).normalize();
+    }
+    const toWVecPre = wristTarget.clone().sub(actualArmPos);
+    const toWLenPre = toWVecPre.length();
+    let naturalArmFb = cf.clone().negate();
+    if (restArmDir && restArmFront && toWLenPre > 1e-4) {
+      const dirTPre = toWVecPre.clone().divideScalar(toWLenPre);
+      if (restArmDir.dot(dirTPre) > -0.95) {
+        const refFb = restArmFront.clone().applyQuaternion(new THREE.Quaternion().setFromUnitVectors(restArmDir, dirTPre)).negate();
+        refFb.addScaledVector(dirTPre, -refFb.dot(dirTPre));
+        if (refFb.lengthSq() > 1e-4) naturalArmFb = refFb.normalize();
+      }
+    }
     const armFallback = pullups.has(id)
-      ? cf.clone()
-      : (supineFloorArmW > 1e-4 ? cf.clone().negate().lerp(supineOut, supineFloorArmW).normalize() : cf.clone().negate());
-    const ik = solveTwoBoneIK(actualArmPos, wristTarget, polePos, armL1, armL2, armFallback);
+      ? pullupFb
+      : (supineFloorArmW > 1e-4 ? cf.clone().negate().lerp(supineOut, supineFloorArmW).normalize() : naturalArmFb);
+    const ancSq = ht.anchorW * ht.anchorW;
+    const armLo = 0.005 + (0.0005 - 0.005) * ancSq;
+    const armThresh = 0.12 + (0.004 - 0.12) * ancSq;
+    let ik = solveTwoBoneIK(actualArmPos, wristTarget, polePos, armL1, armL2, armFallback, false, armLo, armThresh);
+
+    // Compute exact clavicle-relative rest arm basis (matching measureAxialTwistDeg bit-for-bit)
+    // and apply closed-form singularity-free pre-IK elbow swivel around Shoulder->Wrist so humeral
+    // axial twist stays anatomical (<= ~104°) with ZERO ±180° flips, ZERO elbow varus, & ZERO wrist drift!
+    const evalArmTwist = (dir1, frontV) => {
+      const dotR = clamp(restArmDir.dot(dir1), -1, 1);
+      const qSw = dotR < -0.998
+        ? new THREE.Quaternion().setFromAxisAngle(spineUp, Math.PI)
+        : new THREE.Quaternion().setFromUnitVectors(restArmDir, dir1);
+      const refF = restArmFront.clone().applyQuaternion(qSw);
+      refF.addScaledVector(dir1, -refF.dot(dir1));
+      const curF = frontV.clone().addScaledVector(dir1, -frontV.dot(dir1));
+      if (refF.lengthSq() < 1e-6 || curF.lengthSq() < 1e-6) return { twist: 0, refF: frontV.clone() };
+      refF.normalize();
+      curF.normalize();
+      const s = new THREE.Vector3().crossVectors(refF, curF).dot(dir1);
+      const c = clamp(refF.dot(curF), -1, 1);
+      return { twist: Math.atan2(s, c), refF };
+    };
+    if (restArmDir && restArmFront) {
+      const toWVec = wristTarget.clone().sub(actualArmPos);
+      const toWLenSw = toWVec.length();
+      // Closed-form swivel around Shoulder->Wrist relative to clavicle's fixed refSwivelFront:
+      // smooth C1 on the entire circle S^1 (ZERO iteration/division blow-up & ZERO ±180° jump!)
+      // Skip on floor-planted forearm planks (whose elbows must remain grounded on the mat; those use <=7.5° in-plane armPole roll).
+      const isPlankForearm = id === 'forearm-plank' || id === 'hardstyle-plank' || id === 'side-plank' || id === 'copenhagen-plank' || id === 'bench-hip-thrust';
+      const swGate = isPlankForearm ? 0 : smoothstep(0.01, 0.04, toWLenSw);
+      if (swGate > 1e-4) {
+        const dirTSw = toWVec.divideScalar(toWLenSw);
+        const dotDT = clamp(restArmDir.dot(dirTSw), -1, 1);
+        const qSwT = dotDT < -0.995
+          ? new THREE.Quaternion().setFromAxisAngle(spineUp, Math.PI)
+          : new THREE.Quaternion().setFromUnitVectors(restArmDir, dirTSw);
+        const refSwF = restArmFront.clone().applyQuaternion(qSwT);
+        refSwF.addScaledVector(dirTSw, -refSwF.dot(dirTSw));
+        const curSwF = ik.bendDir.clone().negate();
+        curSwF.addScaledVector(dirTSw, -curSwF.dot(dirTSw));
+        if (refSwF.lengthSq() > 1e-5 && curSwF.lengthSq() > 1e-5) {
+          refSwF.normalize();
+          curSwF.normalize();
+          const swSin = new THREE.Vector3().crossVectors(refSwF, curSwF).dot(dirTSw);
+          const swCos = clamp(refSwF.dot(curSwF), -1, 1);
+          const rawSw = Math.atan2(swSin, swCos);
+          const maxSwRad = (id === 'bench-hip-thrust' ? 80 : 98) * Math.PI / 180;
+          if (Math.abs(rawSw) > maxSwRad * 0.85) {
+            const clampedSw = softClampCircle(rawSw, maxSwRad);
+            const finalSw = rawSw + (clampedSw - rawSw) * swGate;
+            const bNew = refSwF.clone().applyAxisAngle(dirTSw, finalSw).negate();
+            const pNew = actualArmPos.clone().addScaledVector(dirTSw, toWLenSw * 0.5).addScaledVector(bNew, 0.35);
+            ik = solveTwoBoneIK(actualArmPos, wristTarget, pNew, armL1, armL2, armFallback, false, armLo, armThresh);
+          }
+        }
+      }
+    }
     const armFrontBase = ik.bendDir.clone().negate();
 
     // Compute free natural hand orientation
@@ -1944,12 +2662,25 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
     let fDir = fDirFree;
     let pNorm = pNormFree;
     if (ht.fingerDir && ht.palmNormal && ht.anchorW > 1e-4) {
+      let ancFDir = ht.fingerDir;
+      if (id === 'handstand-step') {
+        // Derive horizontal flat-palm finger direction directly from the forearm's exact hinge-plane zero-twist axis
+        // so handstand steps & forward-roll bail keep 0° wrist twist & 0° forearm flips across the entire 360° arm sweep!
+        const approxBP = new THREE.Vector3().crossVectors(ik.dir2, new THREE.Vector3().crossVectors(armFrontBase, ik.dir1));
+        const bpH = new THREE.Vector3(approxBP.x, 0, approxBP.z);
+        if (bpH.lengthSq() > 1e-4) {
+          bpH.normalize();
+          ancFDir = side === 'Left'
+            ? new THREE.Vector3(bpH.z, 0, -bpH.x)
+            : new THREE.Vector3(-bpH.z, 0, bpH.x);
+        }
+      }
       if (ht.anchorW >= 1 - 1e-4) {
-        fDir = ht.fingerDir.clone();
+        fDir = ancFDir.clone();
         pNorm = ht.palmNormal.clone();
       } else {
         const qFree = handBasisQuat(side, fDirFree, pNormFree);
-        const qAnc = handBasisQuat(side, ht.fingerDir, ht.palmNormal);
+        const qAnc = handBasisQuat(side, ancFDir, ht.palmNormal);
         qFree.slerp(qAnc, ht.anchorW);
         const mTmp = new THREE.Matrix4().makeRotationFromQuaternion(qFree);
         const bx = new THREE.Vector3(), by = new THREE.Vector3(), bz = new THREE.Vector3();
@@ -1967,7 +2698,7 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
       pOrth.copy(fb).addScaledVector(fOrth, -fb.dot(fOrth));
     }
     pOrth.normalize();
-    const floorPalmW = (id === 'calf-roll' ? 0 : ht.anchorW)
+    const floorPalmW = ht.anchorW
       * smoothstep(-0.65, -0.88, pOrth.y)
       * smoothstep(0.18, 0.04, Math.abs(fOrth.y));
     const baseMinWristDot = (id === 'forearm-stretch' || id === 'handstand-step') ? -0.05 : 0.08;
@@ -2021,59 +2752,138 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
       }
     }
 
-    // Align Arm (only while elbow straight / bounded so Arm.y stays near hinge axis) & ForeArm pronation/supination
+    // Smooth C∞ Arm alignment using atan(0.185 / (sinElbow + 0.08)):
+    // mathematically guarantees |foreX · armY| = sin(bend)*sin(roll) < 0.185 < sin(12°)=0.208 everywhere
+    // with ZERO asin(1) infinite-slope pop, while giving straight arms up to 64° of natural humeral rotation!
     const handColZ = new THREE.Vector3().crossVectors(side === 'Left' ? fOrth : fOrth.clone().negate(), pOrth.clone().negate()).normalize();
     const handPole1 = handColZ.clone().addScaledVector(ik.dir1, -handColZ.dot(ik.dir1));
     const handPole2 = handColZ.clone().addScaledVector(ik.dir2, -handColZ.dot(ik.dir2));
+    const hp1Len = handPole1.length();
+    const hp2Len = handPole2.length();
     const cosElbow = clamp(ik.dir1.dot(ik.dir2), -1, 1);
     const sinElbow = Math.sqrt(Math.max(0, 1 - cosElbow * cosElbow));
+    const straightW = smoothstep(0.75, 0.995, cosElbow);
+    const maxArmRoll = Math.min(44 * Math.PI / 180, Math.atan(0.16 / (sinElbow + 0.16)));
     const armFrontOrtho = armFrontBase.clone().addScaledVector(ik.dir1, -armFrontBase.dot(ik.dir1));
     if (armFrontOrtho.lengthSq() > 1e-6) armFrontOrtho.normalize();
     else armFrontOrtho.copy(armFrontBase);
     let armPole = armFrontOrtho.clone();
-    if (handPole1.lengthSq() > 1e-6) {
-      handPole1.normalize();
-      const dotP1 = clamp(armFrontOrtho.dot(handPole1), -1, 1);
-      const ang1 = Math.acos(dotP1);
-      const straightW = smoothstep(0.45, 0.96, cosElbow);
-      const maxArmRoll = sinElbow <= 0.32 ? Math.PI : Math.asin(0.32 / sinElbow);
-      const isFullStraight = straightW >= 0.99 && maxArmRoll >= Math.PI - 0.05;
-      const antiFlip = isFullStraight ? 1 : smoothstep(-0.98, -0.82, dotP1);
-      const armRoll = Math.min(ang1 * straightW * antiFlip, maxArmRoll);
-      if (armRoll > 1e-4) {
-        let armRotAxis = new THREE.Vector3().crossVectors(armFrontOrtho, handPole1);
-        if (armRotAxis.lengthSq() < 1e-5) armRotAxis.copy(ik.dir1).multiplyScalar(sideSign);
-        else armRotAxis.normalize();
-        const axisSign = armRotAxis.dot(ik.dir1) >= 0 ? 1 : -1;
-        armPole = armFrontOrtho.clone().applyAxisAngle(ik.dir1, armRoll * axisSign);
+    const hp1W = smoothstep(0.05, 0.35, hp1Len);
+    if (hp1W > 1e-4 && hp1Len > 1e-5) {
+      handPole1.divideScalar(hp1Len);
+      // On straight anchored floor arms (e.g. archer-push-up outstretched side arm, bend < 12°),
+      // drive Arm humeral roll directly from the stable floor-planted palm (clamped within ±98° of clavicle)
+      // instead of jittering straight-arm elbow noise!
+      const straightFloorW = (id === 'archer-push-up' ? ht.anchorW : 0) * smoothstep(0.955, 0.994, cosElbow) * hp1W;
+      if (straightFloorW > 1e-4 && restArmDir && restArmFront) {
+        const { twist: handShTw, refF } = evalArmTwist(ik.dir1, handPole1);
+        const clampedHandPole = refF.clone().applyAxisAngle(ik.dir1, softClampCircle(handShTw, 98 * Math.PI / 180));
+        const dotP1 = clamp(armFrontOrtho.dot(handPole1), -1, 1);
+        const sinP1 = new THREE.Vector3().crossVectors(armFrontOrtho, handPole1).dot(ik.dir1);
+        const signedAng1 = Math.atan2(sinP1, dotP1);
+        const antiFlip1 = smoothstep(Math.PI, 125 * Math.PI / 180, Math.abs(signedAng1));
+        const desiredRoll = clamp(signedAng1, -maxArmRoll, maxArmRoll) * (0.40 + 0.60 * straightW) * antiFlip1 * hp1W;
+        const bentPole = Math.abs(desiredRoll) > 1e-4 ? armFrontOrtho.clone().applyAxisAngle(ik.dir1, desiredRoll) : armFrontOrtho.clone();
+        const bDot = clamp(bentPole.dot(clampedHandPole), -1, 1);
+        if (bDot > -0.5) {
+          armPole = bentPole.lerp(clampedHandPole, straightFloorW).normalize();
+        } else {
+          const bSin = new THREE.Vector3().crossVectors(bentPole, clampedHandPole).dot(ik.dir1);
+          armPole = bentPole.applyAxisAngle(ik.dir1, Math.atan2(bSin, bDot) * straightFloorW);
+        }
+      } else {
+        const dotP1 = clamp(armFrontOrtho.dot(handPole1), -1, 1);
+        const sinP1 = new THREE.Vector3().crossVectors(armFrontOrtho, handPole1).dot(ik.dir1);
+        const signedAng1 = Math.atan2(sinP1, dotP1);
+        const antiFlip1 = smoothstep(Math.PI, 125 * Math.PI / 180, Math.abs(signedAng1));
+        const desiredRoll = clamp(signedAng1, -maxArmRoll, maxArmRoll) * (0.40 + 0.60 * straightW) * antiFlip1 * hp1W;
+        if (Math.abs(desiredRoll) > 1e-4) {
+          armPole = armFrontOrtho.clone().applyAxisAngle(ik.dir1, desiredRoll);
+        }
+      }
+    }
+    // Keep humeral axial twist smoothly within ±104° while strictly respecting maxArmRoll hinge-plane budget!
+    if (restArmDir && restArmFront) {
+      const { twist: curShTw, refF } = evalArmTwist(ik.dir1, armPole);
+      const maxShTw = 100 * Math.PI / 180;
+      if (Math.abs(curShTw) > maxShTw * 0.85) {
+        const clampedSh = softClampCircle(curShTw, maxShTw);
+        const candPole = refF.clone().applyAxisAngle(ik.dir1, clampedSh);
+        const dSin = new THREE.Vector3().crossVectors(armFrontOrtho, candPole).dot(ik.dir1);
+        const dCos = clamp(armFrontOrtho.dot(candPole), -1, 1);
+        const dev = softClampCircle(Math.atan2(dSin, dCos), maxArmRoll);
+        armPole = armFrontOrtho.clone().applyAxisAngle(ik.dir1, dev);
       }
     }
     aimMixamoBone(bones, rest, `mixamorig:${side}Arm`, ik.dir1, armPole);
 
-    // Aim ForeArm from actual Arm +Y so Arm.y . ForeArm.y >= 0.75 > 0.70 ALWAYS
+    // Anatomical ForeArm pronation/supination (±85° around forearm axis, guarded smoothly when handColZ || ik.dir2!)
+    // Always initialize forePole from baseForePole (never raw armPole, which points 180° opposite at >90° elbow flexion!)
     let forePole = armPole.clone();
-    if (armB && handPole2.lengthSq() > 1e-6) {
-      handPole2.normalize();
+    if (armB) {
       const qArmW = new THREE.Quaternion();
       armB.getWorldQuaternion(qArmW);
       const actualArmY = new THREE.Vector3(0, 1, 0).applyQuaternion(qArmW);
-      const perpLen = Math.sqrt(Math.max(0, 1 - actualArmY.dot(ik.dir2) ** 2));
       const armSideAxis = new THREE.Vector3().crossVectors(ik.dir2, actualArmY);
       const baseForePole = (side === 'Left' ? armSideAxis : armSideAxis.negate());
       if (baseForePole.lengthSq() > 1e-6) {
         baseForePole.normalize();
-        const cosAngF = clamp(baseForePole.dot(handPole2), -1, 1);
-        const angF = Math.acos(cosAngF);
-        const maxRollF = Math.acos(clamp(0.725 / Math.max(perpLen, 0.725), -1, 1));
-        const antiFlipF = maxRollF >= Math.PI - 0.05 ? 1 : smoothstep(-0.99, -0.92, cosAngF);
-        const rollF = Math.min(angF * 0.96 * antiFlipF, maxRollF);
-        let rotF = new THREE.Vector3().crossVectors(baseForePole, handPole2);
-        if (rotF.lengthSq() < 1e-6) rotF.copy(ik.dir2).multiplyScalar(sideSign);
-        else rotF.normalize();
-        forePole = baseForePole.clone().applyAxisAngle(rotF, rollF);
+        forePole = baseForePole.clone();
+        const hp2W = smoothstep(0.05, 0.35, hp2Len);
+        if (hp2W > 1e-4 && hp2Len > 1e-5) {
+          handPole2.divideScalar(hp2Len);
+          const cosAngF = clamp(baseForePole.dot(handPole2), -1, 1);
+          const sinAngF = new THREE.Vector3().crossVectors(baseForePole, handPole2).dot(ik.dir2);
+          const signedAngF = Math.atan2(sinAngF, cosAngF);
+          const antiFlipF = smoothstep(Math.PI, 138 * Math.PI / 180, Math.abs(signedAngF));
+          const rollF = clamp(signedAngF, -85 * Math.PI / 180, 85 * Math.PI / 180) * antiFlipF * hp2W;
+          forePole = baseForePole.clone().applyAxisAngle(ik.dir2, rollF);
+        }
       }
     }
     aimMixamoBone(bones, rest, `mixamorig:${side}ForeArm`, ik.dir2, forePole);
+
+    // Enforce physiological wrist axial-twist cap (±35° relative to ForeArm — human wrists cannot pronate!)
+    const foreB = bones[`mixamorig:${side}ForeArm`];
+    const rHand = rest[`mixamorig:${side}Hand`];
+    const rFore = rest[`mixamorig:${side}ForeArm`];
+    if (foreB && rHand && rFore) {
+      const qForeW = new THREE.Quaternion();
+      foreB.getWorldQuaternion(qForeW);
+      const qHandRestW = qForeW.clone().multiply(rFore.worldQ.clone().invert().multiply(rHand.worldQ));
+      const d0H = rHand.dir.clone().applyQuaternion(rHand.worldQ.clone().invert()).normalize();
+      const f0H = rHand.front.clone().applyQuaternion(rHand.worldQ.clone().invert()).normalize();
+      f0H.addScaledVector(d0H, -f0H.dot(d0H)).normalize();
+      const refHDir = d0H.clone().applyQuaternion(qHandRestW).normalize();
+      const refHFront = f0H.clone().applyQuaternion(qHandRestW).normalize();
+      const qHandDes = handBasisQuat(side, fOrth, pOrth);
+      const curHDir = d0H.clone().applyQuaternion(qHandDes).normalize();
+      const curHFront = f0H.clone().applyQuaternion(qHandDes).normalize();
+      if (refHDir.dot(curHDir) > -0.995) {
+        const qSwH = new THREE.Quaternion().setFromUnitVectors(refHDir, curHDir);
+        const expHFront = refHFront.clone().applyQuaternion(qSwH);
+        expHFront.addScaledVector(curHDir, -expHFront.dot(curHDir));
+        const curHProj = curHFront.clone().addScaledVector(curHDir, -curHFront.dot(curHDir));
+        if (expHFront.lengthSq() > 1e-6 && curHProj.lengthSq() > 1e-6) {
+          expHFront.normalize();
+          curHProj.normalize();
+          const hSin = new THREE.Vector3().crossVectors(expHFront, curHProj).dot(curHDir);
+          const hCos = clamp(expHFront.dot(curHProj), -1, 1);
+          const rawWrTw = Math.atan2(hSin, hCos);
+          const maxWrTw = 38 * Math.PI / 180;
+          const wrClampW = (pinchDrills.has(id) || kbSet.has(id) || dbSet.has(id))
+            ? 0
+            : (floorPlantSet.has(id)
+              ? (id === 'handstand-step' ? smoothstep(4.6 * RIG_SCALE, 7.2 * RIG_SCALE, j[wrIdx].y) : (1 - ht.anchorW))
+              : 1);
+          if (wrClampW > 1e-4 && Math.abs(rawWrTw) > maxWrTw * 0.85) {
+            const clampedWrTw = softClampCircle(rawWrTw, maxWrTw);
+            pOrth.applyAxisAngle(curHDir, (clampedWrTw - rawWrTw) * wrClampW);
+            pOrth.addScaledVector(fOrth, -pOrth.dot(fOrth)).normalize();
+          }
+        }
+      }
+    }
     orientMixamoHand(bones, rest, side, fOrth, pOrth);
 
     // Record posed grip position
@@ -2098,54 +2908,183 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
   const footDir = new THREE.Vector3();
   const footPole = new THREE.Vector3();
 
+  const hipsWorldQ = new THREE.Quaternion();
+  const hipsWorldX = new THREE.Vector3(1, 0, 0);
+  const hipsWorldY = new THREE.Vector3(0, 1, 0);
+  const hipsWorldZ = new THREE.Vector3(0, 0, 1);
+  if (hipsBone) {
+    hipsBone.getWorldQuaternion(hipsWorldQ);
+    hipsWorldX.set(1, 0, 0).applyQuaternion(hipsWorldQ).normalize();
+    hipsWorldY.set(0, 1, 0).applyQuaternion(hipsWorldQ).normalize();
+    hipsWorldZ.set(0, 0, 1).applyQuaternion(hipsWorldQ).normalize();
+  }
+
+  const legScale = legSpan / (65.0 * RIG_SCALE);
   for (const [side, hipIdx, knIdx, anIdx, toIdx] of [['Right', 6, 7, 8, 9], ['Left', 10, 11, 12, 13]]) {
     const upB = bones[`mixamorig:${side}UpLeg`];
     if (upB) upB.getWorldPosition(actualUpLegPos);
+    // For ungrounded suspended bench/dragon-flag legs, scale free ankle target from actualUpLegPos
+    // so Mixamo's ~5u socket offset + 1.8u longer leg doesn't artificially bend straight airborne legs!
+    const effAnkleTarget = (id === 'bench-dragon-flag')
+      ? actualUpLegPos.clone().add(j[anIdx].clone().sub(j[hipIdx]).multiplyScalar(legScale))
+      : ankleTargets[side];
     const kneePole = j[knIdx].clone()
       .addScaledVector(actualUpLegPos.clone().sub(j[hipIdx]), 0.5)
-      .addScaledVector(ankleTargets[side].clone().sub(j[anIdx]), 0.5);
-    const legAxis = ankleTargets[side].clone().sub(actualUpLegPos);
-    const legAxisN = legAxis.lengthSq() > 1e-6 ? legAxis.clone().normalize() : new THREE.Vector3(0, -1, 0);
-    const legSagFwd = new THREE.Vector3().crossVectors(legAxisN, pelvisAcross);
+      .addScaledVector(effAnkleTarget.clone().sub(j[anIdx]), 0.5);
+    const legAxis = effAnkleTarget.clone().sub(actualUpLegPos);
+    const legAxisLen = legAxis.length();
+    const legAxisN = legAxisLen > 1e-6 ? legAxis.clone().divideScalar(legAxisLen) : new THREE.Vector3(0, -1, 0);
+    const legSagFwd = new THREE.Vector3().crossVectors(legAxisN, hipsWorldX);
     const legFbPole = legSagFwd.lengthSq() > 1e-6
-      ? pelvisFwd.clone().lerp(legSagFwd.normalize(), smoothstep(0.65, 0.90, Math.abs(pelvisFwd.dot(legAxisN)))).normalize()
-      : pelvisFwd;
-    const ik = solveTwoBoneIK(actualUpLegPos, ankleTargets[side], kneePole, legL1, legL2, legFbPole, true);
-    aimMixamoBone(bones, rest, `mixamorig:${side}UpLeg`, ik.dir1, ik.bendDir);
-    aimMixamoBone(bones, rest, `mixamorig:${side}Leg`, ik.dir2, ik.bendDir);
+      ? hipsWorldZ.clone().lerp(legSagFwd.normalize(), smoothstep(0.25, 0.70, Math.abs(hipsWorldZ.dot(legAxisN)))).normalize()
+      : hipsWorldZ.clone();
+    let ik = solveTwoBoneIK(actualUpLegPos, effAnkleTarget, kneePole, legL1, legL2, legFbPole, true);
+
+    // ISB singularity-free anatomical hip axial-twist clamp around the thigh axis ik.dir1
+    // (sagittal flexion -> coronal abduction -> femoral twist). Eliminates BOTH the 180° pike singularity
+    // (wall-handstand / handstand-step) AND >90° hip/LBS groin collapse (90-to-90 / forearm-plank / prone-y-raise)!
+    let clampedLegPole = ik.bendDir.clone();
+    const rUp = rest[`mixamorig:${side}UpLeg`];
+    const rHips = rest['mixamorig:Hips'];
+    const isbLegRef = (dirV, d0W, f0W) => {
+      const cD = dirV.dot(d0W);
+      const cF = dirV.dot(f0W);
+      const sagL = Math.hypot(cD, cF);
+      if (sagL > 0.25) {
+        const flexA = Math.atan2(cF, cD);
+        const dSag = d0W.clone().multiplyScalar(Math.cos(flexA)).addScaledVector(f0W, Math.sin(flexA)).normalize();
+        const fSag = f0W.clone().multiplyScalar(Math.cos(flexA)).addScaledVector(d0W, -Math.sin(flexA)).normalize();
+        const qAbd = new THREE.Quaternion().setFromUnitVectors(dSag, dirV);
+        return fSag.applyQuaternion(qAbd).normalize();
+      }
+      const qSw = new THREE.Quaternion().setFromUnitVectors(d0W, dirV);
+      return f0W.clone().applyQuaternion(qSw).normalize();
+    };
+    if (rUp && rHips) {
+      const qUpRestW = hipsWorldQ.clone().multiply(rHips.worldQ.clone().invert().multiply(rUp.worldQ));
+      const d0U = rUp.dir.clone().applyQuaternion(rUp.worldQ.clone().invert()).normalize();
+      const f0U = rUp.front.clone().applyQuaternion(rUp.worldQ.clone().invert()).normalize();
+      f0U.addScaledVector(d0U, -f0U.dot(d0U)).normalize();
+      const restThighDir = d0U.clone().applyQuaternion(qUpRestW).normalize();
+      const restThighFront = f0U.clone().applyQuaternion(qUpRestW).normalize();
+      const thighFlexCos = clamp(restThighDir.dot(ik.dir1), -1, 1);
+      const thighFlexDeg = Math.acos(thighFlexCos) * 180 / Math.PI;
+      const maxHipTwistRad = (65 + 17 * smoothstep(55, 85, thighFlexDeg)) * Math.PI / 180;
+      const refLegFwd = isbLegRef(ik.dir1, restThighDir, restThighFront);
+      refLegFwd.addScaledVector(ik.dir1, -refLegFwd.dot(ik.dir1));
+      const curLegFwd = clampedLegPole.clone().addScaledVector(ik.dir1, -clampedLegPole.dot(ik.dir1));
+      if (refLegFwd.lengthSq() > 1e-5 && curLegFwd.lengthSq() > 1e-5) {
+        refLegFwd.normalize();
+        curLegFwd.normalize();
+        const twSin = new THREE.Vector3().crossVectors(refLegFwd, curLegFwd).dot(ik.dir1);
+        const twCos = clamp(refLegFwd.dot(curLegFwd), -1, 1);
+        const rawHipTw = Math.atan2(twSin, twCos);
+        if (Math.abs(rawHipTw) > maxHipTwistRad) {
+          clampedLegPole = refLegFwd.clone().applyAxisAngle(ik.dir1, softClampCircle(rawHipTw, maxHipTwistRad));
+        }
+      }
+    }
+    aimMixamoBone(bones, rest, `mixamorig:${side}UpLeg`, ik.dir1, clampedLegPole);
+    // Pure 1-DOF knee hinge pole: shin lateral axis === thigh lateral axis (zero knee axial twist & zero 180° flip at deep flexion!)
+    let shinPole = clampedLegPole;
+    if (upB) {
+      const upQ = new THREE.Quaternion();
+      upB.getWorldQuaternion(upQ);
+      const upWorldX = new THREE.Vector3(1, 0, 0).applyQuaternion(upQ).normalize();
+      const hingeFwd = new THREE.Vector3().crossVectors(ik.dir2, upWorldX);
+      if (hingeFwd.lengthSq() > 1e-4) shinPole = hingeFwd.normalize();
+    }
+    aimMixamoBone(bones, rest, `mixamorig:${side}Leg`, ik.dir2, shinPole);
 
     const legB = bones[`mixamorig:${side}Leg`];
     const legWorldY = new THREE.Vector3();
     if (legB) {
       legB.getWorldQuaternion(legWorldQ);
-      legWorldX.set(1, 0, 0).applyQuaternion(legWorldQ);
-      legWorldY.set(0, 1, 0).applyQuaternion(legWorldQ);
-      legWorldZ.set(0, 0, 1).applyQuaternion(legWorldQ);
+      legWorldX.set(1, 0, 0).applyQuaternion(legWorldQ).normalize();
+      legWorldY.set(0, 1, 0).applyQuaternion(legWorldQ).normalize();
+      legWorldZ.set(0, 0, 1).applyQuaternion(legWorldQ).normalize();
     } else {
-      legWorldX.copy(pelvisAcross).normalize();
+      legWorldX.copy(hipsWorldX);
       legWorldY.copy(ik.dir2).negate();
-      legWorldZ.copy(pelvisFwd);
+      legWorldZ.copy(hipsWorldZ);
     }
 
     const UP_WORLD = new THREE.Vector3(0, 1, 0);
     footDir.copy(j[toIdx]).sub(j[anIdx]);
-    if (footDir.lengthSq() < 1e-6) footDir.copy(pelvisFwd);
+    if (footDir.lengthSq() < 1e-6) footDir.copy(legWorldZ);
+    const footDirN = footDir.clone().normalize();
     const footHoriz = new THREE.Vector3(footDir.x, 0, footDir.z);
     const horizLen = footHoriz.length();
     const restFootPitch = side === 'Left'
       ? (metrics?.restFootPitchL ?? -0.6838)
       : (metrics?.restFootPitchR ?? -0.6838);
 
-    // Map recipe sole pitch onto the rig's rest flat-sole bone pitch ONLY when the shin is upright/planted
-    // (excludes laces-down rear foot on Bulgarian split squats, horizontal push-ups, and 90-to-90 sideways shins,
-    // while keeping deep-dorsiflexion shins like ankle-rock rear foot at -0.65 fully flat on Y=0).
+    // 1. Uniform anatomical free-foot target: apply rig's restFootPitch (-39.2°) to ALL non-grounded feet
+    //    AND clamp ankle pitch [-55° plantar, +40° dorsi] & lateral yaw (±24°) in the shin frame!
+    //    Eliminates +39.2° hyper-dorsiflexion into shins, backwards toes, and 45-63° sideways ankle tears.
+    const fLat = footDirN.dot(legWorldX);
+    const fUp = footDirN.dot(legWorldY);
+    const fFwd = footDirN.dot(legWorldZ);
+    const sagLen = Math.hypot(fFwd, fUp);
+    const maxYawRad = 24 * Math.PI / 180;
+    const rawYaw = Math.atan2(fLat, Math.max(sagLen, 1e-4));
+    const clampedYaw = clamp(rawYaw, -maxYawRad, maxYawRad);
+    const rawDorsi = Math.atan2(fUp, fFwd); // 0=neutral, +=dorsiflexion, -=plantarflexion
+    // Smooth periodic fade near ±180° so handstand/overhead inverted toes crossing ±180° NEVER snap 95°!
+    const dorsiFade = smoothstep(Math.PI, 125 * Math.PI / 180, Math.abs(rawDorsi));
+    const clampedDorsi = clamp(rawDorsi, -55 * Math.PI / 180, 40 * Math.PI / 180) * dorsiFade;
+    const cosYaw = Math.cos(clampedYaw);
+    const sinYaw = Math.sin(clampedYaw);
+    const clampedSoleDir = legWorldZ.clone().multiplyScalar(Math.cos(clampedDorsi) * cosYaw)
+      .addScaledVector(legWorldY, Math.sin(clampedDorsi) * cosYaw)
+      .addScaledVector(legWorldX, sinYaw)
+      .normalize();
+    const freeBonePitch = clampedDorsi + restFootPitch;
+    const freeFootDir = legWorldZ.clone().multiplyScalar(Math.cos(freeBonePitch) * cosYaw)
+      .addScaledVector(legWorldY, Math.sin(freeBonePitch) * cosYaw)
+      .addScaledVector(legWorldX, sinYaw)
+      .normalize();
+    // Prevent trailing airborne sneaker toes from dipping into the top edge of the box-jump plyo box during step-down!
+    if (id === 'box-jump' && boxSpec && footGroundW[side] < 0.99) {
+      const footWorldP = new THREE.Vector3();
+      bones[`mixamorig:${side}Foot`]?.getWorldPosition(footWorldP);
+      const dxToe = Math.abs(j[toIdx].x - boxSpec.pos[0] * RIG_SCALE) - (boxSpec.radii[0] + 4.5) * RIG_SCALE;
+      const dzToe = Math.abs(j[toIdx].z - boxSpec.pos[2] * RIG_SCALE) - (boxSpec.radii[2] + 4.5) * RIG_SCALE;
+      const overBoxW = smoothstep(3.0 * RIG_SCALE, -1.0 * RIG_SCALE, dxToe)
+        * smoothstep(3.0 * RIG_SCALE, -1.0 * RIG_SCALE, dzToe)
+        * smoothstep((boxSpec.topY - 4) * RIG_SCALE, (boxSpec.topY + 1) * RIG_SCALE, footWorldP.y)
+        * smoothstep((boxSpec.topY + 14) * RIG_SCALE, (boxSpec.topY + 8) * RIG_SCALE, footWorldP.y);
+      if (overBoxW > 1e-4) {
+        const minToeY = (boxSpec.topY + 2.2) * RIG_SCALE;
+        const minSinY = clamp((minToeY - footWorldP.y) / Math.max(footBoneLen, 0.06), -0.85, 0.25);
+        if (freeFootDir.y < minSinY) {
+          const targetY = freeFootDir.y + (minSinY - freeFootDir.y) * overBoxW;
+          const hScale = Math.sqrt(Math.max(0.01, 1 - targetY * targetY)) / Math.max(Math.hypot(freeFootDir.x, freeFootDir.z), 1e-4);
+          freeFootDir.set(freeFootDir.x * hScale, targetY, freeFootDir.z * hScale).normalize();
+        }
+      }
+    }
+
+    // 2. Map recipe sole pitch onto flat-sole bone pitch when upright shin is planted on floor/box
     const uprightShinW = smoothstep(-0.22, -0.48, ik.dir2.y);
     const solePitchW = footGroundW[side] * uprightShinW;
 
-    let aimedFootDir = footDir;
+    let aimedFootDir = freeFootDir;
     let solePitchRelFlat = 0;
     if (solePitchW > 1e-4 && horizLen > 1e-4) {
-      const hDir = footHoriz.clone().divideScalar(horizLen);
+      const hDirRaw = footHoriz.clone().divideScalar(horizLen);
+      // Keep planted horizontal sole heading within ±24° of shin anterior projection (prevents sideways ankle tear on wide stances like db-chest-supported-row)
+      const shinFwdHoriz = new THREE.Vector3(legWorldZ.x, 0, legWorldZ.z);
+      let hDir = hDirRaw;
+      if (shinFwdHoriz.lengthSq() > 0.04) {
+        shinFwdHoriz.normalize();
+        const hSin = new THREE.Vector3().crossVectors(shinFwdHoriz, hDirRaw).y;
+        const hCos = clamp(shinFwdHoriz.dot(hDirRaw), -1, 1);
+        const hYaw = Math.atan2(hSin, hCos);
+        if (Math.abs(hYaw) > maxYawRad) {
+          hDir = shinFwdHoriz.clone().applyAxisAngle(UP_WORLD, softClampCircle(hYaw, maxYawRad)).normalize();
+        }
+      }
       const recPitch = Math.atan2(footDir.y, horizLen);
       solePitchRelFlat = recPitch + 0.048;
       let targetBonePitch;
@@ -2164,10 +3103,47 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
         .multiplyScalar(Math.cos(targetBonePitch))
         .addScaledVector(UP_WORLD, Math.sin(targetBonePitch))
         .normalize();
+      // Enforce physiological ankle dorsiflexion (<= 48°) & lateral yaw (<= 20°) in shin frame even on steep leans/lateral lunges
+      const gUp = groundedDir.dot(legWorldY);
+      const gFwd = groundedDir.dot(legWorldZ);
+      const gLat = groundedDir.dot(legWorldX);
+      const gSagMag = Math.hypot(gFwd, gUp);
+      const gBonePitch = Math.atan2(gUp, gFwd);
+      const maxBoneDorsi = 48 * Math.PI / 180 + restFootPitch;
+      const minBonePlant = -60 * Math.PI / 180 + restFootPitch;
+      const clampedGB = clamp(gBonePitch, minBonePlant, maxBoneDorsi);
+      const gYaw = Math.atan2(gLat, Math.max(gSagMag, 1e-4));
+      const maxGroundYaw = 20 * Math.PI / 180;
+      const clampedGYaw = clamp(gYaw, -maxGroundYaw, maxGroundYaw);
+      if (clampedGB !== gBonePitch || clampedGYaw !== gYaw) {
+        const cY = Math.cos(clampedGYaw);
+        const sY = Math.sin(clampedGYaw);
+        groundedDir.copy(legWorldZ).multiplyScalar(Math.cos(clampedGB) * cY)
+          .addScaledVector(legWorldY, Math.sin(clampedGB) * cY)
+          .addScaledVector(legWorldX, sY)
+          .normalize();
+      }
       if (solePitchW >= 1 - 1e-4) {
         aimedFootDir = groundedDir;
       } else {
-        aimedFootDir = footDir.clone().normalize().lerp(groundedDir, solePitchW).normalize();
+        aimedFootDir = freeFootDir.clone().lerp(groundedDir, solePitchW).normalize();
+      }
+    }
+    // Final universal ankle dorsiflexion/plantarflexion ROM safeguard across ALL blended & box-clearance states
+    {
+      const aUp = aimedFootDir.dot(legWorldY);
+      const aFwd = aimedFootDir.dot(legWorldZ);
+      const aLat = aimedFootDir.dot(legWorldX);
+      const aSag = Math.hypot(aFwd, aUp);
+      const aBP = Math.atan2(aUp, aFwd);
+      const maxBP = 48 * Math.PI / 180 + restFootPitch;
+      const minBP = -60 * Math.PI / 180 + restFootPitch;
+      if (aSag > 1e-4 && (aBP > maxBP || aBP < minBP)) {
+        const cBP = clamp(aBP, minBP, maxBP);
+        aimedFootDir = legWorldZ.clone().multiplyScalar(Math.cos(cBP) * aSag)
+          .addScaledVector(legWorldY, Math.sin(cBP) * aSag)
+          .addScaledVector(legWorldX, aLat)
+          .normalize();
       }
     }
 
@@ -2178,7 +3154,8 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
     } else {
       footPole.normalize();
     }
-    // Level planted feet smoothly against horizontal ground (eliminates sideways ankle roll on straight legs like tibialis-raise)
+    // Level planted feet smoothly against horizontal ground, capped to physiological subtalar inversion/eversion (<= 22°)
+    // so wide lateral lunges roll naturally onto the inner sneaker edge instead of snapping the ankle 48° sideways!
     if (solePitchW > 1e-4 && horizLen > 1e-4) {
       const hDir = footHoriz.clone().divideScalar(horizLen);
       const sideHoriz = new THREE.Vector3().crossVectors(UP_WORLD, hDir).normalize();
@@ -2190,7 +3167,17 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
           const upProjN = upProj.normalize();
           const upAlignW = smoothstep(0.20, 0.55, upProjN.dot(footPole));
           if (upAlignW > 1e-4) {
-            footPole.lerp(upProjN, levelW * upAlignW).normalize();
+            const basePole = footPole.clone();
+            const candPole = basePole.clone().lerp(upProjN, levelW * upAlignW).normalize();
+            const rollSin = new THREE.Vector3().crossVectors(basePole, candPole).dot(footUnit);
+            const rollCos = clamp(basePole.dot(candPole), -1, 1);
+            const rollAng = Math.atan2(rollSin, rollCos);
+            const maxSubtalarRad = 22 * Math.PI / 180;
+            if (Math.abs(rollAng) > maxSubtalarRad) {
+              footPole.copy(basePole).applyAxisAngle(footUnit, clamp(rollAng, -maxSubtalarRad, maxSubtalarRad)).normalize();
+            } else {
+              footPole.copy(candPole);
+            }
           }
         }
       }
@@ -2200,9 +3187,22 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
     const toeB = bones[`mixamorig:${side}ToeBase`];
     if (toeB) {
       const toeFlatW = solePitchW * smoothstep(0.18, 0.04, solePitchRelFlat);
+      const pTipW = footProneTiptoeW[side];
+      let baseToeDir = clampedSoleDir;
+      let baseToePole = footPole;
+      if (pTipW > 1e-4 && spineHoriz.lengthSq() > 1e-4) {
+        // Prone plank/push-up tiptoe: extend toe box smoothly forward/horizontal on mat using exact sagittal pole
+        // (avoids 178° collinear gimbal flip when tipDir passes through footPole, and blends continuously into toeFlatW!)
+        const tipHoriz = spineHoriz.clone().normalize();
+        baseToeDir = clampedSoleDir.clone().lerp(tipHoriz, pTipW * 0.75).normalize();
+        const tipPole = new THREE.Vector3().crossVectors(baseToeDir, legWorldX);
+        if (tipPole.lengthSq() > 0.01) {
+          baseToePole = footPole.clone().lerp(tipPole.normalize(), smoothstep(0.0, 0.25, pTipW)).normalize();
+        }
+      }
       if (toeFlatW > 1e-4 && horizLen > 1e-4) {
         const hDir = footHoriz.clone().divideScalar(horizLen);
-        aimMixamoBone(bones, rest, `mixamorig:${side}ToeBase`, footDir, footPole);
+        aimMixamoBone(bones, rest, `mixamorig:${side}ToeBase`, baseToeDir, baseToePole);
         const qFree = toeB.quaternion.clone();
         aimMixamoBone(bones, rest, `mixamorig:${side}ToeBase`, hDir, footPole);
         if (toeFlatW < 1 - 1e-4) {
@@ -2211,7 +3211,7 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
           toeB.updateMatrixWorld(true);
         }
       } else {
-        aimMixamoBone(bones, rest, `mixamorig:${side}ToeBase`, footDir, footPole);
+        aimMixamoBone(bones, rest, `mixamorig:${side}ToeBase`, baseToeDir, baseToePole);
       }
     }
   }
@@ -2280,8 +3280,50 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
         if (bottomY < estMinY) estMinY = bottomY;
       }
     }
-    if (estMinY < -0.15 * RIG_SCALE) {
-      rigRoot.position.y += -estMinY;
+    if (estMinY < 0.25 * RIG_SCALE) {
+      rigRoot.position.y += 0.25 * RIG_SCALE - estMinY;
+      rigRoot.updateMatrixWorld(true);
+    }
+  }
+
+  // Exact bench-pad non-penetration guard for supine/prone bench drills (zero blind air gap when clear!)
+  if (isBenchEx && id !== 'bench-dip' && id !== 'bench-hip-thrust' && rigData.boneBounds) {
+    const pads = getBenchPadSpecs(id);
+    const torsoBones = ['mixamorig:Hips', 'mixamorig:Spine', 'mixamorig:Spine1', 'mixamorig:Spine2', 'mixamorig:Neck', 'mixamorig:Head'];
+    let worstPen = 0;
+    let bestPad = null;
+    for (const pad of pads) {
+      const c = Math.cos(-(pad.rotZ || 0));
+      const s = Math.sin(-(pad.rotZ || 0));
+      for (const bname of torsoBones) {
+        const b = bones[bname];
+        const bb = rigData.boneBounds[bname];
+        const pts = bb?.supportPts;
+        if (!b || !pts || pts.length < 3) continue;
+        const e = b.matrixWorld.elements;
+        for (let k = 0; k < pts.length; k += 3) {
+          const px = pts[k], py = pts[k + 1], pz = pts[k + 2];
+          const wx = (e[12] + e[0] * px + e[4] * py + e[8] * pz) / RIG_SCALE;
+          const wy = (e[13] + e[1] * px + e[5] * py + e[9] * pz) / RIG_SCALE;
+          const wz = (e[14] + e[2] * px + e[6] * py + e[10] * pz) / RIG_SCALE;
+          const dx = wx - pad.pos[0], dy = wy - pad.pos[1], dz = wz - pad.pos[2];
+          const lx = dx * c - dy * s;
+          const ly = dx * s + dy * c;
+          if (Math.abs(lx) < pad.radii[0] && Math.abs(dz) < pad.radii[2] && ly < pad.radii[1] && ly > -pad.radii[1]) {
+            const pen = pad.radii[1] - ly;
+            if (pen > worstPen) {
+              worstPen = pen;
+              bestPad = pad;
+            }
+          }
+        }
+      }
+    }
+    if (bestPad && worstPen > 0.35) {
+      const shiftU = worstPen - 0.25;
+      const rot = bestPad.rotZ || 0;
+      rigRoot.position.x += -Math.sin(rot) * shiftU * RIG_SCALE;
+      rigRoot.position.y += Math.cos(rot) * shiftU * RIG_SCALE;
       rigRoot.updateMatrixWorld(true);
     }
   }
@@ -2300,18 +3342,20 @@ export function poseMixamoHumanoid(rigRoot, rigData, pose, extra, id, motion, al
 
 export function getInitialOrbit(id) {
   return {
-    yaw: prone.has(id)
-      ? 0.28
+    yaw: id === 'prone-y-raise'
+      ? 0.0
+      : prone.has(id)
+        ? 0.28
       : (id === 'wall-handstand-shift' || id === 'wall-slides' || id === 'tibialis-raise' || id === 'bent-knee-soleus-hold')
         ? 0.55
         : id === 'pallof-press'
-          ? 0.50
+          ? 1.15
           : id === 'wall-lat-stretch'
             ? 0.0
             : boardHangs.has(id)
               ? -0.85
               : -0.46,
-    pitch: prone.has(id) ? 0.79 : 0.19,
+    pitch: prone.has(id) ? 0.79 : (id === 'pallof-press' ? 0.22 : 0.19),
   };
 }
 
@@ -2383,19 +3427,64 @@ export function buildMuscleIntensityVector(exerciseId, { difficultyScalePct = 0,
   return { vector, activeCount, primaryCount, muscles: computed.muscles };
 }
 
-function createStudioBackdropTexture() {
+const studioPrefs = {
+  look: 'athlete',      // 'athlete' | 'gnm-blue' | 'dark'
+  build: 'athletic',    // 'athletic' | 'shredded' | 'lean'
+  edgeflow: false,
+};
+
+function createStudioBackdropTexture(look = 'athlete') {
   if (typeof document === 'undefined') return null;
   const c = document.createElement('canvas');
   c.width = 512;
   c.height = 512;
   const ctx = c.getContext?.('2d');
   if (!ctx) return null;
-  const grad = ctx.createRadialGradient(256, 185, 34, 256, 270, 405);
-  grad.addColorStop(0.0, '#fffef9');
-  grad.addColorStop(0.50, '#f8f3e9');
-  grad.addColorStop(1.0, '#eae1d2');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 512, 512);
+  if (look === 'dark') {
+    // Google GNM Hero Stage: moody obsidian studio with blurred amber & cyan vertical light bars + bokeh
+    const bg = ctx.createRadialGradient(256, 210, 24, 256, 260, 380);
+    bg.addColorStop(0.0, '#16202c');
+    bg.addColorStop(0.55, '#0b1017');
+    bg.addColorStop(1.0, '#05070b');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, 512, 512);
+    const bars = [
+      [84, 52, 'rgba(235, 168, 92, 0.22)'],
+      [188, 36, 'rgba(72, 168, 255, 0.28)'],
+      [324, 36, 'rgba(72, 168, 255, 0.28)'],
+      [428, 52, 'rgba(235, 168, 92, 0.20)'],
+    ];
+    for (const [bx, bw, col] of bars) {
+      const g = ctx.createLinearGradient(bx - bw, 0, bx + bw, 0);
+      g.addColorStop(0.0, 'rgba(0,0,0,0)');
+      g.addColorStop(0.5, col);
+      g.addColorStop(1.0, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(bx - bw, 0, bw * 2, 512);
+    }
+    const floorG = ctx.createLinearGradient(0, 355, 0, 512);
+    floorG.addColorStop(0.0, 'rgba(18, 28, 40, 0.0)');
+    floorG.addColorStop(0.45, 'rgba(24, 36, 52, 0.35)');
+    floorG.addColorStop(1.0, 'rgba(8, 12, 18, 0.78)');
+    ctx.fillStyle = floorG;
+    ctx.fillRect(0, 355, 512, 157);
+  } else if (look === 'gnm-blue') {
+    // Google GNM Interactive Viewer: crisp high-key pale ice-blue gallery cyclorama
+    const grad = ctx.createRadialGradient(256, 195, 36, 256, 265, 410);
+    grad.addColorStop(0.0, '#f8fbff');
+    grad.addColorStop(0.55, '#eaf2fc');
+    grad.addColorStop(1.0, '#d3e1f4');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 512, 512);
+  } else {
+    // Warm architectural daylight gallery cyclorama with sculpted contrast
+    const grad = ctx.createRadialGradient(256, 180, 30, 256, 275, 400);
+    grad.addColorStop(0.0, '#fbf8f2');
+    grad.addColorStop(0.52, '#efe9dd');
+    grad.addColorStop(1.0, '#d8cfc0');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 512, 512);
+  }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
@@ -2406,7 +3495,8 @@ function createStudioEnvironment(renderer3) {
   try {
     const pmrem = new THREE.PMREMGenerator(renderer3);
     const envScene = new THREE.Scene();
-    envScene.background = new THREE.Color(0xdad2c6);
+    // Sculptural dark-walled photography box so specular highlights carve muscle ridges cleanly!
+    envScene.background = new THREE.Color(0x3a3d42);
 
     const panel = (color, intensity, pos, rot, size) => {
       const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(intensity), side: THREE.DoubleSide });
@@ -2417,14 +3507,15 @@ function createStudioEnvironment(renderer3) {
       return { mat, geo: mesh.geometry };
     };
     const disposables = [
-      // Bright sunlit overhead skylight for vibrant, uplifting studio depth
-      panel(0xfffdf7, 1.55, [0.4, 4.4, 0.8], [Math.PI / 2, 0, 0], [4.8, 4.8]),
-      // Warm golden-daylight front-right key softbox
-      panel(0xfff1dc, 1.40, [3.6, 2.4, 3.0], [0, -Math.PI / 4, 0], [3.5, 3.0]),
-      // Fresh sky-blue daylight rim strip for crisp silhouette pop
-      panel(0xe8f5ff, 1.28, [-3.6, 2.6, -3.0], [0, Math.PI * 0.72, 0], [3.6, 3.0]),
-      // Warm sunlit oak floor bounce (eliminates dark gloomy underside shadows)
-      panel(0xcbb89e, 0.85, [0, -2.5, 0], [-Math.PI / 2, 0, 0], [8, 8]),
+      // Focused warm overhead-right studio softbox (carves pecs, delts, clavicles & quads!)
+      panel(0xfff5e6, 2.35, [2.6, 3.8, 2.2], [-Math.PI / 5, -Math.PI / 4, 0], [3.2, 2.8]),
+      // Restrained cool slate fill panel on left (preserves sculptural mid-tone shadows)
+      panel(0xcce2ff, 0.72, [-3.8, 1.8, 2.0], [0, Math.PI / 3, 0], [3.6, 3.0]),
+      // High-contrast gallery rim strips on rear-left & rear-right for silhouette separation
+      panel(0xd8eeff, 2.45, [-2.8, 2.8, -3.0], [0, Math.PI * 0.72, 0], [2.4, 3.6]),
+      panel(0xffe9cc, 1.85, [2.8, 2.4, -3.0], [0, -Math.PI * 0.72, 0], [2.0, 3.2]),
+      // Subtle warm stone floor bounce
+      panel(0xa69784, 0.42, [0, -2.6, 0], [-Math.PI / 2, 0, 0], [7, 7]),
     ];
 
     const rt = pmrem.fromScene(envScene, 0.04);
@@ -2708,20 +3799,28 @@ function createAnatomicalMuscleMaterial(muscleUniforms, sourceMat = null, role =
     ? sourceMat.metalness
     : 0.02;
 
+  const detailTex = muscleUniforms.uDetailMap?.value ?? sourceMat?.aoMap ?? null;
   const mat = new THREE.MeshStandardMaterial({
     name: sourceMat?.name || `FW_Muscle_${role}`,
     color: baseColor,
     map: sourceMat?.map ?? null,
     normalMap: sourceMat?.normalMap ?? null,
+    normalScale: sourceMat?.normalScale ? sourceMat.normalScale.clone() : new THREE.Vector2(role === 'garment' ? 0.50 : 0.90, role === 'garment' ? 0.50 : 0.90),
     roughnessMap: sourceMat?.roughnessMap ?? null,
     roughness: baseRough,
     metalness: baseMetal,
-    envMapIntensity: role === 'garment' ? 0.78 : 0.88,
+    envMapIntensity: role === 'garment' ? 0.82 : 0.96,
   });
 
   const isGarment = role === 'garment';
-  const aoStrength = isGarment ? 0.25 : 0.72;
+  const aoStrength = isGarment ? 0.42 : 0.88;
   const muscleOverlayScale = isGarment ? 0.88 : 1.0;
+  const uGnmClayMix = muscleUniforms.uGnmClayMix ?? { value: 0.0 };
+  const uEdgeflow = muscleUniforms.uEdgeflow ?? { value: 0.0 };
+  const uRimColor = muscleUniforms.uRimColor ?? { value: new THREE.Color(0xfff3e0) };
+  const uRimStrength = muscleUniforms.uRimStrength ?? { value: 0.14 };
+  const uDetailMap = muscleUniforms.uDetailMap ?? { value: detailTex };
+  const uHasDetailMap = muscleUniforms.uHasDetailMap ?? { value: detailTex ? 1.0 : 0.0 };
 
   mat.customProgramCacheKey = () => `fw-anatomical-muscle-v3-${role}`;
   mat.onBeforeCompile = (shader) => {
@@ -2729,13 +3828,33 @@ function createAnatomicalMuscleMaterial(muscleUniforms, sourceMat = null, role =
     shader.uniforms.uMuscleOpacity = muscleUniforms.uMuscleOpacity;
     shader.uniforms.uAoStrength = { value: aoStrength };
     shader.uniforms.uMuscleOverlayScale = { value: muscleOverlayScale };
+    shader.uniforms.uDetailMap = uDetailMap;
+    shader.uniforms.uHasDetailMap = uHasDetailMap;
+    shader.uniforms.uGnmClayMix = uGnmClayMix;
+    shader.uniforms.uEdgeflow = uEdgeflow;
+    shader.uniforms.uRimColor = uRimColor;
+    shader.uniforms.uRimStrength = uRimStrength;
 
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vBindPos;\nvarying vec3 vBindNorm;`)
+      .replace('#include <common>', `#include <common>\nvarying vec3 vBindPos;\nvarying vec3 vBindNorm;\nvarying vec2 vDetailUv;`)
+      .replace('#include <uv_vertex>', `#include <uv_vertex>\n#ifdef USE_NORMALMAP\n  vDetailUv = vNormalMapUv;\n#elif defined( USE_UV )\n  vDetailUv = vUv;\n#else\n  vDetailUv = vec2(0.0);\n#endif`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\nvBindPos = position;\nvBindNorm = normalize(normal);`);
 
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\nuniform float uAoStrength;\nuniform float uMuscleOverlayScale;\n${MUSCLE_GLSL_HELPERS}`)
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform float uAoStrength;
+uniform float uMuscleOverlayScale;
+uniform sampler2D uDetailMap;
+uniform float uHasDetailMap;
+uniform float uGnmClayMix;
+uniform float uEdgeflow;
+uniform vec3 uRimColor;
+uniform float uRimStrength;
+varying vec2 vDetailUv;
+${MUSCLE_GLSL_HELPERS}`,
+      )
       .replace('#include <color_fragment>', /* glsl */ `
         #include <color_fragment>
         vec3 fwN = normalize(vBindNorm);
@@ -2743,20 +3862,32 @@ function createAnatomicalMuscleMaterial(muscleUniforms, sourceMat = null, role =
         float fwFiber = 0.5;
         float fwEdge = 0.0;
         fwEvalMuscles(vBindPos, fwN, fwAct, fwFiber, fwEdge);
-        float fwAO = mix(1.0, fwSculptAO(vBindPos, fwN), uAoStrength);
-        vec3 fwBase = diffuseColor.rgb * fwAO;
+
+        // Sample baked 2K DetailMap (R=Cycles Cavity AO, G=Ridge Mask, B=GNM Quad Edgeflow!)
+        vec3 fwDetail = uHasDetailMap > 0.5 ? texture2D(uDetailMap, vDetailUv).rgb : vec3(1.0, 0.5, 0.0);
+        float fwProcAO = fwSculptAO(vBindPos, fwN);
+        float fwBakedAO = mix(1.0, fwDetail.r, uAoStrength * 1.08);
+        float fwAO = mix(mix(1.0, fwProcAO, uAoStrength), fwBakedAO * mix(1.0, fwProcAO, 0.35), uHasDetailMap);
+
+        // Optional Google GNM signature satin cerulean-blue clay finish (0x4b93e2 in linear RGB)
+        vec3 fwGnmBlue = vec3(0.072, 0.288, 0.765);
+        vec3 fwSkinOrClay = mix(diffuseColor.rgb, fwGnmBlue, uGnmClayMix);
+        vec3 fwBase = fwSkinOrClay * fwAO;
+
+        // Optional Google GNM quad-only Edgeflow topology overlay from DetailMap.b
+        vec3 fwEdgeCol = mix(fwBase * 0.62, vec3(0.025, 0.115, 0.380), uGnmClayMix);
+        fwBase = mix(fwBase, fwEdgeCol, fwDetail.b * uEdgeflow * 0.48);
+
         // Anatomical fascia/tendon rim & vivid striated crimson-coral muscle palette in LINEAR RGB
         vec3 fwTendon = vec3(0.560, 0.305, 0.245);
         float fwPrimaryMix = smoothstep(0.46, 0.74, fwAct);
-        // Secondary muscles: energetic warm terracotta-coral
         vec3 fwSecDeep = vec3(0.370, 0.044, 0.020);
         vec3 fwSecHi = vec3(0.820, 0.175, 0.082);
-        // Primary muscles: vivid striated vermilion-crimson
         vec3 fwPriDeep = vec3(0.240, 0.010, 0.005);
         vec3 fwPriHi = vec3(0.840, 0.062, 0.026);
         vec3 fwMuscleDeep = mix(fwSecDeep, fwPriDeep, fwPrimaryMix);
         vec3 fwMuscleHi = mix(fwSecHi, fwPriHi, fwPrimaryMix);
-        vec3 fwMuscleCol = mix(fwMuscleDeep, fwMuscleHi, fwFiber) * (0.88 + 0.12 * fwAO);
+        vec3 fwMuscleCol = mix(fwMuscleDeep, fwMuscleHi, fwFiber) * (0.76 + 0.24 * fwAO);
         vec3 fwBlended = mix(fwTendon, fwMuscleCol, smoothstep(0.08, 0.42, fwEdge));
         float fwCoverage = smoothstep(0.05, 0.44, fwEdge);
         float fwStrength = clamp(0.48 + fwAct * 0.54, 0.0, 1.0) * smoothstep(0.04, 0.14, fwAct) * uMuscleOpacity * uMuscleOverlayScale;
@@ -2765,10 +3896,15 @@ function createAnatomicalMuscleMaterial(muscleUniforms, sourceMat = null, role =
       `)
       .replace('#include <roughnessmap_fragment>', /* glsl */ `
         #include <roughnessmap_fragment>
-        roughnessFactor = mix(roughnessFactor, 0.34 + 0.22 * (1.0 - fwFiber), fwMask);
+        float fwClayRough = mix(roughnessFactor, 0.48, uGnmClayMix);
+        float fwRidgeRough = clamp(fwClayRough - 0.07 * fwDetail.g * uHasDetailMap, 0.26, 0.92);
+        roughnessFactor = mix(fwRidgeRough, 0.34 + 0.22 * (1.0 - fwFiber), fwMask);
       `)
       .replace('#include <emissivemap_fragment>', /* glsl */ `
         #include <emissivemap_fragment>
+        float fwNdotV = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
+        float fwFresnel = pow(1.0 - fwNdotV, 2.8);
+        totalEmissiveRadiance += uRimColor * fwFresnel * uRimStrength * (0.65 + 0.35 * fwAO);
         totalEmissiveRadiance += vec3(0.048, 0.007, 0.003) * fwMask * fwPrimaryMix * (0.35 + 0.65 * fwFiber);
       `);
   };
@@ -2976,18 +4112,26 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
   renderer3.shadowMap.type = THREE.PCFSoftShadowMap;
 
   const scene3 = new THREE.Scene();
-  const backdropTex = createStudioBackdropTexture();
-  scene3.background = backdropTex || new THREE.Color(0xf8f3e9);
+  const backdrops = {
+    athlete: createStudioBackdropTexture('athlete'),
+    'gnm-blue': createStudioBackdropTexture('gnm-blue'),
+    dark: createStudioBackdropTexture('dark'),
+  };
+  let curLook = options?.studioLook || studioPrefs.look || 'athlete';
+  let curBuild = options?.build || studioPrefs.build || 'athletic';
+  let curEdgeflow = Boolean(options?.edgeflow ?? studioPrefs.edgeflow);
+
+  scene3.background = backdrops[curLook] || new THREE.Color(0xefe9dd);
   const envRT = createStudioEnvironment(renderer3);
   if (envRT) scene3.environment = envRT.texture;
 
   const cam = new THREE.PerspectiveCamera(36, canvas.width / canvas.height, 0.05, 50);
 
-  // Bright, uplifting sunlit daylight athletic studio 3-point lighting with warm floor bounce
-  const hemi = new THREE.HemisphereLight(0xfffaf2, 0xc9b89e, 0.72);
+  // Gallery-grade sculptural 3-point lighting (raking key carves real muscle relief + crisp Fresnel rim!)
+  const hemi = new THREE.HemisphereLight(0xfff9f0, 0x9b8c7a, 0.42);
   scene3.add(hemi);
-  const key = new THREE.DirectionalLight(0xfff6ea, 1.72);
-  key.position.set(2.4, 4.6, 3.0);
+  const key = new THREE.DirectionalLight(0xfff1df, 2.15);
+  key.position.set(2.6, 3.8, 2.4);
   key.castShadow = true;
   key.shadow.mapSize.set(2048, 2048);
   key.shadow.camera.near = 0.5;
@@ -3001,11 +4145,11 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
   key.shadow.camera.top = d;
   key.shadow.camera.bottom = -d;
   scene3.add(key);
-  const fill = new THREE.DirectionalLight(0xebf5fc, 0.55);
-  fill.position.set(-2.8, 2.0, 2.0);
+  const fill = new THREE.DirectionalLight(0xcbe2f8, 0.44);
+  fill.position.set(-2.9, 1.7, 1.8);
   scene3.add(fill);
-  const rim = new THREE.DirectionalLight(0xfffdf8, 0.95);
-  rim.position.set(-2.2, 3.2, -3.2);
+  const rim = new THREE.DirectionalLight(0xf6f9ff, 1.45);
+  rim.position.set(-1.9, 2.9, -3.1);
   scene3.add(rim);
 
   // Studio-grade warm energetic PBR equipment materials
@@ -3036,8 +4180,16 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
   const muscleUniforms = {
     uMuscles: { value: Array.from(initialMuscles.vector) },
     uMuscleOpacity: { value: options?.showMuscles === false ? 0.0 : 1.0 },
+    uGnmClayMix: { value: curLook === 'gnm-blue' ? 1.0 : 0.0 },
+    uEdgeflow: { value: curEdgeflow ? 1.0 : 0.0 },
+    uRimColor: { value: new THREE.Color(curLook === 'dark' ? 0x7ac5ff : (curLook === 'gnm-blue' ? 0xc2e2ff : 0xfff0dc)) },
+    uRimStrength: { value: curLook === 'dark' ? 0.34 : (curLook === 'gnm-blue' ? 0.24 : 0.14) },
+    uDetailMap: { value: null },
+    uHasDetailMap: { value: 0.0 },
   };
   let rigMaterials = [];
+  let shadowCatcherMat = null;
+  let studioRingMat = null;
 
   const propsGroup = new THREE.Group();
   scene3.add(propsGroup);
@@ -3164,18 +4316,20 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
 
   // Seamless shadow-catcher studio floor + warm precision reticle ring
   if (!motion.fingers) {
+    shadowCatcherMat = new THREE.ShadowMaterial({ opacity: 0.20, color: 0x261f17 });
     const shadowCatcher = new THREE.Mesh(
       new THREE.CircleGeometry(2.8, 56),
-      new THREE.ShadowMaterial({ opacity: 0.14, color: 0x3b3024 }),
+      shadowCatcherMat,
     );
     shadowCatcher.rotation.x = -Math.PI / 2;
     shadowCatcher.position.set(motion.target[0] * RIG_SCALE, 0.0005, 0);
     shadowCatcher.receiveShadow = true;
     propsGroup.add(shadowCatcher);
 
+    studioRingMat = new THREE.MeshBasicMaterial({ color: 0x8e9d8f, transparent: true, opacity: 0.24, side: THREE.DoubleSide });
     const studioRing = new THREE.Mesh(
       new THREE.RingGeometry(1.16, 1.178, 64),
-      new THREE.MeshBasicMaterial({ color: 0x8e9d8f, transparent: true, opacity: 0.22, side: THREE.DoubleSide }),
+      studioRingMat,
     );
     studioRing.rotation.x = -Math.PI / 2;
     studioRing.position.set(motion.target[0] * RIG_SCALE, 0.001, 0);
@@ -3332,8 +4486,8 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
     scene3.add(thighMiniBand);
   } else if (id === 'band-row' || id === 'pallof-press' || id === 'band-external-rotation') {
     const segCount = id === 'band-row' ? 3 : 1;
-    const strapThick = 0.42 * RIG_SCALE;
-    const strapWidth = 2.6 * RIG_SCALE;
+    const strapThick = 0.65 * RIG_SCALE;
+    const strapWidth = 2.8 * RIG_SCALE;
     bandSegs = Array.from({ length: segCount }, () => {
       const m = new THREE.Mesh(new THREE.BoxGeometry(strapThick, 1, strapWidth), matBand);
       m.castShadow = true;
@@ -3354,11 +4508,26 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
     pulleyDyn = { bar, cable };
   }
 
-  // Hands closeup group for forearm-release with pooled meshes & shared unit geometries
+  // Hands closeup group for forearm-release & wrist-extensor-curl with pooled meshes & shared unit geometries
   const handsGroup = new THREE.Group();
   scene3.add(handsGroup);
+  let forearmBenchGroup = null;
+  if (motion.fingers && id === 'wrist-extensor-curl') {
+    forearmBenchGroup = new THREE.Group();
+    const padMesh = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.08, 0.32), matInk);
+    padMesh.position.set(0, -0.04, 0);
+    padMesh.castShadow = true;
+    padMesh.receiveShadow = true;
+    const legMesh = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.44, 0.24), matRail);
+    legMesh.position.set(-0.22, -0.28, 0);
+    legMesh.castShadow = true;
+    legMesh.receiveShadow = true;
+    forearmBenchGroup.add(padMesh, legMesh);
+    forearmBenchGroup.visible = false;
+    handsGroup.add(forearmBenchGroup);
+  }
   const handSphereGeo = motion.fingers ? new THREE.SphereGeometry(1, 14, 12) : null;
-  const handCylGeo = motion.fingers ? new THREE.CylinderGeometry(1, 1, 1, 14) : null;
+  const handCylGeo = motion.fingers ? new THREE.CylinderGeometry(1, 1, 1, 22) : null;
   const handSpherePool = [];
   const handCylPool = [];
   const UP_AXIS = new THREE.Vector3(0, 1, 0);
@@ -3366,6 +4535,10 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
 
   let rigRoot = null;
   let rigData = null;
+  let handRigRoot = null;
+  let handRigData = null;
+  let handForearmMats = [];
+  let handRigMats = [];
   let disposed = false;
   let lastArgs = null;
 
@@ -3428,22 +4601,81 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
         c.scale.set(rs, len, rs);
         c.quaternion.setFromUnitVectors(UP_AXIS, vb.sub(va).divideScalar(len));
       };
+      const putSegWorld = (va, vb, radMeters, m) => {
+        const len = va.distanceTo(vb);
+        if (len < 1e-4) return;
+        let c = handCylPool[cylIdx++];
+        if (!c) {
+          c = new THREE.Mesh(handCylGeo, m);
+          handCylPool.push(c);
+          handsGroup.add(c);
+        }
+        c.visible = true;
+        c.material = m;
+        c.position.copy(va).lerp(vb, 0.5);
+        c.scale.set(radMeters, len, radMeters);
+        c.quaternion.setFromUnitVectors(UP_AXIS, vb.clone().sub(va).divideScalar(len));
+      };
       const activeForearmMat = muscleUniforms.uMuscleOpacity.value > 0.5 ? matOrange : matHandClay;
-      for (const [forearm, palm, ...fingers] of pose) {
-        putSeg(forearm[0], forearm[1], 7.5, activeForearmMat);
-        putSeg(palm[0], palm[1], 9.5, matHandClay);
-        putSphere(palm[0], 4.2, activeForearmMat);
-        for (const f of fingers) {
-          for (let i = 0; i < f.length - 1; i++) {
-            putSeg(f[i], f[i + 1], 2.5, matHandClay);
-            putSphere(f[i + 1], 2.6, matHandClay);
+      const hasGnmHands = Boolean(handRigRoot && handRigData);
+      if (hasGnmHands) {
+        poseGnmHandCloseup(handRigData, pose, exId);
+        const targetCol = muscleUniforms.uMuscleOpacity.value > 0.5 ? 0xc84b31 : 0xd2a17e;
+        for (const fm of handForearmMats) fm.color.setHex(targetCol);
+      }
+      const handSideNames = ['Left', 'Right'];
+      for (let hi = 0; hi < pose.length; hi++) {
+        // Unilateral wrist-extensor-curl demonstrates a single centered Right hand & dumbbell!
+        if (exId === 'wrist-extensor-curl' && hi === 0 && pose.length > 1) continue;
+        const rawHand = pose[hi];
+        const shiftX = exId === 'wrist-extensor-curl' && pose.length > 1 ? -rawHand[0][1][0] : 0;
+        const [forearm, palm, ...fingers] = shiftX
+          ? rawHand.map((seg) => seg.map(([x, y, z]) => [x + shiftX, y, z]))
+          : rawHand;
+        if (!hasGnmHands) {
+          putSeg(forearm[0], forearm[1], 7.5, activeForearmMat);
+          putSeg(palm[0], palm[1], 9.5, matHandClay);
+          putSphere(palm[0], 4.2, activeForearmMat);
+          for (const f of fingers) {
+            for (let i = 0; i < f.length - 1; i++) {
+              putSeg(f[i], f[i + 1], 2.5, matHandClay);
+              putSphere(f[i + 1], 2.6, matHandClay);
+            }
           }
         }
         if (exId === 'wrist-extensor-curl' && fingers[2]?.length >= 3) {
-          const c = scale(add(palm[1], add(fingers[2][1], fingers[2][2])), 1 / 3);
-          putSeg(add(c, [0, 0, -17]), add(c, [0, 0, 17]), 2.4, matChrome);
-          putSeg(add(c, [0, 0, -19]), add(c, [0, 0, -13]), 5.2, matInk);
-          putSeg(add(c, [0, 0, 13]), add(c, [0, 0, 19]), 5.2, matInk);
+          const g = hasGnmHands ? handRigData.lastGrips?.[handSideNames[hi]] : null;
+          if (g?.barCenter && g?.barAxis) {
+            // Rigidly locked proportional chrome handle + stepped collars + compact iron weight plates
+            const s = g.scale;
+            const at = (d) => g.barCenter.clone().addScaledVector(g.barAxis, d * s);
+            putSegWorld(at(-0.088), at(0.088), g.barRadius, matChrome);
+            putSegWorld(at(-0.062), at(-0.056), 0.019 * s, matChrome);
+            putSegWorld(at(0.056), at(0.062), 0.019 * s, matChrome);
+            putSegWorld(at(-0.086), at(-0.062), 0.036 * s, matInk);
+            putSegWorld(at(0.062), at(0.086), 0.036 * s, matInk);
+            putSegWorld(at(-0.092), at(-0.086), 0.016 * s, matChrome);
+            putSegWorld(at(0.086), at(0.092), 0.016 * s, matChrome);
+            if (forearmBenchGroup && g.elbowPos && g.wristPos) {
+              const fVec = g.wristPos.clone().sub(g.elbowPos);
+              const fLen = fVec.length();
+              const isHorizForearm = fLen > 1e-4 && Math.abs(fVec.x) > 0.65 * fLen;
+              forearmBenchGroup.visible = isHorizForearm;
+              if (isHorizForearm) {
+                const signX = fVec.x >= 0 ? 1 : -1;
+                const edgeX = g.wristPos.x - signX * 0.045 * s;
+                const padHalfLen = 0.34;
+                const padTopY = Math.min(g.elbowPos.y, g.wristPos.y) - 0.038 * s;
+                forearmBenchGroup.position.set(edgeX - signX * padHalfLen, padTopY, (g.elbowPos.z + g.wristPos.z) * 0.5);
+                forearmBenchGroup.rotation.set(0, signX < 0 ? Math.PI : 0, 0);
+              }
+            }
+          } else {
+            const c = scale(add(palm[1], add(fingers[2][1], fingers[2][2])), 1 / 3);
+            putSeg(add(c, [0, 0, -17]), add(c, [0, 0, 17]), 2.4, matChrome);
+            putSeg(add(c, [0, 0, -19]), add(c, [0, 0, -13]), 5.2, matInk);
+            putSeg(add(c, [0, 0, 13]), add(c, [0, 0, 19]), 5.2, matInk);
+          }
         }
       }
       for (let i = sphereIdx; i < handSpherePool.length; i++) handSpherePool[i].visible = false;
@@ -3606,13 +4838,109 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
     renderer3.render(scene3, cam);
   };
 
+  const applyBuildMorphs = () => {
+    if (!rigRoot) return;
+    const shrW = curBuild === 'shredded' ? 1.0 : 0.0;
+    const leaW = curBuild === 'lean' ? 1.0 : 0.0;
+    rigRoot.traverse((obj) => {
+      if (!obj.isMesh || !obj.morphTargetDictionary || !obj.morphTargetInfluences) return;
+      const iShr = obj.morphTargetDictionary.Shredded;
+      const iLea = obj.morphTargetDictionary.Lean;
+      if (typeof iShr === 'number') obj.morphTargetInfluences[iShr] = shrW;
+      if (typeof iLea === 'number') obj.morphTargetInfluences[iLea] = leaW;
+    });
+  };
+
+  const applyStudioLook = () => {
+    const isDark = curLook === 'dark';
+    const isBlue = curLook === 'gnm-blue';
+    scene3.background = backdrops[curLook] || new THREE.Color(isDark ? 0x0b1017 : (isBlue ? 0xeaf2fc : 0xefe9dd));
+    muscleUniforms.uGnmClayMix.value = isBlue ? 1.0 : 0.0;
+    muscleUniforms.uEdgeflow.value = curEdgeflow ? 1.0 : 0.0;
+    muscleUniforms.uRimColor.value.setHex(isDark ? 0x7ac5ff : (isBlue ? 0xc2e2ff : 0xfff0dc));
+    muscleUniforms.uRimStrength.value = isDark ? 0.34 : (isBlue ? 0.24 : 0.14);
+    renderer3.toneMappingExposure = isDark ? 1.10 : (isBlue ? 1.04 : 1.02);
+    hemi.intensity = isDark ? 0.26 : (isBlue ? 0.48 : 0.42);
+    hemi.color.setHex(isDark ? 0x9ac8ff : (isBlue ? 0xf2f7ff : 0xfff9f0));
+    hemi.groundColor.setHex(isDark ? 0x1a2230 : (isBlue ? 0x8ea4be : 0x9b8c7a));
+    key.intensity = isDark ? 2.45 : (isBlue ? 2.05 : 2.15);
+    key.color.setHex(isDark ? 0xffe8cc : (isBlue ? 0xffffff : 0xfff1df));
+    fill.intensity = isDark ? 0.55 : (isBlue ? 0.52 : 0.44);
+    fill.color.setHex(isDark ? 0x62b0ff : 0xcbe2f8);
+    rim.intensity = isDark ? 2.35 : (isBlue ? 1.60 : 1.45);
+    rim.color.setHex(isDark ? 0x72c6ff : (isBlue ? 0xe4f3ff : 0xf6f9ff));
+    if (shadowCatcherMat) shadowCatcherMat.opacity = isDark ? 0.38 : 0.20;
+    if (studioRingMat) {
+      studioRingMat.color.setHex(isDark ? 0x5aaeff : (isBlue ? 0x5b8bc9 : 0x8e9d8f));
+      studioRingMat.opacity = isDark ? 0.36 : 0.24;
+    }
+  };
+  applyStudioLook();
+
   if (!motion.fingers) {
-    loadHumanRigTemplate(options?.assetBase ?? '').then((gltf) => {
+    const sexNorm = String(options?.sex || 'male').toLowerCase() === 'female' ? 'female' : 'male';
+    const texPrefix = sexNorm === 'female' ? 'gnm_female' : 'gnm_male';
+    Promise.all([
+      loadHumanRigTemplate(options?.assetBase ?? '', sexNorm),
+      loadBakedRigTextures(options?.assetBase ?? '', texPrefix),
+    ]).then(([gltf, baked]) => {
       if (disposed) return;
+      if (baked?.detailMap) {
+        muscleUniforms.uDetailMap.value = baked.detailMap;
+        muscleUniforms.uHasDetailMap.value = 1.0;
+      }
       rigRoot = cloneSkinned(gltf.scene);
       rigMaterials = configureRigMaterials(rigRoot, muscleUniforms);
+      if (baked?.normalMap) {
+        for (const m of rigMaterials) {
+          const r = classifyRigMaterialRole(m?.name || '', '');
+          if (r === 'skin' || r === 'garment') {
+            m.normalMap = baked.normalMap;
+            m.normalScale?.set(r === 'skin' ? 0.90 : 0.45, r === 'skin' ? 0.90 : 0.45);
+            m.needsUpdate = true;
+          }
+        }
+      }
       scene3.add(rigRoot);
       rigData = captureMixamoRest(rigRoot);
+      applyBuildMorphs();
+      if (lastArgs) renderFrame(...lastArgs);
+    }).catch(() => {});
+  } else {
+    Promise.all([
+      loadHandRigTemplate(options?.assetBase ?? ''),
+      loadBakedRigTextures(options?.assetBase ?? '', 'gnm_hands'),
+    ]).then(([gltf, baked]) => {
+      if (disposed) return;
+      handRigRoot = cloneSkinned(gltf.scene);
+      handRigMats = [];
+      handForearmMats = [];
+      handRigRoot.traverse((obj) => {
+        if (!obj.isMesh) return;
+        obj.userData.isSharedRig = true;
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+        obj.frustumCulled = false;
+        const adapt = (m) => {
+          const cm = m?.isMaterial ? m.clone() : new THREE.MeshStandardMaterial({ color: 0xd2a17e, roughness: 0.50 });
+          if ('envMapIntensity' in cm) cm.envMapIntensity = 0.94;
+          if (baked?.normalMap) {
+            cm.normalMap = baked.normalMap;
+            cm.normalScale = new THREE.Vector2(0.85, 0.85);
+          }
+          if (baked?.detailMap) {
+            cm.aoMap = baked.detailMap;
+            cm.aoMapIntensity = 0.88;
+          }
+          cm.needsUpdate = true;
+          handRigMats.push(cm);
+          if (/forearm/i.test(cm.name || '')) handForearmMats.push(cm);
+          return cm;
+        };
+        obj.material = Array.isArray(obj.material) ? obj.material.map(adapt) : adapt(obj.material);
+      });
+      scene3.add(handRigRoot);
+      handRigData = captureHandRigRest(handRigRoot);
       if (lastArgs) renderFrame(...lastArgs);
     }).catch(() => {});
   }
@@ -3625,6 +4953,35 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
     },
     getMusclesVisible() {
       return muscleUniforms.uMuscleOpacity.value > 0.5;
+    },
+    setStudioLook(look) {
+      if (look !== 'athlete' && look !== 'gnm-blue' && look !== 'dark') return;
+      curLook = look;
+      studioPrefs.look = look;
+      applyStudioLook();
+      if (lastArgs) renderFrame(...lastArgs);
+    },
+    getStudioLook() {
+      return curLook;
+    },
+    setBuild(build) {
+      if (build !== 'athletic' && build !== 'shredded' && build !== 'lean') return;
+      curBuild = build;
+      studioPrefs.build = build;
+      applyBuildMorphs();
+      if (lastArgs) renderFrame(...lastArgs);
+    },
+    getBuild() {
+      return curBuild;
+    },
+    setEdgeflow(enabled) {
+      curEdgeflow = Boolean(enabled);
+      studioPrefs.edgeflow = curEdgeflow;
+      applyStudioLook();
+      if (lastArgs) renderFrame(...lastArgs);
+    },
+    getEdgeflow() {
+      return curEdgeflow;
     },
     setMuscleIntensity(exId, opts = {}) {
       const next = buildMuscleIntensityVector(exId, opts);
@@ -3642,8 +4999,11 @@ function createThreeRenderer(canvas, id, motion, options = {}) {
       });
       for (const m of rigMaterials) m.dispose?.();
       rigMaterials = [];
+      for (const m of handRigMats) m.dispose?.();
+      handRigMats = [];
+      handForearmMats = [];
       matBand.dispose?.();
-      backdropTex?.dispose?.();
+      for (const t of Object.values(backdrops)) t?.dispose?.();
       envRT?.dispose?.();
       handSphereGeo?.dispose?.();
       handCylGeo?.dispose?.();
@@ -3790,7 +5150,21 @@ function mountMotion3D(container, id, motion, options = {}) {
     on(btn, 'click', click);
     return btn;
   };
-  const isAlt = () => Boolean(motion.alternate && ((motion.once ? Math.min(motion.seconds, time) : time % (motion.seconds * 2)) >= motion.seconds));
+  // Unilateral animations demonstrate ONLY ONE side smoothly by default (no abrupt L<->R flip/repeat).
+  const playAlternate = Boolean(options?.playAlternate);
+  const singleSideLoopTime = (t) => {
+    if (motion.once) return Math.min(motion.seconds, t);
+    if (!playAlternate && id === 'pinch-lift') return t % (motion.seconds * 0.5);
+    if (!playAlternate && id === 'plate-pinch') {
+      // Smooth single-side hold -> lower -> lift cycle on Left hand (t in [0, 0.333 * seconds])
+      const halfSpan = motion.seconds * 0.333;
+      const u = t % (halfSpan * 2);
+      return u <= halfSpan ? u : halfSpan * 2 - u;
+    }
+    if (playAlternate && motion.alternate) return t % (motion.seconds * 2);
+    return t % motion.seconds;
+  };
+  const isAlt = () => Boolean(playAlternate && motion.alternate && ((motion.once ? Math.min(motion.seconds, time) : time % (motion.seconds * 2)) >= motion.seconds));
   const draw = () => scene.draw(id, motion, pose, yaw, pitch, isAlt());
   function stop() {
     if (raf !== undefined) win.cancelAnimationFrame(raf);
@@ -3801,7 +5175,7 @@ function mountMotion3D(container, id, motion, options = {}) {
     if (disposed || paused) return;
     if (lastTime !== undefined) time += Math.min(.1, (stamp - lastTime) / 1000);
     lastTime = stamp;
-    pose = motion.at(time);
+    pose = motion.at(singleSideLoopTime(time));
     draw();
     if (motion.once && time >= motion.seconds) setPaused(true);
     else raf = win.requestAnimationFrame(frame);
@@ -3838,6 +5212,49 @@ function mountMotion3D(container, id, motion, options = {}) {
     });
     muscleBtn.classList?.toggle?.('on', musclesOn);
     muscleBtn.setAttribute('aria-pressed', String(musclesOn));
+  }
+  if (!motion.fingers && typeof scene.setStudioLook === 'function') {
+    const looks = [
+      ['athlete', 'Athlete'],
+      ['gnm-blue', 'GNM Blue'],
+      ['dark', 'Dark Stage'],
+    ];
+    let lookIdx = Math.max(0, looks.findIndex(([k]) => k === scene.getStudioLook()));
+    const lookBtn = button(controls, looks[lookIdx][1], 'Cycle 3D studio finish (Athlete, GNM Blue, Dark Stage)', () => {
+      lookIdx = (lookIdx + 1) % looks.length;
+      const [key, lbl] = looks[lookIdx];
+      scene.setStudioLook(key);
+      lookBtn.textContent = lbl;
+      lookBtn.classList?.toggle?.('on', key !== 'athlete');
+    });
+    lookBtn.classList?.toggle?.('on', looks[lookIdx][0] !== 'athlete');
+  }
+  if (!motion.fingers && typeof scene.setBuild === 'function') {
+    const builds = [
+      ['athletic', 'Athletic'],
+      ['shredded', 'Shredded'],
+      ['lean', 'Lean'],
+    ];
+    let buildIdx = Math.max(0, builds.findIndex(([k]) => k === scene.getBuild()));
+    const buildBtn = button(controls, builds[buildIdx][1], 'Cycle GNM athletic build morph (Athletic, Shredded, Lean)', () => {
+      buildIdx = (buildIdx + 1) % builds.length;
+      const [key, lbl] = builds[buildIdx];
+      scene.setBuild(key);
+      buildBtn.textContent = lbl;
+      buildBtn.classList?.toggle?.('on', key === 'shredded');
+    });
+    buildBtn.classList?.toggle?.('on', builds[buildIdx][0] === 'shredded');
+  }
+  if (!motion.fingers && typeof scene.setEdgeflow === 'function') {
+    let edgeOn = Boolean(scene.getEdgeflow());
+    const edgeBtn = button(controls, 'Edgeflow', 'Toggle GNM quad topology edgeflow overlay', () => {
+      edgeOn = !edgeOn;
+      scene.setEdgeflow(edgeOn);
+      edgeBtn.classList?.toggle?.('on', edgeOn);
+      edgeBtn.setAttribute('aria-pressed', String(edgeOn));
+    });
+    edgeBtn.classList?.toggle?.('on', edgeOn);
+    edgeBtn.setAttribute('aria-pressed', String(edgeOn));
   }
   on(canvas, 'keydown', event => {
     const direction = directions.find(([key]) => key === event.key);
